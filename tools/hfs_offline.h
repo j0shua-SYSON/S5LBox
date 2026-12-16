@@ -51,6 +51,10 @@ int hfs_offline_create(hfs_offline *, uint32_t parent, const uint16_t *name,
 int hfs_offline_remove(hfs_offline *, uint32_t id);
 /* Unlink when the caller has verified that no open handles reference this inode. */
 int hfs_offline_remove_closed(hfs_offline *, uint32_t id);
+/* Only on exclusively held volumes, with no open app handles. Discard the
+ * unpublished changes on error. Neither operation traverses symlinks. */
+int hfs_offline_remove_closed_tree(hfs_offline *, uint32_t id);
+int hfs_offline_clear_app_cache(hfs_offline *, uint32_t application_root);
 /* After the last handle closes, discard an unlinked inode's retained bytes.
  * Live inodes are unchanged. The caller owns the open-handle count. */
 void hfs_offline_forget_removed(hfs_offline *, uint32_t id);

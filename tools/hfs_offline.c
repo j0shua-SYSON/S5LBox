@@ -443,19 +443,28 @@ static int remove_inode(hfs_offline *v,uint32_t id,bool retain) {
     r->removed=t->removed=true; parent_changed(v,r32(r->key+2),-1,folder); v->dirty=true; return 0;
 }
 size_t hfs_offline_buffered_bytes(const hfs_offline *v) { return v?v->dirty_bytes:0; }
-bool hfs_offline_is_app_cache(hfs_offline *v,uint32_t root,uint32_t id) {
+static int app_cache_folder(hfs_offline *v,uint32_t root,uint32_t *cache) {
     const uint16_t library[]={'L','i','b','r','a','r','y'},caches[]={'C','a','c','h','e','s'};
     hfs_offline_info info;
-    if (!v || v->failed || hfs_offline_lookup(v,root,library,7,&info) ||
-        (info.mode&TYPE_MODE)!=DIR_MODE || hfs_offline_lookup(v,info.id,caches,6,&info) ||
-        (info.mode&TYPE_MODE)!=DIR_MODE) return false;
-    uint32_t cache=info.id;
+    if (!v || v->failed || root<16) return EINVAL;
+    int e=hfs_offline_lookup(v,root,library,7,&info);
+    if (e) return e;
+    if ((info.mode&TYPE_MODE)!=DIR_MODE) return ENOTDIR;
+    e=hfs_offline_lookup(v,info.id,caches,6,&info);
+    if (e) return e;
+    if ((info.mode&TYPE_MODE)!=DIR_MODE) return ENOTDIR;
+    *cache=info.id;
+    return 0;
+}
+bool hfs_offline_is_app_cache(hfs_offline *v,uint32_t root,uint32_t id) {
+    uint32_t cache;
+    if (app_cache_folder(v,root,&cache)) return false;
     for (size_t steps=0;steps<v->count;steps++) {
         record *r=by_id(v,id); if (!r || r->removed) return false;
-        info.parent=r32(r->key+2);
+        uint32_t parent=r32(r->key+2);
         if (id==cache) return true;
-        if (id==root || id==2 || info.parent==id) return false;
-        id=info.parent;
+        if (id==root || id==2 || parent==id) return false;
+        id=parent;
     }
     return false;
 }
@@ -468,6 +477,32 @@ int hfs_offline_remove_closed(hfs_offline *v,uint32_t id) {
     int e=remove_inode(v,id,false);
     if (!e) hfs_offline_forget_removed(v,id);
     return e;
+}
+static int remove_closed_tree(hfs_offline *v,uint32_t id,unsigned depth,bool keep_root) {
+    if (id<16) return EINVAL;
+    if (depth>64) return ELOOP;
+    hfs_offline_info info;
+    int e=hfs_offline_stat(v,id,&info);
+    if (e) return e;
+    if ((info.mode&TYPE_MODE)==DIR_MODE) {
+        size_t cursor=0;
+        while (!(e=hfs_offline_next(v,id,&cursor,&info))) {
+            e=remove_closed_tree(v,info.id,depth+1,false);
+            if (e) return e;
+        }
+        if (e!=ENOENT) return e;
+    }
+    return keep_root?0:hfs_offline_remove_closed(v,id);
+}
+int hfs_offline_remove_closed_tree(hfs_offline *v,uint32_t id) {
+    return remove_closed_tree(v,id,0,false);
+}
+int hfs_offline_clear_app_cache(hfs_offline *v,uint32_t root) {
+    uint32_t cache;
+    int e=app_cache_folder(v,root,&cache);
+    if (e==ENOENT) return 0;
+    if (e) return e;
+    return remove_closed_tree(v,cache,0,true);
 }
 static int rename_inode(hfs_offline *v,uint32_t id,uint32_t parent,const uint16_t *name,size_t length,bool retain_target) {
     int e=valid_parent(v,parent,name,length); if (e) return e;

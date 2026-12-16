@@ -885,27 +885,68 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
 }
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
     [collectionView deselectItemAtIndexPath:indexPath animated:YES];
+    if (_loading || (NSUInteger)indexPath.row>=_visibleApps.count) return;
     VMGuestApplication *app=_visibleApps[(NSUInteger)indexPath.row];
     [self openApplication:app];
 }
 - (void)openApplication:(VMGuestApplication *)app {
+    if (_loading) return;
     HLERunViewController *run=[HLERunViewController new]; run.offline=YES;
     run.instanceID=_instanceID; run.appIdentifier=app.identifier; run.appName=app.name;
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:run]; nav.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];
 }
+- (void)confirmClearCache:(VMGuestApplication *)app profile:(NSString *)identifier {
+    if (_loading || ![_instanceID isEqual:identifier]) return;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Clear %@ Cache?",app.name]
+        message:@"Cached files will be removed from this profile. Documents and preferences will stay."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Clear Cache" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        if (self->_loading || ![self->_instanceID isEqual:identifier]) return;
+        self->_loading=YES;
+        self.navigationItem.leftBarButtonItem.enabled=NO;
+        self->_loadingMessage=@"Clearing cache…";
+        self->_apps=@[];
+        [self->_loadingIndicator startAnimating];
+        [self filterApps];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            NSError *error=nil;
+            VMTouchHLEOfflineFiles *files=[[VMTouchHLEOfflineFiles alloc] initWithInstanceID:identifier error:&error];
+            if (files) [files clearCacheForApplication:app error:&error];
+            [files close];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_loading=NO;
+                self.navigationItem.leftBarButtonItem.enabled=YES;
+                [self refreshApps];
+                if (!error || !self.viewIfLoaded.window) return;
+                UIAlertController *failure=[UIAlertController alertControllerWithTitle:@"Couldn’t Clear Cache"
+                    message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+                [failure addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:failure animated:YES completion:nil];
+            });
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (UIContextMenuConfiguration *)collectionView:(UICollectionView *)collectionView contextMenuConfigurationForItemAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (_loading || (NSUInteger)indexPath.row>=_visibleApps.count) return nil;
     (void)collectionView; (void)point; VMGuestApplication *app=_visibleApps[(NSUInteger)indexPath.row];
+    NSString *identifier=_instanceID;
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggested) {
         UIAction *open=[UIAction actionWithTitle:@"Open" image:[UIImage systemImageNamed:@"play"] identifier:nil handler:^(__unused UIAction *action) {
-            [self openApplication:app];
+            if ([self->_instanceID isEqual:identifier]) [self openApplication:app];
         }];
         UIAction *details=[UIAction actionWithTitle:@"App Info" image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(__unused UIAction *action) {
             UIAlertController *alert=[UIAlertController alertControllerWithTitle:app.name
                 message:[NSString stringWithFormat:@"Version %@\n%@\n%@",app.version,self->_machineName,app.identifier] preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:alert animated:YES completion:nil];
         }];
-        return [UIMenu menuWithTitle:@"" children:@[open,details]];
+        UIAction *clear=[UIAction actionWithTitle:@"Clear Cache" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(__unused UIAction *action) {
+            [self confirmClearCache:app profile:identifier];
+        }];
+        clear.attributes=UIMenuElementAttributesDestructive;
+        return [UIMenu menuWithTitle:@"" children:@[open,details,clear]];
     }];
 }
 @end

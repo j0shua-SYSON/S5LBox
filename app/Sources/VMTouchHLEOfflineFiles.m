@@ -314,16 +314,29 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     if (!*error && count!=data.length) *error=EIO;
     return *error?nil:data;
 }
-- (int)removeTree:(uint32_t)inode depth:(NSUInteger)depth {
-    if (depth>64) return ELOOP;
-    hfs_offline_info info; int e=hfs_offline_stat(_volume,inode,&info); if (e) return e;
-    if ((info.mode&0170000)==0040000) {
-        size_t cursor=0;
-        while (!hfs_offline_next(_volume,inode,&cursor,&info)) {
-            e=[self removeTree:info.id depth:depth+1]; if (e) return e;
-        }
+- (BOOL)clearCacheForApplication:(VMGuestApplication *)app error:(NSError **)error {
+    if (!_volume || _batchActive || _handles.count || hfs_offline_dirty(_volume)) {
+        if (error) *error=OfflineError(EBUSY,@"Close the app before clearing its cache.");
+        return NO;
     }
-    return hfs_offline_remove_closed(_volume,inode);
+    // Re-read the leased disk. A menu can outlive an app update or a profile change.
+    NSArray<VMGuestApplication *> *installed=[self installedApplications:error];
+    if (!installed) return NO;
+    VMGuestApplication *current=nil;
+    for (VMGuestApplication *candidate in installed) {
+        if ([candidate.identifier isEqual:app.identifier] && [candidate.homeDirectory isEqual:app.homeDirectory] &&
+            [candidate.bundleDirectory isEqual:app.bundleDirectory]) { current=candidate; break; }
+    }
+    if (!current) {
+        if (error) *error=OfflineError(ENOENT,@"This app is no longer installed. Refresh Apps and try again.");
+        return NO;
+    }
+    if (![self selectApplication:current error:error]) return NO;
+    int e=hfs_offline_clear_app_cache(_volume,_root);
+    // Never publish a partial deletion from close if traversal failed.
+    if (e) _error=OfflineError(e,@"The cache could not be cleared. The original files were kept.");
+    if (e || ![self flush]) { if (error) *error=_error; return NO; }
+    return YES;
 }
 - (NSMutableDictionary *)initialInstallationRegistry:(int *)error {
     hfs_offline_info applications;
@@ -369,7 +382,7 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     if (existing) {
         hfs_offline_info old;
         failure=[self resolve:[home stringByAppendingPathComponent:existing.bundleDirectory] root:2 followFinal:NO result:&old];
-        if (!failure) failure=[self removeTree:old.id depth:0];
+        if (!failure) failure=hfs_offline_remove_closed_tree(_volume,old.id);
         if (!failure) failure=hfs_offline_checkpoint_private(_volume);
         if (failure) goto failed;
     }

@@ -10,6 +10,7 @@
 - (instancetype)initWithInstanceID:(NSString *)identifier error:(NSError **)error;
 - (NSArray<VMGuestApplication *> *)installedApplications:(NSError **)error;
 - (BOOL)selectApplication:(VMGuestApplication *)application error:(NSError **)error;
+- (BOOL)clearCacheForApplication:(VMGuestApplication *)application error:(NSError **)error;
 - (NSData *)iconForApplication:(VMGuestApplication *)application;
 - (BOOL)installPackage:(VMIPAPackage *)package error:(NSError **)error;
 - (s5lbox_hle_live_config)configuration;

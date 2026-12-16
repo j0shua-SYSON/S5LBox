@@ -7324,7 +7324,30 @@ static void test_offline_disposable_cache_batch(void) {
         }
         CHECK(hfs_offline_read(v,file,0,data,4,&got)==0 && got==4 && !memcmp(data,"next",4),"latest replacement data remains readable");
         CHECK(hfs_offline_remove_closed(v,file)==0 && hfs_offline_buffered_bytes(v)==0,"all closed cache buffers are reclaimed");
+        uint32_t saved=0;
+        CHECK(hfs_offline_create(v,lib,name,1,0100644,&saved)==0 && hfs_offline_write(v,saved,0,"save",4)==0 &&
+              hfs_offline_create(v,inner,name,1,0100644,&file)==0 && hfs_offline_write(v,file,0,"temp",4)==0,
+              "saved data alongside a nested cache");
+        CHECK(hfs_offline_clear_app_cache(v,2)==EINVAL && hfs_offline_clear_app_cache(v,FX_ALPHA)==0 &&
+              hfs_offline_is_app_cache(v,FX_BETA,file),"cache clearing rejects the disk root and isolates containers");
+        CHECK(hfs_offline_clear_app_cache(v,FX_BETA)==0 && hfs_offline_clear_app_cache(v,FX_BETA)==0 &&
+              hfs_offline_stat(v,inner,&(hfs_offline_info){0})==ENOENT && hfs_offline_stat(v,file,&(hfs_offline_info){0})==ENOENT &&
+              hfs_offline_is_app_cache(v,FX_BETA,cache),"only cache contents are removed, leaving an empty cache root");
+        CHECK(hfs_offline_read(v,saved,0,data,4,&got)==0 && got==4 && !memcmp(data,"save",4) &&
+              hfs_offline_buffered_bytes(v)==4,"non-cache contents survive");
+        uint8_t *snapshot=read_file(clone,&size);
+        CHECK(snapshot && size==FX_SIZE && write_file(source,snapshot,size),"clone the pre-clear disk");
+        free(snapshot);
+        CHECK(hfs_offline_commit(v,source)==0,"publish cache clearing to a private clone");
         hfs_offline_close(v);
+        v=NULL;
+        CHECK(hfs_offline_open(source,&v)==0,"reopen cleared cache");
+        if (v) {
+            CHECK(hfs_offline_is_app_cache(v,FX_BETA,cache) && hfs_offline_stat(v,file,&(hfs_offline_info){0})==ENOENT &&
+                  hfs_offline_read(v,saved,0,data,4,&got)==0 && got==4 && !memcmp(data,"save",4),
+                  "reopened disk contains only the saved data");
+            hfs_offline_close(v);
+        }
     }
     remove_if_present(source); remove_if_present(clone); free(fx);
 }
