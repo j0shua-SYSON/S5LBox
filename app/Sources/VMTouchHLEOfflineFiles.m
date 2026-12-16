@@ -98,11 +98,13 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     BOOL created=NO;
     if (!identity && ![NSFileManager.defaultManager fileExistsAtPath:_live]) {
         VMInstanceStore *store=VMInstanceStore.sharedStore; VMSettings *settings=VMSettings.sharedSettings;
+        NSString *firmware=[store firmwareDirectoryForInstanceWithID:identifier error:error];
+        if (!firmware.length) return nil;
         vm_instance_paths_t paths; vm_firmware_boot_paths_t bootPaths;
         BOOL mbx=NO,software=NO;
         BOOL graphics=[store graphicsForOpeningInstanceWithID:identifier mbxEnabled:&mbx softwareRendererEnabled:&software error:error];
         if (error && *error) return nil;
-        if (vm_instance_paths_derive(settings.firmwareDirectory.fileSystemRepresentation,store.machinesDirectory.fileSystemRepresentation,
+        if (vm_instance_paths_derive(firmware.fileSystemRepresentation,store.machinesDirectory.fileSystemRepresentation,
             identifier.UTF8String,&paths)!=VM_INSTANCE_PATHS_OK || vm_instance_work_plan(&paths)!=VM_INSTANCE_WORK_PROVISION) {
             if (error) *error=OfflineError(EINVAL,@"This machine's existing storage must be opened and shut down before using Apps."); return nil;
         }

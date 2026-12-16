@@ -69,7 +69,7 @@ jobs:
   ios-library:
     name: Interpreter library for iOS arm64
     needs: interpreter-runtime
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-ios-target
@@ -208,7 +208,7 @@ jobs:
 
   interpreter-runtime:
     name: Rust frameworks with the C interpreter
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-target

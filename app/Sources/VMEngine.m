@@ -707,6 +707,13 @@ static double vm_engine_now_seconds(void) {
         return NO;
     }
 
+    NSError *firmwareError = nil;
+    firmware = [VMInstanceStore.sharedStore firmwareDirectoryForInstanceWithID:_instanceID error:&firmwareError];
+    if (!firmware.length) {
+        if (note) *note = firmwareError.localizedDescription ?: @"This machine's firmware is unavailable.";
+        return NO;
+    }
+
     char firmwarePath[VM_FW_BOOT_PATH_CAPACITY];
     char machinesPath[VM_FW_BOOT_PATH_CAPACITY];
     if (![firmware getFileSystemRepresentation:firmwarePath

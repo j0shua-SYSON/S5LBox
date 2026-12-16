@@ -50,6 +50,10 @@ extern NSString *const VMInstanceStoreDidChangeNotification;
 - (nullable NSString *)createInstanceNamed:(NSString *)name
                                diskSizeGiB:(NSUInteger)gib
                                      error:(NSError **)error;
+- (nullable NSString *)createInstanceNamed:(NSString *)name
+                       firmwareIdentifier:(nullable NSString *)firmwareIdentifier
+                               diskSizeGiB:(NSUInteger)gib
+                                     error:(NSError **)error;
 
 /* Rename, duplicate and delete. Each returns NO with `error` set on refusal,
  * and none of them changes anything when they refuse. */
@@ -118,6 +122,11 @@ extern NSString *const VMInstanceStoreDidChangeNotification;
  * for nothing.
  */
 - (NSString *)directoryForInstanceWithID:(NSString *)identifier;
+
+/* Resolve the disk's source before either offline preparation or a full boot.
+ * A missing or damaged pin must never fall back to the library default. */
+- (nullable NSString *)firmwareDirectoryForInstanceWithID:(NSString *)identifier
+                                                   error:(NSError **)error;
 
 /*
  * The directory those per-machine directories sit in. Exposed because the path

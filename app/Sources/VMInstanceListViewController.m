@@ -18,6 +18,7 @@
 #import "VMSettings.h"
 #import "VMSettingsViewController.h"
 #import "VMFirmwareImporter.h"
+#import "VMFirmwareLibraryViewController.h"
 #import "VMSetupViewController.h"
 #include <math.h>
 
@@ -205,15 +206,21 @@ static NSString *const kAutomationMachinePrefix = @"s5lbox.machine.";
 
 #pragma mark - Actions
 
-- (void)addTapped {
+- (void)createWithFirmware:(NSDictionary *)firmware {
     [self promptWithTitle:@"New Machine"
-                     text:@""
+                     text:firmware[@"name"] ?: @""
                    accept:@"Create"
                   handler:^(NSString *name) {
         NSError *err = nil;
-        if (![[VMInstanceStore sharedStore] createInstanceNamed:name error:&err])
+        if (![VMInstanceStore.sharedStore createInstanceNamed:name firmwareIdentifier:firmware[@"id"]
+            diskSizeGiB:VMSettings.sharedSettings.newMachineDiskSizeGiB error:&err])
             [self showError:err doing:@"Could not create the machine"];
     }];
+}
+
+- (void)addTapped {
+    [VMFirmwareLibraryViewController chooseFirmwareFrom:self anchor:self.navigationItem.rightBarButtonItem
+        completion:^(NSDictionary *firmware) { [self createWithFirmware:firmware]; }];
 }
 
 - (void)beginGuestInstallForID:(NSString *)identifier name:(NSString *)name packagesOnly:(BOOL)packagesOnly {

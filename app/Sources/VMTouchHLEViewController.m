@@ -6,6 +6,8 @@
 #import "VMTouchHLEFiles.h"
 #import "VMTouchHLEOfflineFiles.h"
 #import "VMInstanceStore.h"
+#import "VMFirmwareLibraryViewController.h"
+#import "VMSettings.h"
 #import "VMIPALibraryViewController.h"
 #import "VMIPAInstallViewController.h"
 #import "VMLegacyStoreViewController.h"
@@ -767,12 +769,19 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
     if (self.openMachine) self.openMachine(_instanceID);
 }
 - (void)createProfile {
+    [VMFirmwareLibraryViewController chooseFirmwareFrom:self anchor:self.navigationItem.leftBarButtonItem
+        completion:^(NSDictionary *firmware) { [self createProfileWithFirmware:firmware]; }];
+}
+- (void)createProfileWithFirmware:(NSDictionary *)firmware {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"New Profile" message:nil preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"Profile name"; field.autocapitalizationType=UITextAutocapitalizationTypeWords; }];
+    NSString *defaultName=firmware[@"name"] ?: @"iPhone OS 3.1.3";
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=defaultName; field.autocapitalizationType=UITextAutocapitalizationTypeWords; }];
+    __weak UIAlertController *weakAlert=alert;
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Create" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        NSError *error=nil; NSString *name=[alert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString *identifier=[VMInstanceStore.sharedStore createInstanceNamed:name.length?name:@"iPhone OS 3.1.3" error:&error];
+        NSError *error=nil; NSString *name=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *identifier=[VMInstanceStore.sharedStore createInstanceNamed:name.length?name:defaultName
+            firmwareIdentifier:firmware[@"id"] diskSizeGiB:VMSettings.sharedSettings.newMachineDiskSizeGiB error:&error];
         if (identifier) { self->_instanceID=identifier; [NSUserDefaults.standardUserDefaults setObject:identifier forKey:@"OfflineAppsMachine"]; [self refreshApps]; }
         else { self->_message=error.localizedDescription; [self filterApps]; }
     }]];

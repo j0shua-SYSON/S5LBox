@@ -583,7 +583,7 @@ static bool test_bilinear_axis(float origin, float span,
                                float texel_origin, float texel_span,
                                uint32_t pixel, uint32_t dimension,
                                struct test_bilinear_axis *axis) {
-    if (!axis || !dimension || span <= 0.0f) return false;
+    if (!axis || !dimension || span == 0.0f) return false;
     float coordinate = texel_origin +
                        ((float)pixel + 0.5f - origin) *
                        (texel_span / span);
@@ -1101,6 +1101,227 @@ static void test_ta_stream_axis_aligned_atomic_scene(void) {
           "malformed 7f-triangle auxiliary completed or lost its cursor");
     stream[auxiliary_7f_triangle_start + 20u] ^= 1u;
 
+    s5l8900_free(&m);
+}
+
+/* iFile's image viewer emits a 320x20 strip as two three-vertex draws,
+ * sharing one diagonal, rather than the four-vertex form used elsewhere.
+ * The draw words below are retained from the failing viewer scene. */
+static void test_ta_image_viewer_triangle_pair(void) {
+    const uint32_t table0 = 0x08002000u, table2 = 0x08003000u;
+    const uint32_t object = 0x00100000u, region = 0x00029000u;
+    const uint32_t source = 0x00820000u, target = 0x00921000u;
+    const uint32_t stride = 320u * 4u;
+    uint32_t stream[160] = {0x10000010u};
+    uint32_t next = test_ta_global_transform(stream, 1u, 320u, 480u, 0, 0);
+    const uint32_t background_start = next;
+    next = test_ta_solid_draw(stream, next, 0, 0, 320, 20, 0xff102030u);
+    const uint32_t start = next;
+    static const uint32_t pair[] = {
+        0x10000005u, 0x22620e80u, 0xa6218000u, 0x0e515881u,
+        0xd6087610u, 0x48020000u, 0xf0020044u,
+        0u, 0u, 0u, 0u, 0x3f800000u, 0xffffffffu, 0u, 0u,
+        0u, 0x43a00000u, 0u, 0u, 0x3f800000u, 0xffffffffu, 0x43a00000u, 0u,
+        0u, 0x43a00000u, 0x41a00000u, 0u, 0x3f800000u, 0xffffffffu, 0x43a00000u, 0x41a00000u,
+        3u, 0x48020000u, 0xf0020044u,
+        0u, 0x43a00000u, 0x41a00000u, 0u, 0x3f800000u, 0xffffffffu, 0x43a00000u, 0x41a00000u,
+        0u, 0u, 0x41a00000u, 0u, 0x3f800000u, 0xffffffffu, 0u, 0x41a00000u,
+        0u, 0u, 0u, 0u, 0x3f800000u, 0xffffffffu, 0u, 0u,
+        3u,
+    };
+    memcpy(stream + next, pair, sizeof pair);
+    stream[start + 3u] = 0x0e500000u | (source >> 7);
+    next += (uint32_t)(sizeof pair / sizeof pair[0]);
+    stream[next++] = 0xf0000000u;
+
+    s5l8900_t m;
+    CHECK(s5l8900_init(&m, RAM_BASE, RAM_SIZE), "triangle-pair machine init failed");
+    if (!m.ram) return;
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_GART0, table0);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_GART2, table2);
+    test_map_gpu_page(&m, table0, object, 0x08010000u);
+    for (uint32_t off = 0u; off < stride * 32u; off += 0x1000u)
+        test_map_gpu_page(&m, table2, source + off, 0x08030000u + off);
+    for (uint32_t off = 0u; off < stride * 480u; off += 0x1000u)
+        test_map_gpu_page(&m, table2, target + off, 0x08060000u + off);
+    for (uint32_t y = 0; y < 32u; y++)
+        for (uint32_t x = 0; x < 320u; x++)
+            test_gpu_write32(&m, source + y * stride + x * 4u,
+                             (x + y) % 2u ? test_sprite_source_pixel(x, y) : 0u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_TA_DB, object);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_TA_REGION, region);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_RGNBASE, region);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_OBJBASE, object);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_PIXSAMP, 0x00020007u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_FBCTL, 6u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_FBXCLIP, 0x013f0000u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_FBYCLIP, 0x01df0000u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_FBSTART, target);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_FBSTRIDE, 320u);
+    test_gpu_write32(&m, target + 20u * stride, 0x12345678u);
+    test_ta_run_stream(&m, stream, next);
+    uint32_t mismatches = 0u;
+    for (uint32_t y = 0; y < 20u; y++)
+        for (uint32_t x = 0; x < 320u; x++)
+            mismatches += test_gpu_read32(&m, target + y * stride + x * 4u) !=
+                ((x + y) % 2u ? test_sprite_source_pixel(x, y) : 0u);
+    CHECK(mismatches == 0u, "triangle pair lost or double-blended %u pixels", mismatches);
+    CHECK(test_gpu_read32(&m, target + 20u * stride) == 0x12345678u,
+          "triangle pair wrote outside its rectangle");
+    CHECK(m.mbx_telemetry.completed_3d == 1u &&
+          m.mbx_telemetry.pixels_3d == 12800u &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x4cu,
+          "triangle pair did not complete its complete scene");
+
+    /* The captured 0x22620e80 requests ONE,ZERO replacement. Changing only
+     * the blend factors to ONE,ONE_MINUS_SRC_ALPHA must retain the background
+     * through zero-alpha texels instead. The same pipeline must carry into
+     * a new texture-only draw that omits the state word. */
+    uint32_t inherited[160];
+    memcpy(inherited, stream, (start + 1u) * sizeof(uint32_t));
+    inherited[start] = 0x10000004u;
+    memcpy(inherited + start + 1u, stream + start + 2u,
+           (next - start - 2u) * sizeof(uint32_t));
+    for (unsigned mode = 0u; mode < 3u; mode++) {
+        const bool blend = mode != 1u;
+        stream[start + 1u] = 0x36622e80u;
+        /* The preceding solid draw supplies state for the inherited cases. */
+        inherited[background_start + 1u] = blend ? 0x36602e80u : 0x22600e80u;
+        m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x4cu);
+        test_ta_run_stream(&m, mode == 0u ? stream : inherited,
+                           mode == 0u ? next : next - 1u);
+        mismatches = 0u;
+        for (uint32_t y = 0; y < 20u; y++)
+            for (uint32_t x = 0; x < 320u; x++) {
+                uint32_t pixel = (x + y) % 2u ? test_sprite_source_pixel(x, y) : 0u;
+                uint32_t expected = blend ? test_over(0xff102030u, pixel) : pixel;
+                mismatches += test_gpu_read32(&m, target + y * stride + x * 4u) != expected;
+            }
+        CHECK(!mismatches && m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x4cu,
+              "triangle blend-state mode %u mismatched %u pixels", mode, mismatches);
+    }
+    stream[start + 1u] = 0x22620e80u;
+
+    /* iFile pans a texture beyond a scissored viewport. The driver's mask
+     * packets must constrain both solid and textured draws, persist through
+     * the triangle continuation, and restore coverage for later UI chrome. */
+    uint32_t masked[256];
+    memcpy(masked, stream, background_start * sizeof(uint32_t));
+    uint32_t masked_next = test_ta_auxiliary_block(
+        masked, background_start, 0x22206f80u, 3u);
+    uint32_t mask_rect = masked_next;
+    masked_next = test_ta_auxiliary_block(masked, masked_next, 0x22207f80u, 4u);
+    const float viewport[4][2] = {{13, 5}, {13, 15}, {240, 5}, {240, 15}};
+    for (uint32_t v = 0; v < 4; v++) {
+        masked[mask_rect + 9u + v * 4u] = test_float_word(viewport[v][0]);
+        masked[mask_rect + 10u + v * 4u] = test_float_word(viewport[v][1]);
+    }
+    memcpy(masked + masked_next, stream + background_start,
+           (next - background_start - 1u) * sizeof(uint32_t));
+    masked_next += next - background_start - 1u;
+    masked_next = test_ta_auxiliary_block(masked, masked_next, 0x22207f80u, 3u);
+    masked_next = test_ta_solid_draw(masked, masked_next, 0, 0, 1, 1, 0xffabcdefu);
+    masked_next = test_ta_auxiliary_block(masked, masked_next, 0x22206f80u, 3u);
+    masked_next = test_ta_solid_draw(masked, masked_next, 0, 0, 320, 20, 0xffffffffu);
+    masked[masked_next++] = 0xf0000000u;
+    for (uint32_t y = 0; y < 20u; y++)
+        for (uint32_t x = 0; x < 320u; x++)
+            test_gpu_write32(&m, target + y * stride + x * 4u, 0xff765432u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x4cu);
+    test_ta_run_stream(&m, masked, masked_next);
+    mismatches = 0u;
+    for (uint32_t y = 0; y < 20u; y++)
+        for (uint32_t x = 0; x < 320u; x++) {
+            uint32_t expected = x >= 13u && x < 240u && y >= 5u && y < 15u
+                ? ((x + y) % 2u ? test_sprite_source_pixel(x, y) : 0u)
+                : 0xff765432u;
+            if (!x && !y) expected = 0xffabcdefu;
+            mismatches += test_gpu_read32(&m, target + y * stride + x * 4u) != expected;
+        }
+    CHECK(!mismatches && m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x4cu,
+          "TA viewport mask leaked, lost coverage, or failed to restore (%u pixels)", mismatches);
+
+    /* A malformed initial mask must fail before any framebuffer write. */
+    masked[mask_rect + 17u] = test_float_word(239.0f); // non-rectangular right edge
+    test_gpu_write32(&m, target, 0xff123456u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x4cu);
+    test_ta_run_stream(&m, masked, masked_next);
+    CHECK(test_gpu_read32(&m, target) == 0xff123456u &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
+          "malformed initial TA mask committed part of the scene");
+    uint32_t empty_scene[64] = {0x10000010u};
+    uint32_t empty_next = test_ta_auxiliary_block(empty_scene, 1u, 0x22206f80u, 3u);
+    empty_next = test_ta_solid_draw(empty_scene, empty_next, 0, 0, 320, 20, 0xffffffffu);
+    empty_scene[empty_next++] = 0xf0000000u;
+    test_ta_run_stream(&m, empty_scene, empty_next);
+    CHECK(test_gpu_read32(&m, target) == 0xff123456u &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x4cu,
+          "fully masked TA scene must complete without writing pixels");
+
+    /* During toolbar animation the captured point-sampled quad is 479.8529
+     * pixels high while its UV extent remains 480. Exercise that fractional
+     * edge condition, then enlargement and reduction with known texel IDs. */
+    for (uint32_t y = 0; y < 32u; y++)
+        for (uint32_t x = 0; x < 320u; x++)
+            test_gpu_write32(&m, source + y * stride + x * 4u,
+                             0xff000000u | (y * 320u + x));
+    for (unsigned mode = 0u; mode < 3u; mode++) {
+        uint32_t point_stream[64] = {0x10000010u};
+        uint32_t pn = test_ta_global_transform(point_stream, 1u, 320u, 480u, 0, 0);
+        float dw = mode == 2u ? 160.0f : 320.0f;
+        float dh = mode == 0u ? 19.8529f : mode == 1u ? 20.0f : 10.0f;
+        float tw = mode == 1u ? 160.0f : 320.0f;
+        float th = mode == 1u ? 10.0f : 20.0f;
+        const float px[4] = {dw, dw, 0, 0}, py[4] = {0, dh, 0, dh};
+        const float pu[4] = {tw, tw, 0, 0}, pv[4] = {0, th, 0, th};
+        pn = test_ta_textured_draw(point_stream, pn, 0xa6218000u,
+            0x0e500000u | (source >> 7), 0xd6087610u, px, py, pu, pv, 0xffffffffu);
+        point_stream[pn++] = 0xf0000000u;
+        for (uint32_t y = 0; y < 20u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                test_gpu_write32(&m, target + y * stride + x * 4u, 0xff102030u);
+        m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x4cu);
+        test_ta_run_stream(&m, point_stream, pn);
+        mismatches = 0u;
+        for (uint32_t y = 0; y < 20u; y++)
+            for (uint32_t x = 0; x < 320u; x++) {
+                uint32_t expected = 0xff102030u;
+                if (mode != 2u || (x < 160u && y < 10u)) {
+                    uint32_t sx = mode == 0u ? x : mode == 1u ? x / 2u : x * 2u + 1u;
+                    uint32_t sy = mode == 0u ? y : mode == 1u ? y / 2u : y * 2u + 1u;
+                    expected = 0xff000000u | (sy * 320u + sx);
+                }
+                mismatches += test_gpu_read32(&m, target + y * stride + x * 4u) != expected;
+            }
+        CHECK(!mismatches && m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x4cu,
+              "TA point sampling mode %u mismatched %u pixels", mode, mismatches);
+    }
+
+    /* Damage the second triangle's shared UV, colour, raster control or
+     * terminator. No earlier solid draw may leak from the rejected scene. */
+    const uint32_t damaged[] = {40u, 39u, 33u, 58u, 42u};
+    for (unsigned i = 0; i < sizeof damaged / sizeof damaged[0]; i++) {
+        m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x4cu);
+        test_gpu_write32(&m, target, 0xffabcdefu);
+        stream[start + damaged[i]] ^= 1u;
+        test_ta_run_stream(&m, stream, next);
+        CHECK(test_gpu_read32(&m, target) == 0xffabcdefu &&
+              m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
+              "malformed triangle pair %u partially committed", i);
+        stream[start + damaged[i]] ^= 1u;
+    }
+    stream[start + 1u] |= 8u; // an unsupported subtract equation must fail atomically
+    test_ta_run_stream(&m, stream, next);
+    CHECK(test_gpu_read32(&m, target) == 0xffabcdefu &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
+          "unsupported blend equation partially committed");
+    stream[start + 1u] &= ~8u;
+    for (uint32_t end = start + 31u; end < start + 59u; end++) {
+        test_ta_run_stream(&m, stream, end);
+        CHECK(test_gpu_read32(&m, target) == 0xffabcdefu &&
+              m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
+              "truncated triangle pair committed at word %u", end - start);
+    }
     s5l8900_free(&m);
 }
 
@@ -2335,6 +2556,98 @@ static void test_safari_tabs_bounded_source_stride_copy(void) {
     s5l8900_free(&m);
 }
 
+/* Cydia's iFile description scrolls a 320x512 WebKit tile. The captured
+ * copy starts at source row 146 and ends at 512 while drawing only rows
+ * 64..430 of the screen. Source storage is not limited to panel height. */
+static void test_web_tile_tall_source_copy(void) {
+    enum { STRIDE = 0x500u, SOURCE_HEIGHT = 512u, TOP = 64u, HEIGHT = 366u };
+    const uint32_t table2 = 0x08003000u, table3 = 0x08002000u;
+    const uint32_t target = 0x00997000u, target_pa = 0x08040000u;
+    const uint32_t source = 0x00d8d080u, source_page = 0x00d8d000u;
+    const uint32_t source_pa = 0x08100000u;
+    uint32_t packet[16] = {
+        0xa0060500u, target, 0x94060500u, source,
+        0x30000092u, 0x60800200u, 0x8000ccccu, 0xffffffffu,
+        0x00000040u, 0x014001aeu, 0x70000000u, 0x70000000u,
+        0x70000000u, 0x70000000u, 0x70000000u, 0x70000000u,
+    };
+    s5l8900_t m;
+    CHECK(s5l8900_init(&m, RAM_BASE, RAM_SIZE), "web tile init failed");
+    if (!m.ram) return;
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_GART2, table2);
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_GART3, table3);
+    for (uint32_t page = 0; page < STRIDE * 480u; page += 0x1000u)
+        test_map_gpu_page(&m, table2, target + page, target_pa + page);
+    for (uint32_t page = 0;
+         page < 0x80u + STRIDE * SOURCE_HEIGHT; page += 0x1000u)
+        test_map_gpu_page(&m, table3, source_page + page, source_pa + page);
+    test_gpu_write32(&m, source + 146u * STRIDE, 0xff112233u);
+    test_gpu_write32(&m, source + 480u * STRIDE, 0xff445566u);
+    test_gpu_write32(&m, source + 511u * STRIDE + 319u * 4u, 0xff778899u);
+    test_gpu_write32(&m, target + TOP * STRIDE - 4u, 0xffabcdefu);
+    test_gpu_write32(&m, target + (TOP + HEIGHT) * STRIDE, 0xfffedcbau);
+    write_packet(&m, RING + 0x4720u, packet, 16u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + RING, 0xf0000000u);
+    CHECK(test_gpu_read32(&m, target + TOP * STRIDE) == 0xff112233u &&
+          test_gpu_read32(&m, target + (TOP + 334u) * STRIDE) == 0xff445566u &&
+          test_gpu_read32(&m, target + (TOP + HEIGHT - 1u) * STRIDE +
+                          319u * 4u) == 0xff778899u,
+          "web tile did not copy through source row 511");
+    CHECK(test_gpu_read32(&m, target + TOP * STRIDE - 4u) == 0xffabcdefu &&
+          test_gpu_read32(&m, target + (TOP + HEIGHT) * STRIDE) == 0xfffedcbau,
+          "web tile changed pixels outside its screen rectangle");
+    CHECK(m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x400u &&
+          m.mbx_telemetry.completed_2d == 1u &&
+          m.mbx_telemetry.rejected_2d == 0u &&
+          m.mbx_telemetry.bytes_2d == (uint64_t)STRIDE * HEIGHT,
+          "web tile copy did not complete with the correct byte count");
+
+    /* Starting below row 480 is valid too, with the same bounded destination. */
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x400u);
+    packet[4] = 0x300001e0u;
+    packet[9] = 0x01400060u;
+    write_packet(&m, RING + 0x4800u, packet, 16u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + RING, 0xf0000000u);
+    CHECK(test_gpu_read32(&m, target + TOP * STRIDE) == 0xff445566u &&
+          test_gpu_read32(&m, target + 95u * STRIDE + 319u * 4u) == 0xff778899u &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x400u,
+          "copy starting at source row 480 failed");
+
+    /* A late missing source PTE must still reject the whole batch, including
+     * the earlier fill. Removing the panel-height assumption is not permission
+     * to read unmapped storage or partially commit a frame. */
+    m.bus.write32(m.bus.ctx, MBX_BASE + REG_ACK, 0x400u);
+    test_gpu_write32(&m, target, 0xffabcdefu);
+    test_gpu_write32(&m, target + TOP * STRIDE, 0xfffedcbau);
+    uint32_t fill[16];
+    memcpy(fill, packet, sizeof fill);
+    fill[3] = 0u;
+    fill[4] = 0x30000000u;
+    fill[6] = 0x8000f0f0u;
+    fill[7] = 0xff102030u;
+    fill[8] = 0u;
+    fill[9] = 0x00010001u;
+    test_map_gpu_page(&m, table3, source_page + 0xa0000u, 0u);
+    write_packet(&m, RING + 0x4900u, fill, 16u);
+    write_packet(&m, RING + 0x4940u, packet, 16u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + RING, 0xf0000000u);
+    CHECK(test_gpu_read32(&m, target) == 0xffabcdefu &&
+          test_gpu_read32(&m, target + TOP * STRIDE) == 0xfffedcbau &&
+          m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
+          "unmapped tall source partially committed a batch");
+
+    test_map_gpu_page(&m, table3, source_page + 0xa0000u, source_pa + 0xa0000u);
+    packet[8] = 0x000001dfu;
+    packet[9] = 0x014001e1u;
+    write_packet(&m, RING + 0x4a00u, packet, 16u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + RING, 0xf0000000u);
+    CHECK(m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u &&
+          m.mbx_telemetry.completed_2d == 2u &&
+          m.mbx_telemetry.rejected_2d == 3u,
+          "tall source support relaxed the destination bounds");
+    s5l8900_free(&m);
+}
+
 static void test_split_lower_surface_black_fill(void) {
     enum { STRIDE = 0x500u, WIDTH = 320u, HEIGHT = 480u, TOP = 20u };
     const uint32_t table2 = 0x08003000u;
@@ -2756,6 +3069,22 @@ static void test_premultiplied_2d_clock_form(void) {
           "unknown 2D blend equation changed the destination");
     CHECK(m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
           "unknown 2D blend equation raised completion");
+
+    /* RGB values above alpha are valid operands for this hardware equation.
+     * Do not discard a scrolling batch because a source violates the usual
+     * premultiplication convention; saturate each resulting channel. */
+    packet[6] ^= 1u;
+    test_gpu_write32(&m, source + 4u, 0x00ff4000u);
+    test_gpu_write32(&m, source + 8u, 0x80ffffffu);
+    test_gpu_write32(&m, first, 0xff102030u);
+    test_gpu_write32(&m, first + 4u, 0xff405060u);
+    write_packet(&m, RING + 0xd0u, packet, 18u);
+    m.bus.write32(m.bus.ctx, MBX_BASE + RING, 0xf0000000u);
+    CHECK(test_gpu_read32(&m, first) == 0xffff6030u &&
+          test_gpu_read32(&m, first + 4u) == 0xffffffffu,
+          "2D source-over rejected raw channels or failed to saturate");
+    CHECK(m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0x400u,
+          "valid non-premultiplied operands did not complete their batch");
 
     s5l8900_free(&m);
 }
@@ -5236,7 +5565,8 @@ static void test_captured_status_form(const struct mbx_test_status_form *form) {
                 changed[2] = form->source_control | (form->source >> 7);
                 changed[5] = 0x0e500000u | (target >> 7);
                 if (variant == 0u) {
-                    changed[2] |= 0x80000000u; /* unmeasured filtered reflection */
+                    changed[9] = changed[11] = changed[13] = changed[15];
+                    /* Degenerate height, even with coherent duplicate words. */
                 } else if (variant == 1u) {
                     changed[8] = changed[12] = form->quad[10];
                     changed[10] = changed[14] = form->quad[8];
@@ -5311,7 +5641,10 @@ static void test_captured_status_form(const struct mbx_test_status_form *form) {
              * the captured integer crop.  Keep both redundant corners in
              * agreement so rejection proves the unfiltered path did not
              * silently invent nearest-neighbour rounding. */
-            bool row_major = form->mirror_y || form->quad[3] == 0xa6884710u;
+            bool row_major = form->quad[8] == form->quad[12] &&
+                             form->quad[10] == form->quad[14] &&
+                             form->quad[9] == form->quad[11] &&
+                             form->quad[13] == form->quad[15];
             uint32_t first_v_word = object + 0x1f0u +
                                     (row_major ? 26u : 31u) * 4u;
             uint32_t second_v_word = object + 0x1f0u +
@@ -5336,21 +5669,19 @@ static void test_captured_status_form(const struct mbx_test_status_form *form) {
             test_gpu_write32(&m, second_v_word, second_v);
 
             if (form->quad[3] == 0xa6884710u) {
-                /* Corner order does not establish sampling semantics. Keep
-                 * the direct packet's coherent geometry and allocation but
-                 * switch to the alternate sampler pair; no full-extent form
-                 * has measured that operation, so it must remain atomic. */
+                /* A sampler and its companion must still match. The complete
+                 * alternate pair now has a captured unity-copy meaning, but
+                 * changing just one word must not manufacture that pair. */
                 uint32_t sampler_word = object + 0x1f0u + 3u * 4u;
                 uint32_t companion_word = object + 0x1f0u + 6u * 4u;
                 test_gpu_write32(&m, first, 0x89abcdefu);
                 test_gpu_write32(&m, sampler_word, 0xd6887610u);
-                test_gpu_write32(&m, companion_word, 0xa3104620u);
                 m.bus.write32(m.bus.ctx, MBX_BASE + REG_RENDER, 1u);
                 CHECK(test_gpu_read32(&m, first) == 0x89abcdefu,
-                      "%s unmeasured full-extent sampler changed the destination",
+                      "%s mismatched full-extent sampler changed the destination",
                       form->name);
                 CHECK(m.bus.read32(m.bus.ctx, MBX_BASE + REG_STATUS) == 0u,
-                      "%s unmeasured full-extent sampler raised completion",
+                      "%s mismatched full-extent sampler raised completion",
                       form->name);
                 test_gpu_write32(&m, sampler_word, form->quad[3]);
                 test_gpu_write32(&m, companion_word, form->quad[6]);
@@ -5646,6 +5977,107 @@ static const struct mbx_test_status_form navigation_vertical_resample_form = {
         0x3f200000u, 0x3f6e0000u, 0x3ea00000u, 0x3dce0000u,
     },
 };
+
+/* iFile's folder transition uses the alternate sampler with integer UVs,
+ * no half-texel flag, and row-major corners. This retained draw slides a
+ * 287x49 cell left by 217 pixels while fading it to 165/255 opacity.
+ * The clipped rectangle, register values and 44-word record are from the
+ * device; the source pixels are synthetic and check the complete crop. */
+static void test_unfiltered_alternate_navigation(void) {
+    const struct mbx_test_status_form form = {
+        .name = "iFile unfiltered alternate navigation cell",
+        .semantic_sprite = true,
+        .variable_vertex_alpha = true,
+        .boundary_override = true,
+        .xclip = 0x00480000u, .yclip = 0x00900050u,
+        .target = 0x00897000u,
+        .tile_x0 = 0u, .tile_x1 = 8u,
+        .tile_y0 = 5u, .tile_y1 = 8u,
+        .left = 0u, .top = 86u, .width = 70u, .height = 49u,
+        .source = 0x00be6080u, .source_x0 = 217u,
+        .source_stride = 0x480u, .source_control = 0x0e480000u,
+        .source_width = 287u, .source_height = 49u,
+        .expected_covered_pixels = 3430u,
+        .boundary = {
+            0u, 0x43070000u, 0u, 0x42ac0000u,
+            0x428c0000u, 0x43070000u, 0x428c0000u, 0x42ac0000u,
+        },
+        .quad = {
+            0xe0000000u, 0xa6318000u, 0x0e497cc1u, 0xd6887610u,
+            0xa7718000u, 0x0e5112e0u, 0xa3104620u, 0x22250e80u,
+            0xc3590000u, 0x42ac0000u, 0x428c0000u, 0x42ac0000u,
+            0xc3590000u, 0x43070000u, 0x428c0000u, 0x43070000u,
+            0u, 0u, 0u, 0u,
+            0x3f800000u, 0x3f800000u, 0x3f800000u, 0x3f800000u,
+            0xa5000000u, 0u, 0u, 0xbe590000u,
+            0x3dac0000u, 0xa5000000u, 0x3f0f8000u, 0u,
+            0x3d8c0000u, 0x3dac0000u, 0xa5000000u, 0u,
+            0x3f440000u, 0xbe590000u, 0x3e070000u, 0xa5000000u,
+            0x3f0f8000u, 0x3f440000u, 0x3d8c0000u, 0x3e070000u,
+        },
+    };
+    test_captured_status_form(&form);
+}
+
+/* Safari reverses both axes of this filtered title-bar strip while scrolling.
+ * The quad and clip registers are captured. The integer boundary is a
+ * reconstructed scissor within that clip; pixels are synthetic. */
+static void test_filtered_mirrored_sprites(void) {
+    struct mbx_test_status_form form = {
+        .name = "Safari reversed filtered title-bar strip",
+        .semantic_sprite = true, .boundary_override = true,
+        .arbitrary_bgra_probe = true,
+        .xclip = 0x01400000u, .yclip = 0x00200010u,
+        .tile_x0 = 0u, .tile_x1 = 39u, .tile_y0 = 1u, .tile_y1 = 1u,
+        .left = 0u, .top = 20u, .width = 320u, .height = 10u,
+        .source = 0x0082b000u,
+        .source_stride = 0x20u, .source_control = 0x8e000000u,
+        .source_width = 1u, .source_height = 30u,
+        .expected_covered_pixels = 3200u,
+        .boundary = {
+            0u, 0x41f00000u, 0u, 0x41a00000u,
+            0x43a00000u, 0x41f00000u, 0x43a00000u, 0x41a00000u,
+        },
+        .quad = {
+            0xe0000000u, 0xa0218001u, 0x8e010560u, 0xa6884710u,
+            0xa7718000u, 0x0e5145a0u, 0xae504ea0u, 0x22250e80u,
+            0x43a00000u, 0x42480000u, 0u, 0x42480000u,
+            0x43a00000u, 0x41a00000u, 0u, 0x41a00000u,
+            0u, 0u, 0u, 0u,
+            0x3f800000u, 0x3f800000u, 0x3f800000u, 0x3f800000u,
+            0xff000000u, 0u, 0u, 0x3ea00000u, 0x3d480000u,
+            0xff000000u, 0x3d800000u, 0u, 0u, 0x3d480000u,
+            0xff000000u, 0u, 0x3f700000u, 0x3ea00000u, 0x3ca00000u,
+            0xff000000u, 0x3d800000u, 0x3f700000u, 0u, 0x3ca00000u,
+        },
+    };
+    test_captured_status_form(&form);
+
+    /* The captured half-column cannot distinguish horizontal reversal by
+     * itself. Widen the synthetic texture, exercise each axis independently,
+     * and include the full height so both ends of the gradient are checked. */
+    form.name = "filtered reversed axes with a multicolour texture";
+    form.source_width = 8u;
+    form.quad[30] = form.quad[40] = test_float_word(7.5f / 8.0f);
+    form.height = 30u;
+    form.expected_covered_pixels = 9600u;
+    form.boundary[1] = form.boundary[5] = test_float_word(50.0f);
+    form.yclip = 0x00400010u;
+    form.tile_y1 = 3u;
+    for (unsigned axes = 1u; axes <= 3u; axes++) {
+        for (unsigned vertex = 0u; vertex < 4u; vertex++) {
+            float x = ((vertex & 1u) != 0u) != ((axes & 1u) != 0u)
+                ? 320.0f : 0.0f;
+            float y = ((vertex & 2u) != 0u) != ((axes & 2u) != 0u)
+                ? 50.0f : 20.0f;
+            form.quad[8u + vertex * 2u] = test_float_word(x);
+            form.quad[9u + vertex * 2u] = test_float_word(y);
+            form.quad[27u + vertex * 5u] = test_float_word(x / 1024.0f);
+            form.quad[28u + vertex * 5u] = test_float_word(y / 1024.0f);
+        }
+        test_captured_status_form(&form);
+    }
+}
 
 /* Exercise each validated sampler across all combinations of shrinking,
  * unity and growing X/Y. These are generated geometry variants, not captures.
@@ -7405,6 +7837,7 @@ int main(void) {
     test_full_lower_surface_opaque_fill();
     test_safari_tabs_opaque_fill_batch();
     test_safari_tabs_bounded_source_stride_copy();
+    test_web_tile_tall_source_copy();
     test_split_lower_surface_black_fill();
     test_settings_transition_transparent_clear_batch();
     test_springboard_settings_black_fill_batch();
@@ -7414,6 +7847,7 @@ int main(void) {
     test_ta_context_load_handshake();
     test_ta_submission_completion();
     test_ta_stream_axis_aligned_atomic_scene();
+    test_ta_image_viewer_triangle_pair();
     test_ta_stream_orthographic_affine_texture();
     test_ta_stream_voice_memos_near_unity_rotation();
     test_ta_stream_weather_marker2_quads();
@@ -7430,8 +7864,10 @@ int main(void) {
     test_compact_clipped_zero_coverage();
     test_pointer_selected_solid_quad();
     test_unfiltered_mirrored_sprites();
+    test_filtered_mirrored_sprites();
     test_later_tiled_status_sprites();
     test_filtered_rectangle_scale_matrix();
+    test_unfiltered_alternate_navigation();
     test_captured_status_form(&navigation_vertical_resample_form);
     struct mbx_test_status_form vertical = navigation_vertical_resample_form;
     vertical.name = "relocated navigation vertical magnification";
