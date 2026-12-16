@@ -540,6 +540,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 @interface UIColor : NSObject
 + (id)colorWithRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha;
 + (id)whiteColor;
+- (id)CGColor;
 @end
 @interface UIView : NSObject
 - (id)initWithFrame:(CGRect)rect;
@@ -549,6 +550,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)layoutSubviews;
 - (void)setBackgroundColor:(id)color;
 - (void)addSubview:(id)view;
+- (BOOL)isHidden;
 - (void)insertSubview:(id)view aboveSubview:(id)sibling;
 - (void)insertSubview:(id)view belowSubview:(id)sibling;
 - (id)subviews;
@@ -565,6 +567,10 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)touchesBegan:(id)touches withEvent:(id)event;
 @end
 @interface CALayer : NSObject
+- (void)setFrame:(CGRect)frame;
+- (void)setContentsScale:(float)scale;
+- (float)contentsScale;
+- (id)contents;
 - (id)sublayers;
 - (id)superlayer;
 - (void)addSublayer:(id)layer;
@@ -1214,6 +1220,139 @@ static void toolbar_click(UIControl *button) {
     [button touchesBegan:touches withEvent:0]; [button touchesEnded:touches withEvent:0];
     [touch release]; [button release];
 }
+@interface UIDevice : NSObject
++ (id)currentDevice;
+- (id)systemVersion;
+@end
+@interface UINavigationItem : NSObject
+- (id)initWithTitle:(id)title;
+- (id)title;
+- (void)setTitleView:(id)view;
+- (void)setRightBarButtonItem:(id)item;
+- (void)setHidesBackButton:(BOOL)value animated:(BOOL)animated;
+@end
+@interface UINavigationBar : UIView
+- (id)topItem;
+- (id)backItem;
+- (NSArray *)items;
+- (void)pushNavigationItem:(id)item animated:(BOOL)animated;
+- (id)popNavigationItemAnimated:(BOOL)animated;
+@end
+@interface UIViewController : NSObject
+- (UIView *)view;
+- (BOOL)isViewLoaded;
+- (void)setTitle:(id)title;
+- (id)title;
+- (UINavigationItem *)navigationItem;
+- (id)navigationController;
+- (id)parentViewController;
+- (id)modalViewController;
+- (id)presentingViewController;
+- (void)presentModalViewController:(id)child animated:(BOOL)animated;
+- (void)dismissModalViewControllerAnimated:(BOOL)animated;
+- (id)editButtonItem;
+- (BOOL)isEditing;
+- (void)viewDidLoad;
+- (void)viewDidAppear:(BOOL)animated;
+- (void)viewDidDisappear:(BOOL)animated;
+@end
+@interface UINavigationController : UIViewController
+- (id)initWithRootViewController:(id)vc;
+- (UINavigationBar *)navigationBar;
+- (void)setNavigationBarHidden:(BOOL)value animated:(BOOL)animated;
+- (BOOL)isNavigationBarHidden;
+- (void)setToolbarHidden:(BOOL)value animated:(BOOL)animated;
+- (BOOL)isToolbarHidden;
+- (void)pushViewController:(id)vc animated:(BOOL)animated;
+- (id)popViewControllerAnimated:(BOOL)animated;
+- (NSArray *)popToRootViewControllerAnimated:(BOOL)animated;
+- (id)topViewController;
+- (NSArray *)viewControllers;
+- (void)setViewControllers:(id)controllers animated:(BOOL)animated;
+@end
+@interface NavigationProbe : UIViewController { @public unsigned loaded,appear,disappear; }
+@end
+@implementation NavigationProbe
+- (void)viewDidLoad { [super viewDidLoad]; loaded++; }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; appear++; }
+- (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; disappear++; }
+@end
+
+static unsigned navigation_smoke(void) {
+    unsigned failures=0;
+    failures += ![[[UIDevice currentDevice] systemVersion] isEqualToString:@"3.1.3"];
+    NavigationProbe *root=[[NavigationProbe alloc] init], *detail=[[NavigationProbe alloc] init];
+    [root setTitle:@"Root"];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:root];
+    UINavigationBar *bar=[nav navigationBar];
+    failures += [nav topViewController]!=root || [root navigationController]!=nav ||
+                [root isViewLoaded] || [bar topItem]!=[root navigationItem] || [bar backItem]!=0;
+    UIView *container=[nav view];
+    failures += !container || [[root view] superview]!=container || root->loaded!=1 || root->appear!=1;
+    CGRect frame=[[root view] frame];
+    failures += frame.origin.y!=44 || frame.size.height!=[container frame].size.height-44;
+    [nav setNavigationBarHidden:1 animated:1];
+    failures += ![nav isNavigationBarHidden] || [[root view] frame].origin.y!=0;
+    [nav setNavigationBarHidden:0 animated:0];
+    [nav setToolbarHidden:0 animated:0];
+    failures += [nav isToolbarHidden] || [[root view] frame].size.height!=frame.size.height-44;
+    [nav setToolbarHidden:1 animated:1];
+    [nav pushViewController:detail animated:1];
+    [detail setTitle:@"Detail"];
+    failures += [detail parentViewController]!=nav || [[nav viewControllers] count]!=2 ||
+        ![[[bar topItem] title] isEqualToString:@"Detail"] || [bar backItem]!=[root navigationItem] ||
+        [[root view] superview]!=0 || root->disappear!=1 || detail->appear!=1;
+    ToolbarTarget *target=[[ToolbarTarget alloc] initWithFrame:(CGRect){{0,0},{32,32}}];
+    UIBarButtonItem *action=[[UIBarButtonItem alloc] initWithTitle:@"Edit" style:0 target:target action:@selector(pressed:)];
+    [[detail navigationItem] setRightBarButtonItem:action];
+    UIToolbar *row=[[bar subviews] objectAtIndex:0];
+    failures += [[row subviews] count]!=2;
+    toolbar_click([[row subviews] objectAtIndex:1]);
+    failures += target->calls!=1 || target->sender!=action;
+    [[detail navigationItem] setHidesBackButton:1 animated:1];
+    failures += [[row subviews] count]!=1;
+    [[detail navigationItem] setHidesBackButton:0 animated:0];
+    toolbar_click([[row subviews] objectAtIndex:0]);
+    failures += [nav topViewController]!=root || [detail navigationController]!=0 ||
+        detail->disappear!=1 || root->appear!=2 || root->loaded!=1 || [bar backItem]!=0;
+    failures += [nav popViewControllerAnimated:1]!=0;
+    [[detail navigationItem] setRightBarButtonItem:0];
+    [action release]; [target release];
+    [nav pushViewController:detail animated:0];
+    NSArray *removed=[nav popToRootViewControllerAnimated:0];
+    failures += [removed count]!=1 || [removed objectAtIndex:0]!=detail || detail->loaded!=1;
+    [[root navigationItem] setRightBarButtonItem:[root editButtonItem]];
+    toolbar_click([[row subviews] objectAtIndex:0]);
+    failures += ![root isEditing] || ![[[root editButtonItem] title] isEqualToString:@"Done"];
+    toolbar_click([[row subviews] objectAtIndex:0]);
+    failures += [root isEditing] || ![[[root editButtonItem] title] isEqualToString:@"Edit"];
+    UIView *host=[[UIView alloc] initWithFrame:(CGRect){{0,0},{320,480}}];
+    [host addSubview:container];
+    unsigned appearances=detail->appear;
+    [root presentModalViewController:detail animated:1];
+    failures += [root modalViewController]!=detail || [nav modalViewController]!=detail ||
+        [detail presentingViewController]!=nav || ![container isHidden] ||
+        [[detail view] superview]!=host || detail->appear!=appearances+1;
+    [detail dismissModalViewControllerAnimated:1];
+    failures += [root modalViewController]!=0 || [detail parentViewController]!=0 ||
+        [container isHidden] || [[detail view] superview]!=0;
+    [root presentModalViewController:detail animated:0];
+    [root dismissModalViewControllerAnimated:0];
+    failures += [nav modalViewController]!=0 || [container isHidden];
+    [host release];
+    [nav release];
+    failures += [root navigationController]!=0;
+    [root release]; [detail release];
+    UINavigationBar *standalone=[[UINavigationBar alloc] initWithFrame:(CGRect){{0,0},{320,44}}];
+    UINavigationItem *item=[[UINavigationItem alloc] initWithTitle:@"Standalone"];
+    [standalone pushNavigationItem:item animated:0];
+    failures += [standalone topItem]!=item || [standalone popNavigationItemAnimated:1]!=item;
+    failures += [[standalone items] count]!=0;
+    [item release]; [standalone release];
+    printf("S5LBOX-HLE-NAVIGATION %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 static unsigned toolbar_smoke(void) {
     unsigned failures=0;
     ToolbarTarget *target=[[ToolbarTarget alloc] initWithFrame:(CGRect){{0,0},{320,480}}];
@@ -2376,6 +2515,43 @@ static unsigned binary_heap_smoke(void) {
     return failures;
 }
 
+@interface CAGradientLayer : CALayer
+- (void)setColors:(id)colors;
+- (void)setLocations:(id)locations;
+- (void)setStartPoint:(CGPoint)p;
+- (void)setEndPoint:(CGPoint)p;
+@end
+
+static unsigned gradient_smoke(void) {
+    unsigned failures=0;
+    CAGradientLayer *layer=[[CAGradientLayer alloc] init];
+    [layer setFrame:(CGRect){{0,0},{4,8}}];
+    id red=[[UIColor colorWithRed:1 green:0 blue:0 alpha:1] CGColor];
+    id blue=[[UIColor colorWithRed:0 green:0 blue:1 alpha:1] CGColor];
+    [layer setColors:[NSArray arrayWithObjects:red,blue,0]];
+    [layer setLocations:[NSArray arrayWithObjects:[NSNumber numberWithFloat:0.25f],[NSNumber numberWithFloat:0.75f],0]];
+    [layer displayIfNeeded];
+    id image=[layer contents];
+    failures += [layer contentsScale]!=1 || !image || CGImageGetWidth(image)!=4 || CGImageGetHeight(image)!=8;
+    if (image) {
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider(image));
+        const unsigned char *bytes=[data bytes];
+        failures += [data length]!=128 || bytes[0]!=255 || bytes[2]!=0 || bytes[124]!=0 || bytes[126]!=255;
+        [data release];
+    }
+    [layer setStartPoint:(CGPoint){1,0.5f}];
+    [layer setEndPoint:(CGPoint){0,0.5f}];
+    [layer setContentsScale:2];
+    [layer displayIfNeeded];
+    image=[layer contents];
+    failures += [layer contentsScale]!=2 || !image || CGImageGetWidth(image)!=8 || CGImageGetHeight(image)!=16;
+    [layer setColors:0]; [layer displayIfNeeded];
+    failures += [layer contents]!=0;
+    [layer release];
+    printf("S5LBOX-HLE-GRADIENT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 @interface NSString (ByteConversion)
 - (BOOL)getBytes:(void *)buf maxLength:(unsigned)maxLength usedLength:(unsigned *)used
         encoding:(unsigned)encoding options:(unsigned)options range:(NSRange)range
@@ -2421,7 +2597,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=object_copy_smoke()+byte_conversion_smoke();
+    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

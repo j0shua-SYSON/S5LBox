@@ -22,7 +22,7 @@ use crate::frameworks::core_graphics::cg_context::{
 use crate::frameworks::core_graphics::cg_image::{
     kCGImageAlphaPremultipliedLast, kCGImageByteOrder32Big,
 };
-use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
 use crate::frameworks::foundation::ns_array;
 use crate::frameworks::foundation::ns_string::{self, get_static_str, to_rust_string};
 use crate::mem::{GuestUSize, Ptr};
@@ -54,6 +54,7 @@ pub(super) struct CALayerHostObject {
     pub(super) needs_display_on_bounds_change: bool,
     /// `CGImageRef*`
     pub(super) contents: id,
+    pub(super) contents_scale: CGFloat,
     /// For CAEAGLLayer only
     pub(super) drawable_properties: id,
     /// For CAEAGLLayer only (internal state for compositor)
@@ -105,6 +106,36 @@ pub const CONSTANTS: ConstantExports = &[
     ),
 ];
 
+impl Default for CALayerHostObject {
+    fn default() -> Self {
+        Self {
+            delegate: nil,
+            sublayers: Vec::new(),
+            superlayer: nil,
+            bounds: CGRect::default(),
+            position: CGPoint { x: 0.0, y: 0.0 },
+            anchor_point: CGPoint { x: 0.5, y: 0.5 },
+            affine_transform: CGAffineTransformIdentity,
+            hidden: false,
+            opaque: false,
+            opacity: 1.0,
+            background_color: None,
+            corner_radius: 0.0,
+            needs_display: false,
+            needs_display_on_bounds_change: false,
+            contents: nil,
+            contents_scale: 1.0,
+            drawable_properties: nil,
+            presented_pixels: None,
+            cg_context: None,
+            gles_texture: None,
+            gles_texture_is_up_to_date: false,
+            animations: HashMap::new(),
+            anonymous_animations: HashSet::new(),
+        }
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -112,34 +143,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation CALayer: NSObject
 
 + (id)alloc {
-    let host_object = Box::new(CALayerHostObject {
-        delegate: nil,
-        sublayers: Vec::new(),
-        superlayer: nil,
-        bounds: CGRect {
-            origin: CGPoint { x: 0.0, y: 0.0 },
-            size: CGSize { width: 0.0, height: 0.0 }
-        },
-        position: CGPoint { x: 0.0, y: 0.0 },
-        anchor_point: CGPoint { x: 0.5, y: 0.5 },
-        affine_transform: CGAffineTransformIdentity,
-        hidden: false,
-        opaque: false,
-        opacity: 1.0,
-        background_color: None, // transparency
-        corner_radius: 0.0,
-        needs_display: false,
-        needs_display_on_bounds_change: false,
-        contents: nil,
-        drawable_properties: nil,
-        presented_pixels: None,
-        cg_context: None,
-        gles_texture: None,
-        gles_texture_is_up_to_date: false,
-        animations: HashMap::new(),
-        anonymous_animations: HashSet::new(),
-    });
-    env.objc.alloc_object(this, host_object, &mut env.mem)
+    env.objc.alloc_object(this, Box::<CALayerHostObject>::default(), &mut env.mem)
 }
 
 + (id)layer {
@@ -535,6 +539,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     CGContextTranslateCTM(env, cg_context, origin.x, origin.y);
 }
 
+- (CGFloat)contentsScale { env.objc.borrow::<CALayerHostObject>(this).contents_scale }
+- (())setContentsScale:(CGFloat)scale {
+    if scale.is_finite() && scale > 0.0 {
+        let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+        if layer.contents_scale != scale {
+            layer.contents_scale = scale;
+            layer.needs_display = true;
+        }
+    }
+}
 // CGImageRef*
 - (id)contents {
     env.objc.borrow::<CALayerHostObject>(this).contents

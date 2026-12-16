@@ -49,13 +49,18 @@ enum SysCtlNamePath {
     Length4(i32, i32, i32, i32),
 }
 
-// Clippy complains about the type.
-// Below values corresponds to the original iPhone.
+// The integrated runtime targets the same iPhone 3G and 7E18 base as S5LBox.
+// Share the device tree and kernel identifiers with uname and UIDevice.
+pub(crate) const MACHINE: &[u8] = b"iPhone1,2";
+pub(crate) const SYSTEM_VERSION: &str = "3.1.3";
+pub(crate) const KERNEL_RELEASE: &[u8] = b"10.0.0d3";
+pub(crate) const KERNEL_VERSION: &[u8] = b"Darwin Kernel Version 10.0.0d3: Fri Dec 18 01:26:55 PST 2009; root:xnu-1357.5.30~6/RELEASE_ARM_S5L8900X";
+// CPU and memory estimates inherited from the original iPhone profile:
 // Reference https://www.mail-archive.com/misc@openbsd.org/msg80988.html
 static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
     // Generic CPU, I/O
-    (SysCtlNamePath::Length2(CTL_HW, HW_MACHINE), "hw.machine", SysInfoType::String(b"iPhone1,1")),
-    (SysCtlNamePath::Length2(CTL_HW, HW_MODEL), "hw.model", SysInfoType::String(b"M68AP")),
+    (SysCtlNamePath::Length2(CTL_HW, HW_MACHINE), "hw.machine", SysInfoType::String(MACHINE)),
+    (SysCtlNamePath::Length2(CTL_HW, HW_MODEL), "hw.model", SysInfoType::String(b"N82AP")),
     (SysCtlNamePath::Length2(CTL_HW, HW_NCPU), "hw.ncpu", SysInfoType::Int32(1)),
     (SysCtlNamePath::Undefined, "hw.cputype", SysInfoType::Int32(12)),
     (SysCtlNamePath::Undefined, "hw.cpusubtype", SysInfoType::Int32(6)),
@@ -67,11 +72,11 @@ static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
     (SysCtlNamePath::Length2(CTL_HW, HW_PAGESIZE), "hw.pagesize", SysInfoType::Int64(PAGE_SIZE as i64)),
     // High kernel limits
     (SysCtlNamePath::Length2(CTL_KERN, KERN_OSTYPE), "kern.ostype", SysInfoType::String(b"Darwin")),
-    (SysCtlNamePath::Length2(CTL_KERN, KERN_OSRELEASE), "kern.osrelease", SysInfoType::String(b"10.0.0d3")),
+    (SysCtlNamePath::Length2(CTL_KERN, KERN_OSRELEASE), "kern.osrelease", SysInfoType::String(KERNEL_RELEASE)),
     (SysCtlNamePath::Length2(CTL_KERN, KERN_OSREV), "kern.osrevision", SysInfoType::Int32(199506)),
     (SysCtlNamePath::Length2(CTL_KERN, KERN_HOSTNAME), "kern.hostname", SysInfoType::String(b"touchHLE")), // this is arbitrary
-    (SysCtlNamePath::Length2(CTL_KERN, KERN_VERSION), "kern.version", SysInfoType::String(b"Darwin Kernel Version 10.0.0d3: Wed May 13 22:11:58 PDT 2009; root:xnu-1357.2.89~4/RELEASE_ARM_S5L8900X")),
-    (SysCtlNamePath::Length2(CTL_KERN, KERN_OSVERSION), "kern.osversion", SysInfoType::String(b"7A341")),
+    (SysCtlNamePath::Length2(CTL_KERN, KERN_VERSION), "kern.version", SysInfoType::String(KERNEL_VERSION)),
+    (SysCtlNamePath::Length2(CTL_KERN, KERN_OSVERSION), "kern.osversion", SysInfoType::String(b"7E18")),
     // Last 0 here is an unnamed placeholder
     (SysCtlNamePath::Length4(CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0), "kern.proc.all", SysInfoType::Struct),
 ];

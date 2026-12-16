@@ -58,6 +58,25 @@ struct Toolbar {
 }
 impl_HostObject_with_superclass!(Toolbar);
 
+/// Gap between the visible buttons of a navigation bar's backing toolbar.
+pub(super) fn title_space(env: &mut Environment, toolbar: id, left: bool, right: bool) -> (CGFloat, CGFloat) {
+    let bounds: CGRect = msg![env; toolbar bounds];
+    let views = &env.objc.borrow::<Toolbar>(toolbar).views;
+    let first = views.first().copied();
+    let last = views.last().copied();
+    let mut start = 6.0;
+    let mut end = bounds.size.width - 6.0;
+    if let Some(view) = first.filter(|_| left) {
+        let frame: CGRect = msg![env; view frame];
+        start = frame.origin.x + frame.size.width + 6.0;
+    }
+    if let Some(view) = last.filter(|_| right) {
+        let frame: CGRect = msg![env; view frame];
+        end = frame.origin.x - 6.0;
+    }
+    (start, end)
+}
+
 fn changed(env: &mut Environment, item: id) {
     let toolbars = env.objc.borrow::<BarItem>(item).toolbars.clone();
     for toolbar in toolbars { let _: () = msg![env; toolbar layoutSubviews]; }

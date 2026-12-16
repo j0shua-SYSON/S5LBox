@@ -9,10 +9,12 @@
 #include <sys/time.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
+#include <sys/utsname.h>
 #include <stdint.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdarg.h>
+extern int _NSGetExecutablePath(char *,uint32_t *);
 extern int __snprintf_chk(char *,size_t,int,size_t,const char *,...);
 extern int __vsnprintf_chk(char *,size_t,int,size_t,const char *,va_list);
 extern int __sprintf_chk(char *,int,size_t,const char *,...);
@@ -362,6 +364,15 @@ int main(int argc, char **argv) {
         CHECK((unsigned long)result == 42);
     }
 
+    uint32_t needed=0;
+    CHECK(_NSGetExecutablePath(NULL,&needed)==-1 && needed>1 && needed<1024);
+    char executablePath[1024]; memset(executablePath,0x5a,sizeof executablePath);
+    if (needed>1 && needed<sizeof executablePath) {
+        uint32_t shortSize=needed-1;
+        CHECK(_NSGetExecutablePath(executablePath,&shortSize)==-1 && shortSize==needed && executablePath[0]==0x5a);
+        CHECK(_NSGetExecutablePath(executablePath,&needed)==0 && executablePath[needed-1]==0 &&
+              executablePath[needed]==0x5a && strlen(executablePath)==needed-1);
+    }
     size_t querySize=0;
     CHECK(sysctlbyname("hw.pagesize",NULL,&querySize,NULL,0)==0 && querySize==8);
     int pageSize=0; querySize=sizeof pageSize;
@@ -386,6 +397,16 @@ int main(int argc, char **argv) {
     querySize=sizeof queryBuffer;
     CHECK(sysctlbyname("kern.ostype",queryBuffer,&querySize,NULL,0)==0);
     CHECK(!strcmp(queryBuffer,"Darwin") && querySize==7);
+    struct utsname uts;
+    memset(&uts,0x7a,sizeof uts);
+    CHECK(uname(&uts)==0 && !strcmp(uts.sysname,"Darwin") && !strcmp(uts.machine,"iPhone1,2"));
+    CHECK(!strcmp(uts.release,"10.0.0d3") && strstr(uts.version,"xnu-1357.5.30~6/RELEASE_ARM_S5L8900X"));
+    querySize=sizeof queryBuffer;
+    CHECK(!sysctlbyname("hw.machine",queryBuffer,&querySize,NULL,0) && !strcmp(queryBuffer,uts.machine));
+    querySize=sizeof queryBuffer;
+    CHECK(!sysctlbyname("hw.model",queryBuffer,&querySize,NULL,0) && !strcmp(queryBuffer,"N82AP"));
+    querySize=sizeof queryBuffer;
+    CHECK(!sysctlbyname("kern.osversion",queryBuffer,&querySize,NULL,0) && !strcmp(queryBuffer,"7E18"));
     errno=0; CHECK(sysctlbyname("unavailable.fixture",NULL,&querySize,NULL,0)==-1 && errno==ENOENT);
     mib[1]=99999; errno=0;
     CHECK(sysctl(mib,2,NULL,&querySize,NULL,0)==-1 && errno==ENOENT);

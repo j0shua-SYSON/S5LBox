@@ -38,10 +38,66 @@ struct UIViewControllerHostObject {
     /// of the nib by name, may be nil.
     /// `NSBundle*`
     bundle: id,
+    title: id,
+    navigation_item: id,
+    navigation_controller: id, // weak
+    toolbar_items: id,
+    edit_button: id,
+    editing: bool,
+    presented: id,
+    presenter: id, // weak
+    dismissing: bool,
+    modal_transition: UIModalTransitionStyle,
+    modal_presentation: NSInteger,
+    full_screen: bool,
 }
 impl HostObject for UIViewControllerHostObject {}
 
 type UIModalTransitionStyle = NSInteger;
+
+// Full-screen modal presentation belongs to the enclosing navigation
+// controller. Its current child still needs the appearance callbacks.
+fn presentation_owner(env: &Environment, controller: id) -> id {
+    let nav = env.objc.borrow::<UIViewControllerHostObject>(controller).navigation_controller;
+    if nav != nil { nav } else { controller }
+}
+
+fn active_child(env: &mut Environment, controller: id) -> id {
+    let nav: Class = msg_class![env; UINavigationController class];
+    if msg![env; controller isKindOfClass:nav] {
+        msg![env; controller topViewController]
+    } else {
+        controller
+    }
+}
+
+fn dismiss_modal(env: &mut Environment, owner: id, animated: bool) {
+    let child = env.objc.borrow::<UIViewControllerHostObject>(owner).presented;
+    if child == nil || env.objc.borrow::<UIViewControllerHostObject>(child).dismissing { return; }
+    env.objc.borrow_mut::<UIViewControllerHostObject>(child).dismissing = true;
+    retain(env, owner);
+    dismiss_modal(env, child, false);
+    let incoming = active_child(env, owner);
+    let outgoing = active_child(env, child);
+    retain(env, incoming);
+    retain(env, outgoing);
+    let view = env.objc.borrow::<UIViewControllerHostObject>(child).view;
+    let source = env.objc.borrow::<UIViewControllerHostObject>(owner).view;
+    () = msg![env; outgoing viewWillDisappear:animated];
+    () = msg![env; incoming viewWillAppear:animated];
+    () = msg![env; view removeFromSuperview];
+    () = msg![env; source setHidden:false];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(owner).presented = nil;
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(child);
+    state.presenter = nil;
+    state.dismissing = false;
+    () = msg![env; outgoing viewDidDisappear:animated];
+    () = msg![env; incoming viewDidAppear:animated];
+    release(env, incoming);
+    release(env, outgoing);
+    release(env, child);
+    release(env, owner);
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -69,6 +125,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithCoder:(id)coder {
+    let name: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UINibName"))];
+    let item: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UINavigationItem"))];
+    let title: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UITitle"))];
+    retain(env, name);
+    retain(env, item);
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    state.nib_name = name;
+    state.navigation_item = item;
+    if title != nil { () = msg![env; this setTitle:title]; }
     let key_ns_string = get_static_str(env, "UIView");
     let view: id = msg![env; coder decodeObjectForKey:key_ns_string];
 
@@ -78,7 +143,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let &UIViewControllerHostObject { view, nib_name, bundle } = env.objc.borrow(this);
+    let &UIViewControllerHostObject { view, nib_name, bundle, title, navigation_item, toolbar_items, presented, .. } = env.objc.borrow(this);
+
+    if presented != nil {
+        let child = env.objc.borrow_mut::<UIViewControllerHostObject>(presented);
+        child.presenter = nil;
+        let child_view = child.view;
+        () = msg![env; child_view removeFromSuperview];
+        release(env, presented);
+    }
 
     if view != nil {
         set_view_controller(env, view, nil);
@@ -86,6 +159,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, view);
     release(env, nib_name);
     release(env, bundle);
+    release(env, title);
+    release(env, navigation_item);
+    release(env, toolbar_items);
+    let edit = env.objc.borrow::<UIViewControllerHostObject>(this).edit_button;
+    () = msg![env; edit setTarget:nil];
+    release(env, edit);
 
     env.objc.dealloc_object(this, &mut env.mem);
 }
@@ -133,6 +212,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let app_frame: CGRect = msg![env; screen applicationFrame];
     let view: id = msg![env; view initWithFrame:app_frame];
     () = msg![env; this setView:view];
+    release(env, view);
 }
 
 - (())setView:(id)new_view { // UIView*
@@ -176,24 +256,146 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[(UIViewController*){:?} viewDidDisappear:{}]", this, animated);
 }
 
-- (())setTitle:(id)title { // NSString *
-    todo_objc_setter!(this, to_rust_string(env, title));
+- (bool)isViewLoaded { env.objc.borrow::<UIViewControllerHostObject>(this).view != nil }
+- (id)title { env.objc.borrow::<UIViewControllerHostObject>(this).title }
+- (())setTitle:(id)title {
+    let copy: id = msg![env; title copy];
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    let old = std::mem::replace(&mut state.title, copy);
+    let item = state.navigation_item;
+    () = msg![env; item setTitle:copy];
+    release(env, old);
 }
-- (())setEditing:(bool)editing {
-    todo_objc_setter!(this, editing);
+- (id)navigationItem {
+    let state = env.objc.borrow::<UIViewControllerHostObject>(this);
+    if state.navigation_item != nil { return state.navigation_item; }
+    let title = state.title;
+    let item: id = msg_class![env; UINavigationItem alloc];
+    let item: id = msg![env; item initWithTitle:title];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).navigation_item = item;
+    item
 }
-- (())setWantsFullScreenLayout:(bool)wants {
-    todo_objc_setter!(this, wants);
+- (id)navigationController { env.objc.borrow::<UIViewControllerHostObject>(this).navigation_controller }
+- (id)parentViewController {
+    let state = env.objc.borrow::<UIViewControllerHostObject>(this);
+    if state.navigation_controller != nil { state.navigation_controller } else { state.presenter }
 }
+- (id)toolbarItems { env.objc.borrow::<UIViewControllerHostObject>(this).toolbar_items }
+- (())setToolbarItems:(id)items { () = msg![env; this setToolbarItems:items animated:false]; }
+- (())setToolbarItems:(id)items animated:(bool)animated {
+    let copy: id = msg![env; items copy];
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    let old = std::mem::replace(&mut state.toolbar_items, copy);
+    let nav = state.navigation_controller;
+    let top: id = msg![env; nav topViewController];
+    if top == this {
+        let toolbar: id = msg![env; nav toolbar];
+        () = msg![env; toolbar setItems:copy animated:animated];
+    }
+    release(env, old);
+}
+- (UIInterfaceOrientation)interfaceOrientation {
+    if env.window.is_none() { return UIInterfaceOrientationPortrait; }
+    let app: id = msg_class![env; UIApplication sharedApplication];
+    msg![env; app statusBarOrientation]
+}
+- (id)editButtonItem {
+    let state = env.objc.borrow::<UIViewControllerHostObject>(this);
+    if state.edit_button != nil { return state.edit_button; }
+    let editing = state.editing;
+    let title = get_static_str(env, if editing { "Done" } else { "Edit" });
+    let action = env.objc.register_host_selector("_touchHLEToggleEditing:".into(), &mut env.mem);
+    let item: id = msg_class![env; UIBarButtonItem alloc];
+    let item: id = msg![env; item initWithTitle:title style:(if editing { 2i32 } else { 1i32 }) target:this action:action];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).edit_button = item;
+    item
+}
+- (())_touchHLEToggleEditing:(id)_sender {
+    let editing: bool = msg![env; this isEditing];
+    () = msg![env; this setEditing:(!editing) animated:true];
+}
+- (bool)isEditing { env.objc.borrow::<UIViewControllerHostObject>(this).editing }
+- (())setEditing:(bool)editing { () = msg![env; this setEditing:editing animated:false]; }
+- (())setEditing:(bool)editing animated:(bool)_animated {
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    state.editing = editing;
+    let item = state.edit_button;
+    if item != nil {
+        let title = get_static_str(env, if editing { "Done" } else { "Edit" });
+        () = msg![env; item setTitle:title];
+        () = msg![env; item setStyle:(if editing { 2i32 } else { 1i32 })];
+    }
+}
+- (bool)wantsFullScreenLayout { env.objc.borrow::<UIViewControllerHostObject>(this).full_screen }
+- (())setWantsFullScreenLayout:(bool)wants { env.objc.borrow_mut::<UIViewControllerHostObject>(this).full_screen = wants; }
 - (())setHidesBottomBarWhenPushed:(bool)hides {
     todo_objc_setter!(this, hides);
 }
+- (UIModalTransitionStyle)modalTransitionStyle { env.objc.borrow::<UIViewControllerHostObject>(this).modal_transition }
 - (())setModalTransitionStyle:(UIModalTransitionStyle)style {
-    todo_objc_setter!(this, style);
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).modal_transition = style;
 }
-
+- (NSInteger)modalPresentationStyle { env.objc.borrow::<UIViewControllerHostObject>(this).modal_presentation }
+- (())setModalPresentationStyle:(NSInteger)style {
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).modal_presentation = style;
+}
+- (id)modalViewController {
+    let owner = presentation_owner(env, this);
+    env.objc.borrow::<UIViewControllerHostObject>(owner).presented
+}
+- (id)presentedViewController { msg![env; this modalViewController] }
+- (id)presentingViewController {
+    let owner = presentation_owner(env, this);
+    env.objc.borrow::<UIViewControllerHostObject>(owner).presenter
+}
+- (())presentModalViewController:(id)child animated:(bool)animated {
+    let owner = presentation_owner(env, this);
+    if child == nil || env.objc.borrow::<UIViewControllerHostObject>(owner).presented != nil { return; }
+    let mut ancestor = owner;
+    while ancestor != nil {
+        if ancestor == child { return; }
+        ancestor = env.objc.borrow::<UIViewControllerHostObject>(ancestor).presenter;
+    }
+    let c = env.objc.borrow::<UIViewControllerHostObject>(child);
+    if c.presenter != nil || c.navigation_controller != nil { return; }
+    let source: id = msg![env; owner view];
+    let host: id = msg![env; source superview];
+    if host == nil { return; }
+    retain(env, child);
+    env.objc.borrow_mut::<UIViewControllerHostObject>(owner).presented = child;
+    env.objc.borrow_mut::<UIViewControllerHostObject>(child).presenter = owner;
+    // Keep both controllers alive across a synchronous dismissal by a callback.
+    retain(env, child);
+    retain(env, owner);
+    let outgoing = active_child(env, owner);
+    retain(env, outgoing);
+    let view: id = msg![env; child view];
+    let full: bool = msg![env; child wantsFullScreenLayout];
+    let frame: CGRect = if full { msg![env; host bounds] } else { msg![env; source frame] };
+    () = msg![env; view setFrame:frame];
+    if env.objc.borrow::<UIViewControllerHostObject>(owner).presented == child {
+        () = msg![env; outgoing viewWillDisappear:animated];
+        () = msg![env; child viewWillAppear:animated];
+    }
+    if env.objc.borrow::<UIViewControllerHostObject>(owner).presented == child {
+        // UIWindow addSubview: also sends appearance callbacks. Insert directly
+        // above the presenting container so the child receives them only once.
+        () = msg![env; host insertSubview:view aboveSubview:source];
+        () = msg![env; source setHidden:true];
+        () = msg![env; outgoing viewDidDisappear:animated];
+        if env.objc.borrow::<UIViewControllerHostObject>(owner).presented == child {
+            () = msg![env; child viewDidAppear:animated];
+        }
+    }
+    release(env, outgoing);
+    release(env, child);
+    release(env, owner);
+}
 - (())dismissModalViewControllerAnimated:(bool)animated {
-    log!("TODO: [(UIViewController*){:?} dismissModalViewControllerAnimated:{}]", this, animated); // TODO
+    let owner = presentation_owner(env, this);
+    let state = env.objc.borrow::<UIViewControllerHostObject>(owner);
+    let presenter = if state.presented != nil { owner } else { state.presenter };
+    if presenter != nil { dismiss_modal(env, presenter, animated); }
 }
 - (())dismissMoviePlayerViewControllerAnimated {
     log!("TODO: [(UIViewController*){:?} dismissMoviePlayerViewControllerAnimated]", this); // TODO

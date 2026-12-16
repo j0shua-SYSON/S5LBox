@@ -26,28 +26,24 @@ struct utsname {
 unsafe impl SafeRead for utsname {}
 
 fn uname(env: &mut Environment, name: MutPtr<utsname>) -> i32 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    let mut uts_name = env.mem.read(name);
-    // TODO: use shared constants with sysctlbyname
-    // Same as sysctlbyname 'kern.ostype'
-    let sysname = b"Darwin\0";
-    uts_name.sysname[..sysname.len()].copy_from_slice(sysname);
-    // Same as sysctlbyname 'kern.hostname'
-    let nodename = b"touchHLE\0";
-    uts_name.nodename[..nodename.len()].copy_from_slice(nodename);
-    // Same as sysctlbyname 'kern.osrelease'
-    let release = b"10.0.0d3\0";
-    uts_name.release[..release.len()].copy_from_slice(release);
-    // Same as sysctlbyname 'kern.osversion'
-    let version = b"7A341\0";
-    uts_name.version[..version.len()].copy_from_slice(version);
-    // Same as sysctlbyname 'hw.machine'
-    let machine = b"iPhone1,1\0";
-    uts_name.machine[..machine.len()].copy_from_slice(machine);
-
-    0 // Success
+    use crate::libc::sysctl::{KERNEL_RELEASE, KERNEL_VERSION, MACHINE};
+    if name.is_null() {
+        set_errno(env, crate::libc::errno::EFAULT);
+        return -1;
+    }
+    fn field(bytes: &[u8]) -> [u8; SYS_NAMELEN] {
+        let mut value = [0; SYS_NAMELEN];
+        value[..bytes.len()].copy_from_slice(bytes);
+        value
+    }
+    env.mem.write(name, utsname {
+        sysname: field(b"Darwin"),
+        nodename: field(b"touchHLE"),
+        release: field(KERNEL_RELEASE),
+        version: field(KERNEL_VERSION),
+        machine: field(MACHINE),
+    });
+    0
 }
 
 pub const FUNCTIONS: FunctionExports = &[export_c_func!(uname(_))];

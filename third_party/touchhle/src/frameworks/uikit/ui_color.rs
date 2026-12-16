@@ -9,7 +9,7 @@ use super::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::frameworks::core_graphics::cg_color::{CGColorRef, CGColorRelease, CGColorRetain};
 use crate::frameworks::core_graphics::cg_context::CGContextSetRGBFillColor;
 use crate::frameworks::core_graphics::{cg_color, CGFloat};
-use crate::frameworks::foundation::ns_string::get_static_str;
+use crate::frameworks::foundation::ns_string::{get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
 use crate::mem::MutPtr;
 use crate::objc::{
@@ -88,6 +88,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)clearColor    { get_standard_color(env, _cmd, 0.0, 0.0, 0.0, 0.0) }
 + (id)blackColor    { get_standard_color(env, _cmd, 0.0, 0.0, 0.0, 1.0) }
 + (id)whiteColor    { get_standard_color(env, _cmd, 1.0, 1.0, 1.0, 1.0) }
++ (id)darkTextColor { get_standard_color(env, _cmd, 0.0, 0.0, 0.0, 1.0) }
++ (id)lightTextColor { get_standard_color(env, _cmd, 1.0, 1.0, 1.0, 0.6) }
++ (id)groupTableViewBackgroundColor {
+    // Solid approximation of the pinstripe pattern on early iPhone OS.
+    get_standard_color(env, _cmd, 0.80, 0.82, 0.85, 1.0)
+}
 + (id)darkGrayColor {
     get_standard_color(env, _cmd, 1.0/3.0, 1.0/3.0, 1.0/3.0, 1.0)
 }
@@ -134,6 +140,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 // NSCoding implementation
 - (id)initWithCoder:(id)coder {
+    let name: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UISystemColorName"))];
+    if name != nil {
+        let color: id = match to_rust_string(env, name).as_ref() {
+            "groupTableViewBackgroundColor" => msg_class![env; UIColor groupTableViewBackgroundColor],
+            "darkTextColor" => msg_class![env; UIColor darkTextColor],
+            "lightTextColor" => msg_class![env; UIColor lightTextColor],
+            _ => nil,
+        };
+        if color != nil {
+            let cg: CGColorRef = msg![env; color CGColor];
+            return msg![env; this initWithCGColor:cg];
+        }
+    }
     let key_ns_string = get_static_str(env, "UIAlpha");
     let a: CGFloat = msg![env; coder decodeFloatForKey:key_ns_string];
 
@@ -175,7 +194,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 
             msg![env; this initWithWhite:w alpha:a]
         }
-        _ => unimplemented!()
+        0 if msg![env; coder containsValueForKey:(get_static_str(env, "UIPatternSelector"))] => {
+            let color: id = msg_class![env; UIColor groupTableViewBackgroundColor];
+            let cg: CGColorRef = msg![env; color CGColor];
+            msg![env; this initWithCGColor:cg]
+        }
+        _ => unimplemented!("UIColor with {count} components")
     }
 }
 

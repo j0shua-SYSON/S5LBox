@@ -7,7 +7,7 @@
 //! Editing, insertion animations and indexed section navigation are not yet implemented.
 
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::{ns_array, ns_string::to_rust_string, NSInteger};
+use crate::frameworks::foundation::{ns_array, ns_string::{get_static_str, to_rust_string}, NSInteger};
 use crate::objc::{
     autorelease, id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes,
     release, retain, ClassExports, NSZonePtr,
@@ -349,6 +349,22 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<Table>(this).style = style;
     let white: id = msg_class![env; UIColor whiteColor];
     () = msg![env; this setBackgroundColor:white];
+    () = msg![env; this setClipsToBounds:true];
+    this
+}
+- (id)initWithCoder:(id)coder {
+    let this: id = msg_super![env; this initWithCoder:coder];
+    let style: NSInteger = msg![env; coder decodeIntegerForKey:(get_static_str(env, "UIStyle"))];
+    env.objc.borrow_mut::<Table>(this).style = style;
+    let separator = get_static_str(env, "UISeparatorStyle");
+    if msg![env; coder containsValueForKey:separator] {
+        let value: NSInteger = msg![env; coder decodeIntegerForKey:separator];
+        () = msg![env; this setSeparatorStyle:value];
+    }
+    let height: CGFloat = msg![env; coder decodeFloatForKey:(get_static_str(env, "UIRowHeight"))];
+    if height > 0.0 { () = msg![env; this setRowHeight:height]; }
+    let disabled: bool = msg![env; coder decodeBoolForKey:(get_static_str(env, "UIScrollDisabled"))];
+    () = msg![env; this setScrollEnabled:(!disabled)];
     () = msg![env; this setClipsToBounds:true];
     this
 }

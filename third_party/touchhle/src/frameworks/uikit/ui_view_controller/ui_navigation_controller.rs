@@ -3,153 +3,315 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-//! `UINavigationController`.
+//! Navigation controller ownership, stack changes, and synchronous transitions.
+//! Slide animations are not yet rendered.
 
-use crate::frameworks::foundation::{ns_array, NSUInteger};
+use super::UIViewControllerHostObject;
+use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+use crate::frameworks::foundation::{ns_array, ns_string::get_static_str, NSUInteger};
 use crate::objc::{
-    autorelease, id, impl_HostObject_with_superclass, msg, nil, objc_classes, release, retain,
-    ClassExports, NSZonePtr, SEL,
+    autorelease, id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes,
+    release, retain, ClassExports, NSZonePtr,
 };
-
-// TODO: navigation bar and toolbar
-// TODO: animations
+use crate::Environment;
 
 #[derive(Default)]
-struct UINavigationControllerHostObject {
-    superclass: super::UIViewControllerHostObject,
-    /// something implementing UINavigationControllerDelegate
-    delegate: id,
-    /// Navigation stack of view controllers, non-retaining
-    /// (we explicitly retain/release on push/pop messages)
-    navigation_stack: Vec<id>,
+struct Navigation {
+    superclass: UIViewControllerHostObject,
+    delegate: id, // weak
+    stack: Vec<id>,
+    bar: id,
+    toolbar: id,
+    hide_bar: bool,
+    show_toolbar: bool,
+    // Kept separately while delegate and appearance callbacks can change the stack.
+    visible: id,
+    transitioning: bool,
 }
-impl_HostObject_with_superclass!(UINavigationControllerHostObject);
+impl_HostObject_with_superclass!(Navigation);
+
+fn array(env: &mut Environment, values: Vec<id>) -> id {
+    for &value in &values {
+        retain(env, value);
+    }
+    let result = ns_array::from_vec(env, values);
+    autorelease(env, result)
+}
+
+fn layout(env: &mut Environment, nav: id) {
+    let n = env.objc.borrow::<Navigation>(nav);
+    let container = n.superclass.view;
+    if container == nil {
+        return;
+    }
+    let (bar, toolbar, child) = (n.bar, n.toolbar, n.visible);
+    let top = if n.hide_bar { 0.0 } else { 44.0 };
+    let bottom = if n.show_toolbar { 44.0 } else { 0.0 };
+    let bounds: CGRect = msg![env; container bounds];
+    let width = bounds.size.width;
+    let height = bounds.size.height;
+    let frame = |y, h| CGRect {
+        origin: CGPoint {
+            x: bounds.origin.x,
+            y: bounds.origin.y + y,
+        },
+        size: CGSize { width, height: h },
+    };
+    if child != nil {
+        let view = env.objc.borrow::<UIViewControllerHostObject>(child).view;
+        if view != nil {
+            () = msg![env; view setFrame:(frame(top, (height - top - bottom).max(0.0)))];
+        }
+    }
+    () = msg![env; bar setFrame:(frame(0.0, 44.0))];
+    () = msg![env; bar setHidden:(top == 0.0)];
+    () = msg![env; toolbar setFrame:(frame(height - 44.0, 44.0))];
+    () = msg![env; toolbar setHidden:(bottom == 0.0)];
+    if bar != nil {
+        () = msg![env; container addSubview:bar];
+    }
+    if toolbar != nil {
+        () = msg![env; container addSubview:toolbar];
+    }
+}
+
+fn refresh_bar(env: &mut Environment, nav: id) {
+    let n = env.objc.borrow::<Navigation>(nav);
+    let bar = n.bar;
+    if bar == nil {
+        return;
+    }
+    let stack = n.stack.clone();
+    let items = stack
+        .into_iter()
+        .map(|vc| msg![env; vc navigationItem])
+        .collect();
+    let items = array(env, items);
+    () = msg![env; bar setItems:items];
+}
+
+fn display(env: &mut Environment, nav: id, animated: bool) {
+    let n = env.objc.borrow_mut::<Navigation>(nav);
+    if n.transitioning || n.superclass.view == nil {
+        return;
+    }
+    n.transitioning = true;
+    retain(env, nav);
+    loop {
+        let n = env.objc.borrow::<Navigation>(nav);
+        let (container, old, delegate) = (n.superclass.view, n.visible, n.delegate);
+        let next = n.stack.last().copied().unwrap_or(nil);
+        if old == next {
+            break;
+        }
+        retain(env, next);
+        let old_view: id = msg![env; old view];
+        let new_view: id = msg![env; next view];
+        () = msg![env; old viewWillDisappear:animated];
+        if next != nil {
+            let will = env.objc.register_host_selector(
+                "navigationController:willShowViewController:animated:".into(),
+                &mut env.mem,
+            );
+            if msg![env; delegate respondsToSelector:will] {
+                () = msg![env; delegate navigationController:nav willShowViewController:next animated:animated];
+            }
+        }
+        () = msg![env; old_view removeFromSuperview];
+        env.objc.borrow_mut::<Navigation>(nav).visible = next;
+        if new_view != nil {
+            () = msg![env; container addSubview:new_view];
+        }
+        let toolbar = env.objc.borrow::<Navigation>(nav).toolbar;
+        if toolbar != nil {
+            let items: id = msg![env; next toolbarItems];
+            () = msg![env; toolbar setItems:items];
+        }
+        layout(env, nav);
+        () = msg![env; next viewWillAppear:animated];
+        () = msg![env; old viewDidDisappear:animated];
+        () = msg![env; next viewDidAppear:animated];
+        if next != nil {
+            let delegate = env.objc.borrow::<Navigation>(nav).delegate;
+            let did = env.objc.register_host_selector(
+                "navigationController:didShowViewController:animated:".into(),
+                &mut env.mem,
+            );
+            if msg![env; delegate respondsToSelector:did] {
+                () = msg![env; delegate navigationController:nav didShowViewController:next animated:animated];
+            }
+        }
+        release(env, old);
+    }
+    env.objc.borrow_mut::<Navigation>(nav).transitioning = false;
+    release(env, nav);
+}
+
+fn set_stack(env: &mut Environment, nav: id, stack: Vec<id>, animated: bool) {
+    for &vc in &stack {
+        retain(env, vc);
+    }
+    let old = std::mem::replace(
+        &mut env.objc.borrow_mut::<Navigation>(nav).stack,
+        stack.clone(),
+    );
+    for vc in old {
+        let owner = &mut env
+            .objc
+            .borrow_mut::<UIViewControllerHostObject>(vc)
+            .navigation_controller;
+        if *owner == nav {
+            *owner = nil;
+        }
+        release(env, vc);
+    }
+    for vc in stack {
+        env.objc
+            .borrow_mut::<UIViewControllerHostObject>(vc)
+            .navigation_controller = nav;
+    }
+    refresh_bar(env, nav);
+    display(env, nav, animated);
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
-
 (env, this, _cmd);
-
 @implementation UINavigationController: UIViewController
-
 + (id)allocWithZone:(NSZonePtr)_zone {
-    let host_object = Box::<UINavigationControllerHostObject>::default();
-    env.objc.alloc_object(this, host_object, &mut env.mem)
+    env.objc.alloc_object(this, Box::<Navigation>::default(), &mut env.mem)
 }
-
-- (id)initWithRootViewController:(id)root_vc { // UIViewController *
-    () = msg![env; this pushViewController:root_vc animated:false];
+- (id)initWithRootViewController:(id)root {
+    let this: id = msg_super![env; this initWithNibName:nil bundle:nil];
+    if root != nil { set_stack(env, this, vec![root], false); }
     this
 }
-
-// weak/non-retaining
-- (())setDelegate:(id)delegate { // something implementing UINavigationControllerDelegate
-    log_dbg!("[(UINavigationController*){:?} setDelegate:{:?}]", this, delegate);
-    let host_object = env.objc.borrow_mut::<UINavigationControllerHostObject>(this);
-    host_object.delegate = delegate;
-}
-- (id)delegate {
-    env.objc.borrow::<UINavigationControllerHostObject>(this).delegate
-}
-
-- (())pushViewController:(id)view_controller // UIViewController *
-                animated:(bool)_animated {
-    let stack = &mut env.objc.borrow_mut::<UINavigationControllerHostObject>(this).navigation_stack;
-    assert!(!stack.contains(&view_controller));
-    stack.push(view_controller);
-    retain(env, view_controller);
-
-    let delegate = env.objc.borrow::<UINavigationControllerHostObject>(this).delegate;
-    let sel: SEL = env
-        .objc
-        .register_host_selector(
-            "navigationController:willShowViewController:animated:".to_string(),
-            &mut env.mem
-        );
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    if responds {
-        () = msg![env; delegate navigationController:this willShowViewController:view_controller animated:false];
+- (id)initWithCoder:(id)coder {
+    let this: id = msg_super![env; this initWithCoder:coder];
+    let bar: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UINavigationBar"))];
+    let toolbar: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIToolbar"))];
+    let hide: bool = msg![env; coder decodeBoolForKey:(get_static_str(env, "UINavigationBarHidden"))];
+    let show: bool = msg![env; coder decodeBoolForKey:(get_static_str(env, "UIShowsToolbar"))];
+    let mut stack: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIViewControllers"))];
+    if stack == nil {
+        stack = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIChildViewControllers"))];
     }
-    let self_view: id = msg![env; this view];
-    let vc_view: id = msg![env; view_controller view];
-    // TODO: animations
-    () = msg![env; view_controller viewWillAppear:false];
-    () = msg![env; self_view addSubview:vc_view];
-    () = msg![env; view_controller viewDidAppear:false];
-    let sel: SEL = env
-        .objc
-        .register_host_selector(
-            "navigationController:didShowViewController:animated:".to_string(),
-            &mut env.mem
-        );
-    let responds: bool  = msg![env; delegate respondsToSelector:sel];
-    if responds {
-        () = msg![env; delegate navigationController:this didShowViewController:view_controller animated:false];
-    }
+    retain(env, bar);
+    retain(env, toolbar);
+    let n = env.objc.borrow_mut::<Navigation>(this);
+    n.bar = bar;
+    n.toolbar = toolbar;
+    n.hide_bar = hide;
+    n.show_toolbar = show;
+    () = msg![env; bar setDelegate:this];
+    () = msg![env; this setViewControllers:stack];
+    this
 }
-
-- (id)topViewController {
-    if let Some(top_vc) = env.objc.borrow::<UINavigationControllerHostObject>(this).navigation_stack.last() {
-        *top_vc
-    } else {
-        nil
-    }
+- (())loadView {
+    let screen: id = msg_class![env; UIScreen mainScreen];
+    let frame: CGRect = msg![env; screen applicationFrame];
+    let view: id = msg_class![env; UIView alloc];
+    let view: id = msg![env; view initWithFrame:frame];
+    () = msg![env; this setView:view];
+    release(env, view);
+    let _: id = msg![env; this navigationBar];
+    if env.objc.borrow::<Navigation>(this).show_toolbar { let _: id = msg![env; this toolbar]; }
+    layout(env, this);
+    display(env, this, false);
 }
-
+- (())setDelegate:(id)delegate { env.objc.borrow_mut::<Navigation>(this).delegate = delegate; }
+- (id)delegate { env.objc.borrow::<Navigation>(this).delegate }
+- (id)topViewController { env.objc.borrow::<Navigation>(this).stack.last().copied().unwrap_or(nil) }
+- (id)visibleViewController {
+    let modal: id = msg![env; this modalViewController];
+    if modal == nil { msg![env; this topViewController] } else { modal }
+}
 - (id)viewControllers {
-    let vcs = env.objc.borrow::<UINavigationControllerHostObject>(this).navigation_stack.to_vec();
-    for vc in &vcs {
-        retain(env, *vc);
-    }
-    let res = ns_array::from_vec(env, vcs);
-    autorelease(env, res)
+    let stack = env.objc.borrow::<Navigation>(this).stack.clone();
+    array(env, stack)
 }
-- (())setViewControllers:(id)controllers { // NSArray *
-    msg![env; this setViewControllers:controllers animated:false]
-}
-
-- (())setViewControllers:(id)controllers // NSArray *
-                animated:(bool)animated {
-    assert!(!animated);
-
-    // Clean existing view controllers
-    let self_view = env.objc.borrow::<UINavigationControllerHostObject>(this).superclass.view;
-    let mut stack = std::mem::take(&mut env.objc.borrow_mut::<UINavigationControllerHostObject>(this).navigation_stack);
-    // TODO: shall we drain in reverse order? does it matter?
-    for controller in stack.drain(..) {
-        let vc_view = env.objc.borrow::<super::UIViewControllerHostObject>(controller).view;
-        let vc_view_superview = msg![env; vc_view superview];
-        assert_eq!(self_view, vc_view_superview);
-        // TODO: view{Will,Did}Disappear: messages for vc?
-        () = msg![env; vc_view removeFromSuperview];
-
-        release(env, controller);
-    }
-
-    let mut tmp_stack: Vec<id> = Vec::new();
+- (())setViewControllers:(id)controllers { () = msg![env; this setViewControllers:controllers animated:false]; }
+- (())setViewControllers:(id)controllers animated:(bool)animated {
     let count: NSUInteger = msg![env; controllers count];
-    // TODO: zero count
-    assert!(count > 0);
-    for i in 0..(count - 1) {
-        let next: id = msg![env; controllers objectAtIndex:i];
-        tmp_stack.push(next);
-        retain(env, next);
-    }
-    env.objc.borrow_mut::<UINavigationControllerHostObject>(this).navigation_stack = tmp_stack;
-
-    // The n-1 element in the controllers array is special and need to be pushed
-    // TODO: double check this behavior
-    let last_vc: id = msg![env; controllers objectAtIndex:(count - 1)];
-    () = msg![env; this pushViewController:last_vc animated:animated];
+    let stack = (0..count).map(|index| msg![env; controllers objectAtIndex:index]).collect();
+    set_stack(env, this, stack, animated);
 }
-
+- (())pushViewController:(id)vc animated:(bool)animated {
+    let mut stack = env.objc.borrow::<Navigation>(this).stack.clone();
+    if vc == nil || stack.contains(&vc) { return; }
+    stack.push(vc);
+    set_stack(env, this, stack, animated);
+}
+- (id)popViewControllerAnimated:(bool)animated {
+    let mut stack = env.objc.borrow::<Navigation>(this).stack.clone();
+    if stack.len() < 2 { return nil; }
+    let old = stack.pop().unwrap();
+    retain(env, old);
+    set_stack(env, this, stack, animated);
+    autorelease(env, old)
+}
+- (id)popToViewController:(id)vc animated:(bool)animated {
+    let mut stack = env.objc.borrow::<Navigation>(this).stack.clone();
+    let Some(index) = stack.iter().position(|&v| v == vc) else { return nil; };
+    let popped = array(env, stack.drain(index+1..).rev().collect());
+    set_stack(env, this, stack, animated);
+    popped
+}
+- (id)popToRootViewControllerAnimated:(bool)animated {
+    let root = env.objc.borrow::<Navigation>(this).stack.first().copied().unwrap_or(nil);
+    msg![env; this popToViewController:root animated:animated]
+}
 - (id)navigationBar {
-    // TODO
-    nil
+    let bar = env.objc.borrow::<Navigation>(this).bar;
+    if bar != nil { return bar; }
+    let bar: id = msg_class![env; UINavigationBar new];
+    env.objc.borrow_mut::<Navigation>(this).bar = bar;
+    () = msg![env; bar setDelegate:this];
+    refresh_bar(env, this);
+    bar
 }
-- (())setNavigationBarHidden:(bool)_hidden {
-    // TODO
+- (bool)navigationBar:(id)_bar shouldPopItem:(id)_item {
+    // set_stack has already updated the bar, so suppress the second pop.
+    let _: id = msg![env; this popViewControllerAnimated:true];
+    false
 }
-
+- (bool)isNavigationBarHidden { env.objc.borrow::<Navigation>(this).hide_bar }
+- (())setNavigationBarHidden:(bool)value { () = msg![env; this setNavigationBarHidden:value animated:false]; }
+- (())setNavigationBarHidden:(bool)value animated:(bool)_animated {
+    env.objc.borrow_mut::<Navigation>(this).hide_bar = value;
+    layout(env, this);
+}
+- (id)toolbar {
+    let toolbar = env.objc.borrow::<Navigation>(this).toolbar;
+    if toolbar != nil { return toolbar; }
+    let toolbar: id = msg_class![env; UIToolbar new];
+    env.objc.borrow_mut::<Navigation>(this).toolbar = toolbar;
+    let top: id = msg![env; this topViewController];
+    let items: id = msg![env; top toolbarItems];
+    () = msg![env; toolbar setItems:items];
+    layout(env, this);
+    toolbar
+}
+- (bool)isToolbarHidden { !env.objc.borrow::<Navigation>(this).show_toolbar }
+- (())setToolbarHidden:(bool)value { () = msg![env; this setToolbarHidden:value animated:false]; }
+- (())setToolbarHidden:(bool)value animated:(bool)_animated {
+    env.objc.borrow_mut::<Navigation>(this).show_toolbar = !value;
+    if !value { let _: id = msg![env; this toolbar]; }
+    layout(env, this);
+}
+- (())dealloc {
+    let n = env.objc.borrow_mut::<Navigation>(this);
+    let (bar, toolbar, visible) = (n.bar, n.toolbar, n.visible);
+    let stack = std::mem::take(&mut n.stack);
+    () = msg![env; bar setDelegate:nil];
+    for vc in stack {
+        let owner = &mut env.objc.borrow_mut::<UIViewControllerHostObject>(vc).navigation_controller;
+        if *owner == this { *owner = nil; }
+        release(env, vc);
+    }
+    release(env, visible);
+    release(env, bar);
+    release(env, toolbar);
+    () = msg_super![env; this dealloc];
+}
 @end
-
 };

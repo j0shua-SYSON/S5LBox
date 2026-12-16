@@ -13,9 +13,17 @@ fn _NSGetExecutablePath(env: &mut Environment, buf: MutPtr<u8>, buf_size: MutPtr
     let binding = env.bundle.executable_path();
     let bin_path = binding.as_str();
 
+    if buf_size.is_null() {
+        return -1;
+    }
     let size = env.mem.read(buf_size);
     let len: GuestUSize = bin_path.len().try_into().unwrap();
-    assert!(len < size);
+    // A zero-capacity call is the standard query for the required size.
+    // Include the trailing NUL and leave undersized caller buffers untouched.
+    if buf.is_null() || size <= len {
+        env.mem.write(buf_size, len + 1);
+        return -1;
+    }
 
     env.mem
         .bytes_at_mut(buf, len)

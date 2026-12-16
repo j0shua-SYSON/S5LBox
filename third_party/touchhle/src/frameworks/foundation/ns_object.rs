@@ -49,6 +49,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; new_object init]
 }
 
++ (Class)self { this }
 + (Class)class {
     this
 }
@@ -148,6 +149,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.dealloc_object(this, &mut env.mem)
 }
 
+- (id)self { this }
 - (Class)class {
     ObjC::read_isa(this, &env.mem)
 }
