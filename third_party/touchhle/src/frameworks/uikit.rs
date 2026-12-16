@@ -143,7 +143,7 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                 // loss, nor problems with background resource usage or audio.
                 // TODO: Handle this better.
                 log!("Handling app-will-resign-active event: exiting.");
-                ui_application::exit(env);
+                ui_application::interrupted(env);
             }
             Event::AppWillTerminate => {
                 log!("Handling app-will-terminate event.");

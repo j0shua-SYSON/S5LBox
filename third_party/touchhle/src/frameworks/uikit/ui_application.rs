@@ -449,42 +449,39 @@ pub(super) fn UIApplicationMain(
     let _: () = msg![env; run_loop run];
 }
 
-/// Tell the app it's about to quit and then exit.
+/// An interruption deactivates the application before we close it.
+pub(super) fn interrupted(env: &mut Environment) {
+    let ui_application: id = msg_class![env; UIApplication sharedApplication];
+    let center: id = msg_class![env; NSNotificationCenter defaultCenter];
+    let pool: id = msg_class![env; NSAutoreleasePool new];
+    let delegate: id = msg![env; ui_application delegate];
+    if env
+        .objc
+        .object_has_method_named(&env.mem, delegate, "applicationWillResignActive:")
+    {
+        () = msg![env; delegate applicationWillResignActive:ui_application];
+    }
+    let notif_name = get_static_str(env, UIApplicationWillResignActiveNotification);
+    () = msg![env; center postNotificationName:notif_name object:ui_application userInfo:nil];
+    () = msg![env; pool drain];
+    exit(env);
+}
+
+/// On iPhone OS 3, pressing Home terminates the app directly. Synthesizing
+/// an interruption first can move a finished game back into a paused state
+/// and cause the termination handler to overwrite its last complete save.
 pub(super) fn exit(env: &mut Environment) {
     let ui_application: id = msg_class![env; UIApplication sharedApplication];
-
     let center: id = msg_class![env; NSNotificationCenter defaultCenter];
 
     {
         let pool: id = msg_class![env; NSAutoreleasePool new];
-
-        // Skip NSUserDefaults code while in the app picker, otherwise we get
-        // a strange error when existing touchHLE due to the fake bundle.
+        // Flush pending changes before entering guest callbacks as well as
+        // afterwards. The app picker's synthetic bundle has no preferences.
         if !env.is_app_picker {
-            // Apple's docs (used to) vaguely mention that `synchronize` is
-            // invoked on periodic intervals.
-            // Second best - and implemented here - is to save before app exits.
-            // TODO: call `synchronize` periodically
             let user_defaults: id = msg_class![env; NSUserDefaults standardUserDefaults];
             let _: bool = msg![env; user_defaults synchronize];
         }
-
-        let delegate: id = msg![env; ui_application delegate];
-        if env
-            .objc
-            .object_has_method_named(&env.mem, delegate, "applicationWillResignActive:")
-        {
-            () = msg![env; delegate applicationWillResignActive:ui_application];
-        }
-
-        let notif_name = get_static_str(env, UIApplicationWillResignActiveNotification);
-        () = msg![env; center postNotificationName:notif_name object:ui_application userInfo:nil];
-
-        let _: () = msg![env; pool drain];
-    };
-
-    {
-        let pool: id = msg_class![env; NSAutoreleasePool new];
         let delegate: id = msg![env; ui_application delegate];
         if env
             .objc
