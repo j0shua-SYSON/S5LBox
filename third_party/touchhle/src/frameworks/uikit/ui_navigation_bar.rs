@@ -123,6 +123,8 @@ fn layout(env: &mut Environment, bar: id) {
                 () = msg![env; label setTextColor:white];
                 () = msg![env; label setTextAlignment:1i32];
                 () = msg![env; label setFont:font];
+                () = msg![env; label setMinimumFontSize:10.0f32];
+                () = msg![env; label setAdjustsFontSizeToFitWidth:true];
                 () = msg![env; label setText:title];
                 () = msg![env; label setUserInteractionEnabled:false];
                 label

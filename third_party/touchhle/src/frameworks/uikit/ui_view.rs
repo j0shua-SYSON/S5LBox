@@ -807,8 +807,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 // CALayerDelegate implementation
 - (())drawLayer:(id)layer // CALayer*
       inContext:(CGContextRef)context {
-    let mut bounds: CGRect = msg![env; layer bounds];
-    bounds.origin = CGPoint { x: 0.0, y: 0.0 }; // FIXME: not tested
+    // CALayer has already translated the context into bounds coordinates.
+    let bounds: CGRect = msg![env; layer bounds];
     if env.objc.borrow::<UIViewHostObject>(this).clears_context_before_drawing {
         CGContextClearRect(env, context, bounds);
     }

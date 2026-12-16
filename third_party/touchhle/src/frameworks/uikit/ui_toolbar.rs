@@ -127,9 +127,9 @@ fn layout(env: &mut Environment, toolbar: id) {
         } else {
             let title: id = msg![env; item title];
             let title = system.map(|system| get_static_str(env, system_title(system))).unwrap_or(title);
-            let size: CGSize = msg![env; title sizeWithFont:font];
+            let size: CGSize = if title == nil { CGSize::default() } else { msg![env; title sizeWithFont:font] };
             let image: id = msg![env; item image];
-            let image_size: CGSize = msg![env; image size];
+            let image_size: CGSize = if image == nil { CGSize::default() } else { msg![env; image size] };
             (size.width + image_size.width + 16.0).max(32.0)
         };
         widths.push(width);
@@ -153,6 +153,8 @@ fn layout(env: &mut Environment, toolbar: id) {
             () = msg![env; button setTitle:title forState:0u32];
             let label: id = msg![env; button titleLabel];
             () = msg![env; label setFont:font];
+            () = msg![env; label setMinimumFontSize:10.0f32];
+            () = msg![env; label setAdjustsFontSizeToFitWidth:true];
             let image: id = msg![env; item image];
             () = msg![env; button setImage:image forState:0u32];
             let enabled: bool = msg![env; item isEnabled];

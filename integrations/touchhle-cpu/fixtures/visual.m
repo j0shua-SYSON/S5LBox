@@ -543,6 +543,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (id)CGColor;
 @end
 @interface UIView : NSObject
+- (void)setBounds:(CGRect)bounds;
 - (void)setClipsToBounds:(BOOL)clips;
 - (BOOL)clipsToBounds;
 - (id)initWithFrame:(CGRect)rect;
@@ -905,6 +906,9 @@ static unsigned redraw_smoke(void) {
     [layer displayIfNeeded]; failures += view->draws!=2;
     [layer setNeedsDisplayInRect:(CGRect){{-2,-2},{4,4}}];
     [layer displayIfNeeded]; failures += view->draws!=3;
+    [view setBounds:(CGRect){{4,37},{32,24}}];
+    [view setNeedsDisplay]; [layer displayIfNeeded];
+    failures += view->draws!=4 || view->drawn.origin.x!=4 || view->drawn.origin.y!=37;
     [view release];
     failures += ![kCATransition isEqualToString:@"transition"];
     failures += ![kCATransitionFromRight isEqualToString:@"fromRight"];
@@ -917,7 +921,16 @@ static unsigned redraw_smoke(void) {
 @interface UIWindow : UIView
 - (void)makeKeyAndVisible;
 @end
+@interface UIFont : NSObject
+- (float)pointSize;
+- (UIFont *)fontWithSize:(float)size;
+@end
 @interface UILabel : UIView
+- (UIFont *)font;
+- (BOOL)adjustsFontSizeToFitWidth;
+- (void)setAdjustsFontSizeToFitWidth:(BOOL)adjusts;
+- (float)minimumFontSize;
+- (void)setMinimumFontSize:(float)size;
 - (int)textAlignment;
 - (id)text;
 - (void)setText:(id)text;
@@ -1051,6 +1064,7 @@ static unsigned cell_background_smoke(void) {
 - (CGPoint)previousLocationInView:(id)view { (void)view; return previous; }
 @end
 @interface UIControl : UIView
+- (void)touchesMoved:(id)touches withEvent:(id)event;
 - (void)addTarget:(id)target action:(SEL)action forControlEvents:(unsigned)events;
 - (void)touchesBegan:(id)touches withEvent:(id)event;
 - (void)touchesEnded:(id)touches withEvent:(id)event;
@@ -1117,6 +1131,16 @@ static unsigned text_shadow_smoke(void) {
     [label setShadowColor:0];
     memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
     failures += memcmp(shadow,plain,sizeof(plain))!=0;
+    UIFont *font=[label font];
+    failures += [label adjustsFontSizeToFitWidth] || [[font fontWithSize:9] pointSize]!=9;
+    [label setText:@"Long line of text"];
+    memset(plain,0,sizeof(plain)); memset(shadow,0,sizeof(shadow));
+    [label drawRect:[label bounds]]; memcpy(plain,shadow,sizeof(plain));
+    [label setAdjustsFontSizeToFitWidth:1]; [label setMinimumFontSize:8];
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures += ![label adjustsFontSizeToFitWidth] || [label minimumFontSize]!=8;
+    failures += [label font]!=font || !memcmp(shadow,plain,sizeof(plain));
+    memset(plain,0,sizeof(plain)); failures += !memcmp(shadow,plain,sizeof(plain));
     UIGraphicsPopContext(); CGContextRelease(context); CGColorSpaceRelease(space);
     [label release];
 
@@ -1239,6 +1263,64 @@ static void toolbar_click(UIControl *button) {
     id touches=[NSSet setWithObject:touch];
     [button touchesBegan:touches withEvent:0]; [button touchesEnded:touches withEvent:0];
     [touch release]; [button release];
+}
+@interface UISlider : UIControl
+- (float)value;
+- (void)setValue:(float)v;
+- (void)setValue:(float)v animated:(BOOL)animated;
+- (float)minimumValue;
+- (void)setMinimumValue:(float)v;
+- (float)maximumValue;
+- (void)setMaximumValue:(float)v;
+- (BOOL)isContinuous;
+- (void)setContinuous:(BOOL)continuous;
+- (CGRect)trackRectForBounds:(CGRect)bounds;
+- (CGRect)thumbRectForBounds:(CGRect)bounds trackRect:(CGRect)track value:(float)value;
+@end
+static unsigned slider_smoke(void) {
+    unsigned failures=0;
+    UISlider *slider=[[UISlider alloc] initWithFrame:(CGRect){{0,0},{223,30}}];
+    ToolbarTarget *target=[[ToolbarTarget alloc] init];
+    [slider addTarget:target action:@selector(pressed:) forControlEvents:(1<<12)];
+    failures += [slider minimumValue]!=0 || [slider maximumValue]!=1 || ![slider isContinuous];
+    [slider setMinimumValue:-2.0f];
+    [slider setMaximumValue:2.0f];
+    [slider setValue:5 animated:0];
+    failures += [slider value]!=2 || target->calls;
+    [slider setValue:0];
+    CGRect track=[slider trackRectForBounds:[slider bounds]];
+    CGRect thumb=[slider thumbRectForBounds:[slider bounds] trackRect:track value:[slider value]];
+    failures += thumb.origin.x!=100 || track.size.width!=200;
+    [[slider layer] displayIfNeeded];
+    TableTouch *touch=[[TableTouch alloc] init]; touch->point=(CGPoint){112,15};
+    id touches=[NSSet setWithObject:touch];
+    [slider touchesBegan:touches withEvent:0];
+    failures += ![slider isTracking] || ![slider isHighlighted];
+    touch->point.x=162;
+    [slider touchesMoved:touches withEvent:0];
+    failures += [slider value]!=1 || target->calls!=1 || target->sender!=slider;
+    [slider touchesEnded:touches withEvent:0];
+    failures += [slider isTracking] || target->calls!=1;
+    [slider setContinuous:0];
+    [slider touchesBegan:touches withEvent:0];
+    touch->point.x=-18;
+    [slider touchesMoved:touches withEvent:0];
+    failures += [slider value]!=-2 || target->calls!=1;
+    [slider touchesEnded:touches withEvent:0];
+    failures += target->calls!=2;
+    touch->point.x=11;
+    [slider touchesBegan:touches withEvent:0];
+    [slider touchesCancelled:touches withEvent:0];
+    failures += [slider isTracking] || target->calls!=2;
+    [slider setEnabled:0];
+    [slider touchesBegan:touches withEvent:0];
+    failures += [slider isTracking] || target->calls!=2;
+    [slider setMinimumValue:6];
+    failures += [slider value]!=6 || [slider maximumValue]!=6;
+    [[slider layer] displayIfNeeded];
+    [touch release]; [target release]; [slider release];
+    printf("S5LBOX-HLE-SLIDER %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
 }
 @interface UIDevice : NSObject
 + (id)currentDevice;
@@ -1948,6 +2030,10 @@ extern int UIApplicationMain(int argc,char **argv,id principal,id delegate);
     int error=alGetError();
     if (error) { _audioPlaying=0; [_audioButton setTitle:@"Audio error" forState:0]; }
     printf("S5LBOX-HLE-VISUAL AUDIO playing=%d error=%d\n",_audioPlaying,error); fflush(stdout);
+}
+- (void)applicationWillResignActive:(UIApplication *)application {
+    (void)application;
+    puts("S5LBOX-HLE-VISUAL INTERRUPTED"); fflush(stdout);
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
@@ -2699,7 +2785,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke();
+    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

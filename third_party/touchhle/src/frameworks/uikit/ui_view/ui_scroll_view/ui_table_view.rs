@@ -565,6 +565,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     if style == 1 || style == 2 {
         // Value1 uses a right-aligned value. Value2 puts the blue field
         // label on the left and leaves more space for the primary value.
+        for label in [text, detail] {
+            () = msg![env; label setMinimumFontSize:10.0f32];
+            () = msg![env; label setAdjustsFontSizeToFitWidth:true];
+        }
         let white: id = msg_class![env; UIColor whiteColor];
         () = msg![env; this setBackgroundColor:white];
         let value: id = msg_class![env; UIColor colorWithRed:0.15f32 green:0.25f32 blue:0.43f32 alpha:1.0f32];

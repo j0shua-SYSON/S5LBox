@@ -47,6 +47,16 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 - (void)setDelegate:(id)delegate;
 - (void)dismissWithClickedButtonIndex:(int)index animated:(BOOL)animated;
 @end
+@interface UIActionSheet : UIView
+- (id)initWithTitle:(id)title delegate:(id)delegate cancelButtonTitle:(id)cancel
+    destructiveButtonTitle:(id)destructive otherButtonTitles:(id)other,...;
+- (void)showInView:(UIView *)view;
+- (BOOL)isVisible;
+- (int)numberOfButtons; - (int)cancelButtonIndex; - (int)firstOtherButtonIndex;
+- (int)destructiveButtonIndex; - (int)addButtonWithTitle:(id)title;
+- (id)buttonTitleAtIndex:(int)index;
+- (void)setActionSheetStyle:(int)style; - (int)actionSheetStyle;
+@end
 static unsigned failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n",__LINE__,#x); failures++; } } while (0)
 @interface AlertTouch : NSObject @end
@@ -74,6 +84,25 @@ static unsigned failures;
     (void)index; sequence=sequence*10+5; CHECK(![alert isVisible]);
 }
 @end
+@interface SheetObserver : NSObject { @public unsigned sequence; int clicked; }
+@end
+@implementation SheetObserver
+- (void)willPresentActionSheet:(UIActionSheet *)sheet {
+    CHECK([sheet isVisible]); sequence=sequence*10+1;
+}
+- (void)didPresentActionSheet:(UIActionSheet *)sheet {
+    CHECK([sheet isVisible]); sequence=sequence*10+2;
+}
+- (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(int)index {
+    CHECK([sheet isVisible]); clicked=index; sequence=sequence*10+3;
+}
+- (void)actionSheet:(UIActionSheet *)sheet willDismissWithButtonIndex:(int)index {
+    CHECK([sheet isVisible] && clicked==index); sequence=sequence*10+4;
+}
+- (void)actionSheet:(UIActionSheet *)sheet didDismissWithButtonIndex:(int)index {
+    CHECK(![sheet isVisible] && clicked==index); sequence=sequence*10+5;
+}
+@end
 static unsigned releasedObservers,lastSequence;
 @interface SelfReleasingObserver : AlertObserver @end
 @implementation SelfReleasingObserver
@@ -96,7 +125,7 @@ static UIButton *find_button(UIView *view,int index) {
     }
     return 0;
 }
-static void click(UIAlertView *alert,int index) {
+static void click(UIView *alert,int index) {
     UIButton *button=[find_button(alert,index) retain]; CHECK(button!=0);
     if (!button) return;
     id touch=[AlertTouch new],touches=[NSSet setWithObject:touch];
@@ -164,6 +193,22 @@ int main(void) {
         CHECK(![transient isVisible] && [application keyWindow]==base);
         [transient setDelegate:0]; [transient release];
     }
+    SheetObserver *delegate=[SheetObserver new];
+    UIActionSheet *sheet=[[UIActionSheet alloc] initWithTitle:@"Document" delegate:delegate
+        cancelButtonTitle:@"Cancel" destructiveButtonTitle:@"Delete" otherButtonTitles:@"Copy",@"Move",(id)0];
+    CHECK([sheet numberOfButtons]==4 && [sheet destructiveButtonIndex]==0);
+    CHECK([sheet firstOtherButtonIndex]==1 && [sheet cancelButtonIndex]==3);
+    CHECK([[sheet buttonTitleAtIndex:2] isEqualToString:@"Move"]);
+    CHECK([sheet addButtonWithTitle:@"Rename"]==4);
+    [sheet setActionSheetStyle:2]; CHECK([sheet actionSheetStyle]==2);
+    for (int index=0;index<5;index++) {
+        delegate->sequence=0;
+        [sheet showInView:base]; CHECK([sheet isVisible] && [application keyWindow]!=base);
+        click(sheet,index);
+        CHECK(delegate->sequence==12345 && delegate->clicked==index);
+        CHECK([application keyWindow]==base && ![sheet isVisible]);
+    }
+    [sheet release]; [delegate release];
     [nested release]; [alert release]; [observer release]; [base release];
     printf("S5LBOX-HLE-ALERTS %s failures=%u\n",failures?"FAIL":"PASS",failures);
     [pool release]; return failures?1:0;

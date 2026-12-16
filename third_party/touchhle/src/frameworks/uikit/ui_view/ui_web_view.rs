@@ -97,37 +97,45 @@ fn reflow(env: &mut Environment, scroll: id) {
     let mut y = 6.0;
     for block in blocks.iter() {
         let font = fonts[block.style as usize];
-        let n = block.cells.len();
-        // Narrow layouts stack excess columns instead of losing their values.
-        let cols = n.min((width / 68.0).floor().clamp(1.0, 4.0) as usize);
+        // Keep short rows aligned with the other rows in the same table.
+        // Wrap excess columns onto a second line on narrow screens.
+        let cols = block
+            .columns
+            .min((width / 68.0).floor().clamp(1.0, 4.0) as usize);
         let available = (width - 12.0).max(1.0);
+        let edge = |i: usize| {
+            available
+                * match (cols, i) {
+                    (2, 1) => 0.52,
+                    (3, 1) => 0.42,
+                    (3, 2) => 0.71,
+                    _ => i as f32 / cols as f32,
+                }
+        };
         let top = y;
-        let mut cells = Vec::with_capacity(n);
-        for chunk in block.cells.chunks(cols) {
-            let mut x = 6.0;
-            let mut height = 0.0f32;
-            for (index, text) in chunk.iter().enumerate() {
-                let fraction = match (chunk.len(), index) {
-                    (2, 0) => 0.52,
-                    (2, _) => 0.48,
-                    (3, 0) => 0.42,
-                    (3, _) => 0.29,
-                    _ => 1.0 / chunk.len() as f32,
-                };
-                let span = available * fraction;
-                let size = CGSize {
-                    width: (span - 8.0).max(1.0),
-                    height: f32::MAX,
-                };
-                let measured =
-                    ui_font::size_with_font(env, font, text, Some((size, UILineBreakModeWordWrap)));
-                let h = measured.height.ceil();
-                cells.push(rect(x + 4.0, y + 6.0, size.width, h));
-                height = height.max(h);
-                x += span;
+        let mut cells = Vec::with_capacity(block.cells.len());
+        let mut line = 0;
+        let mut height = 0.0f32;
+        for (text, span) in block.cells.iter().zip(&block.spans) {
+            if span.start / cols > line {
+                y += height + 12.0;
+                height = 0.0;
+                line = span.start / cols;
             }
-            y += height + 12.0;
+            let col = span.start % cols;
+            let left = edge(col);
+            let right = edge((col + span.width).min(cols));
+            let size = CGSize {
+                width: (right - left - 8.0).max(1.0),
+                height: f32::MAX,
+            };
+            let measured =
+                ui_font::size_with_font(env, font, text, Some((size, UILineBreakModeWordWrap)));
+            let h = measured.height.ceil();
+            cells.push(rect(10.0 + left, y + 6.0, size.width, h));
+            height = height.max(h);
         }
+        y += height + 12.0;
         layout.push(Row {
             y: top,
             height: y - top,
@@ -163,7 +171,7 @@ fn layout(env: &mut Environment, this: id) {
 // Draw only rows in the viewport. A long report shouldn't allocate a bitmap
 // or a view hierarchy proportional to the height of the document.
 fn draw(env: &mut Environment, this: id, rect: CGRect) {
-    let offset: CGPoint = msg![env; this contentOffset];
+    let bottom = rect.origin.y + rect.size.height;
     let doc = env.objc.borrow::<DocumentView>(this);
     let blocks = doc.blocks.clone();
     let rows = doc.layout.clone();
@@ -171,10 +179,10 @@ fn draw(env: &mut Environment, this: id, rect: CGRect) {
     let ctx = UIGraphicsGetCurrentContext(env);
     CGContextSetRGBFillColor(env, ctx, 1.0, 1.0, 1.0, 1.0);
     CGContextFillRect(env, ctx, rect);
-    let first = rows.partition_point(|row| row.y + row.height <= offset.y);
+    let first = rows.partition_point(|row| row.y + row.height <= rect.origin.y);
     for (i, row) in rows.iter().enumerate().skip(first) {
-        let y = row.y - offset.y;
-        if y >= rect.size.height {
+        let y = row.y;
+        if y >= bottom {
             break;
         }
         let block = &blocks[i];
@@ -182,8 +190,8 @@ fn draw(env: &mut Environment, this: id, rect: CGRect) {
         if heading || (block.style == Style::Row && i % 2 == 0) {
             let shade = if heading { 0.33 } else { 0.95 };
             CGContextSetRGBFillColor(env, ctx, shade, shade + 0.02, shade + 0.05, 1.0);
-            let top = y.max(0.0);
-            let height = (y + row.height).min(rect.size.height) - top;
+            let top = y.max(rect.origin.y);
+            let height = (y + row.height).min(bottom) - top;
             CGContextFillRect(env, ctx, self::rect(0.0, top, rect.size.width, height));
         }
         if heading {
@@ -192,15 +200,13 @@ fn draw(env: &mut Environment, this: id, rect: CGRect) {
             CGContextSetRGBFillColor(env, ctx, 0.09, 0.13, 0.20, 1.0);
         }
         let font = fonts[block.style as usize];
-        for (col, (text, cell)) in block.cells.iter().zip(&row.cells).enumerate() {
-            let mut cell = *cell;
-            cell.origin.y -= offset.y;
-            let alignment = if col > 0 && cell.origin.x > 10.0 {
+        for (text, cell) in block.cells.iter().zip(&row.cells) {
+            let alignment = if cell.origin.x > 10.0 {
                 UITextAlignmentRight
             } else {
                 UITextAlignmentLeft
             };
-            ui_font::draw_in_rect(env, font, text, cell, UILineBreakModeWordWrap, alignment);
+            ui_font::draw_in_rect(env, font, text, *cell, UILineBreakModeWordWrap, alignment);
         }
     }
 }

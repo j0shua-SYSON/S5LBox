@@ -36,6 +36,8 @@ pub struct UILabelHostObject {
     text_alignment: UITextAlignment,
     line_break_mode: UILineBreakMode,
     number_of_lines: NSInteger,
+    adjusts_font_size: bool,
+    minimum_font_size: CGFloat,
 }
 impl_HostObject_with_superclass!(UILabelHostObject);
 impl Default for UILabelHostObject {
@@ -53,6 +55,8 @@ impl Default for UILabelHostObject {
             text_alignment: UITextAlignmentLeft,
             line_break_mode: UILineBreakModeTailTruncation,
             number_of_lines: 1,
+            adjusts_font_size: false,
+            minimum_font_size: 0.0,
         }
     }
 }
@@ -122,6 +126,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment: _,
         line_break_mode: _,
         number_of_lines: _,
+        adjusts_font_size: _,
+        minimum_font_size: _,
     } = env.objc.borrow(this);
     release(env, text);
     release(env, font);
@@ -169,14 +175,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)adjustsFontSizeToFitWidth {
-    false // default value
+    env.objc.borrow::<UILabelHostObject>(this).adjusts_font_size
 }
 - (())setAdjustsFontSizeToFitWidth:(bool)adjusts {
-    assert!(!adjusts); // TODO
+    env.objc.borrow_mut::<UILabelHostObject>(this).adjusts_font_size = adjusts;
+    () = msg![env; this setNeedsDisplay];
 }
 
+- (CGFloat)minimumFontSize {
+    env.objc.borrow::<UILabelHostObject>(this).minimum_font_size
+}
 - (())setMinimumFontSize:(CGFloat)size {
-    todo_objc_setter!(this, size);
+    env.objc.borrow_mut::<UILabelHostObject>(this).minimum_font_size = size.max(0.0);
+    () = msg![env; this setNeedsDisplay];
 }
 
 - (id)textColor {
@@ -279,19 +290,35 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment,
         line_break_mode,
         number_of_lines,
+        adjusts_font_size,
+        minimum_font_size,
     } = env.objc.borrow_mut(this);
 
+    if text == nil || bounds.size.width <= 0.0 { return; }
     // TODO: handle line counts other than 0 and 1 properly. 0 = unlimited
     // (note the log message in setNumberOfLines:)
     let single_line = number_of_lines == 1;
 
-    let calculated_size: CGSize = if single_line {
+    let mut font = font;
+    let mut calculated_size: CGSize = if single_line {
         msg![env; text sizeWithFont:font]
     } else {
         msg![env; text sizeWithFont:font
                   constrainedToSize:(bounds.size)
                       lineBreakMode:line_break_mode]
     };
+
+    // Use a transient font so the label returns to its requested size after
+    // changing the text or widening the view.
+    if single_line && adjusts_font_size && calculated_size.width > bounds.size.width {
+        let size: CGFloat = msg![env; font pointSize];
+        let fit = size * (bounds.size.width - 1.0).max(1.0) / calculated_size.width;
+        let target = fit.max(minimum_font_size).max(1.0);
+        if target < size {
+            font = msg![env; font fontWithSize:target];
+            calculated_size = msg![env; text sizeWithFont:font];
+        }
+    }
 
     // UILabel always vertically centers text
     // (TODO: check whether this is actually a UILabel thing, or a property of

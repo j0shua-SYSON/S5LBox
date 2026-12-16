@@ -147,6 +147,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
+- (CGFloat)pointSize {
+    env.objc.borrow::<UIFontHostObject>(this).size
+}
+
+- (id)fontWithSize:(CGFloat)size {
+    let class: id = msg![env; this class];
+    let kind = env.objc.borrow::<UIFontHostObject>(this).kind;
+    let new = env.objc.alloc_object(class, Box::new(UIFontHostObject { kind, size }), &mut env.mem);
+    autorelease(env, new)
+}
+
 - (CGFloat)ascender {
     let host_object = env.objc.borrow::<UIFontHostObject>(this);
     let font = env.framework_state.uikit.ui_font.get_font_by_kind(host_object.kind);
