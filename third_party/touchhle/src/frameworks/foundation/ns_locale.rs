@@ -22,6 +22,22 @@ const NSLocaleIdentifier: &str = "NSLocaleIdentifier";
 
 pub const CONSTANTS: ConstantExports = &[
     (
+        "_NSLocaleDecimalSeparator",
+        HostConstant::NSString("NSLocaleDecimalSeparator"),
+    ),
+    (
+        "_NSLocaleGroupingSeparator",
+        HostConstant::NSString("NSLocaleGroupingSeparator"),
+    ),
+    (
+        "_NSLocaleCurrencyCode",
+        HostConstant::NSString("NSLocaleCurrencyCode"),
+    ),
+    (
+        "_NSLocaleCurrencySymbol",
+        HostConstant::NSString("NSLocaleCurrencySymbol"),
+    ),
+    (
         "_NSLocaleCountryCode",
         HostConstant::NSString(NSLocaleCountryCode),
     ),
@@ -56,7 +72,11 @@ fn get_preferred_languages(env: &mut Environment) -> Vec<String> {
         return preferred_languages.clone();
     }
 
-    let languages = get_preferred_language_codes(env);
+    let languages = if options.headless {
+        Vec::new()
+    } else {
+        get_preferred_language_codes(env)
+    };
     if languages.is_empty() {
         let lang = "en".to_string();
         log!("The app requested your preferred languages. No information could be retrieved, so {:?} (English) will be reported.", lang);
@@ -68,7 +88,11 @@ fn get_preferred_languages(env: &mut Environment) -> Vec<String> {
 }
 
 fn get_preferred_countries(env: &mut Environment) -> Vec<String> {
-    let countries = get_preferred_country_codes(env);
+    let countries = if env.options.as_ref().headless {
+        Vec::new()
+    } else {
+        get_preferred_country_codes(env)
+    };
     if countries.is_empty() {
         let country = "US".to_string();
         log!("The app requested your current locale. No country information could be retrieved, so {:?} will be reported.", country);
@@ -151,10 +175,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     if let Some(locale) = State::get(env).current_locale {
         locale
     } else {
-        let countries = get_preferred_countries(env);
         let languages = get_preferred_languages(env);
         let mut name = canonical_identifier(languages.first().map(String::as_str).unwrap_or("en"));
         if region(&name).is_none() {
+            let countries = get_preferred_countries(env);
             let offset = name.find('@').unwrap_or(name.len());
             name.insert_str(offset, &format!("_{}", countries[0]));
         }
@@ -240,8 +264,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)objectForKey:(id)key {
-    let key_str: &str = &ns_string::to_rust_string(env, key);
+    let key_str: &str = &ns_string::to_rust_string(env, key).to_string();
     match key_str {
+        "NSLocaleDecimalSeparator" | "NSLocaleGroupingSeparator" |
+        "NSLocaleCurrencyCode" | "NSLocaleCurrencySymbol" => {
+            let identifier = env.objc.borrow::<NSLocaleHostObject>(this).identifier;
+            let symbols = super::ns_number_formatter::format::symbols(&ns_string::to_rust_string(env, identifier));
+            ns_string::get_static_str(env, match key_str {
+                "NSLocaleDecimalSeparator" => symbols.decimal,
+                "NSLocaleGroupingSeparator" => symbols.grouping,
+                "NSLocaleCurrencyCode" => symbols.code,
+                _ => symbols.currency,
+            })
+        },
         // Note: this is not the cleanest separation between NS and CF parts
         // But it does work on the iOS Simulator
         // TODO: Define NSLocaleCountryCode _as_ kCFLocaleCountryCode

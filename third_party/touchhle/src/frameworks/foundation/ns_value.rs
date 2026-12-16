@@ -10,8 +10,8 @@ use super::{
     _nib_archive_decoder, ns_keyed_unarchiver, NSComparisonResult, NSOrderedSame, NSUInteger,
 };
 use crate::frameworks::core_foundation::cf_number::{
-    kCFNumberCharType, kCFNumberFloat32Type, kCFNumberFloatType, kCFNumberIntType,
-    kCFNumberSInt16Type, kCFNumberSInt32Type, kCFNumberSInt8Type, kCFNumberShortType, CFNumberType,
+    kCFNumberFloat32Type, kCFNumberFloat64Type, kCFNumberSInt16Type, kCFNumberSInt32Type,
+    kCFNumberSInt64Type, kCFNumberSInt8Type, CFNumberType,
 };
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_keyed_archiver::get_value_to_encode_for_current_key;
@@ -606,26 +606,33 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
-pub fn is_conversion_lossless(env: &mut Environment, this: id, type_: CFNumberType) -> bool {
+pub fn is_conversion_lossless(env: &Environment, this: id, type_: CFNumberType) -> bool {
     let num = env.objc.borrow::<NSNumberHostObject>(this);
-    let num2: id = match type_ {
-        kCFNumberSInt32Type | kCFNumberIntType => {
-            let val: i32 = num.as_int();
-            msg_class![env; NSNumber numberWithInt:val]
+    // Comparing a rounded integer to a double via NSNumber equality loses
+    // precision for integers above 2^53. Check the original storage directly.
+    let check_integer = |n: i128| {
+        if num.is_float() {
+            let f = num.as_double();
+            f.is_finite() && f.fract() == 0.0 && f as i128 == n
+        } else {
+            num.as_i128() == n
         }
-        kCFNumberFloat32Type | kCFNumberFloatType => {
-            let val: f32 = num.as_float();
-            msg_class![env; NSNumber numberWithFloat:val]
-        }
-        kCFNumberSInt16Type | kCFNumberShortType => {
-            let val: i16 = num.as_short();
-            msg_class![env; NSNumber numberWithShort:val]
-        }
-        kCFNumberSInt8Type | kCFNumberCharType => {
-            let val: i8 = num.as_char();
-            msg_class![env; NSNumber numberWithChar:val]
-        }
-        _ => unimplemented!("is_conversion_lossless for {}", type_),
     };
-    msg![env; this isEqualToNumber:num2]
+    let check_float = |f: f64| {
+        if num.is_float() {
+            let original = num.as_double();
+            f == original || (original.is_nan() && f.is_nan())
+        } else {
+            f as i128 == num.as_i128()
+        }
+    };
+    match type_ {
+        kCFNumberSInt8Type => check_integer(num.as_char() as i128),
+        kCFNumberSInt16Type => check_integer(num.as_short() as i128),
+        kCFNumberSInt32Type => check_integer(num.as_int() as i128),
+        kCFNumberSInt64Type => check_integer(num.as_long_long() as i128),
+        kCFNumberFloat32Type => check_float(num.as_float() as f64),
+        kCFNumberFloat64Type => check_float(num.as_double()),
+        _ => false,
+    }
 }

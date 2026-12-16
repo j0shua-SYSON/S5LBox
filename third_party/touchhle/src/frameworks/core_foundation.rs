@@ -24,6 +24,7 @@ pub mod cf_data;
 pub mod cf_dictionary;
 pub mod cf_locale;
 pub mod cf_number;
+pub mod cf_number_formatter;
 pub mod cf_preferences;
 pub mod cf_run_loop;
 pub mod cf_run_loop_timer;
@@ -51,6 +52,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         cf_dictionary::CONSTANTS,
         cf_locale::CONSTANTS,
         cf_number::CONSTANTS,
+        cf_number_formatter::CONSTANTS,
         cf_preferences::CONSTANTS,
         cf_run_loop::CONSTANTS,
     ],
@@ -64,6 +66,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         cf_data::FUNCTIONS,
         cf_locale::FUNCTIONS,
         cf_number::FUNCTIONS,
+        cf_number_formatter::FUNCTIONS,
         cf_preferences::FUNCTIONS,
         cf_run_loop::FUNCTIONS,
         cf_run_loop_timer::FUNCTIONS,

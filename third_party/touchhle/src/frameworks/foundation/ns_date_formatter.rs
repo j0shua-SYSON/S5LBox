@@ -31,7 +31,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
 
-@implementation NSDateFormatter: NSObject
+@implementation NSDateFormatter: NSFormatter
 
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::<NSDateFormatterHostObject>::default();

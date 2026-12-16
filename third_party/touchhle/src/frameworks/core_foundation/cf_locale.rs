@@ -25,6 +25,22 @@ pub const kCFLocaleIdentifier: &str = "kCFLocaleIdentifierKey";
 
 pub const CONSTANTS: ConstantExports = &[
     (
+        "_kCFLocaleDecimalSeparator",
+        HostConstant::NSString("NSLocaleDecimalSeparator"),
+    ),
+    (
+        "_kCFLocaleGroupingSeparator",
+        HostConstant::NSString("NSLocaleGroupingSeparator"),
+    ),
+    (
+        "_kCFLocaleCurrencyCode",
+        HostConstant::NSString("NSLocaleCurrencyCode"),
+    ),
+    (
+        "_kCFLocaleCurrencySymbol",
+        HostConstant::NSString("NSLocaleCurrencySymbol"),
+    ),
+    (
         "_kCFLocaleCountryCode",
         HostConstant::NSString(kCFLocaleCountryCode),
     ),
