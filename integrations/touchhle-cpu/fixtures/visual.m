@@ -2376,6 +2376,43 @@ static unsigned binary_heap_smoke(void) {
     return failures;
 }
 
+@interface NSString (ByteConversion)
+- (BOOL)getBytes:(void *)buf maxLength:(unsigned)maxLength usedLength:(unsigned *)used
+        encoding:(unsigned)encoding options:(unsigned)options range:(NSRange)range
+  remainingRange:(NSRange *)remaining;
+- (unsigned)lengthOfBytesUsingEncoding:(unsigned)encoding;
+- (NSData *)dataUsingEncoding:(unsigned)encoding;
+@end
+extern int CFStringGetBytes(id,NSRange,unsigned,unsigned char,BOOL,void *,int,int *);
+
+static unsigned byte_conversion_smoke(void) {
+    unsigned failures=0,used=0;
+    NSString *s=[NSString stringWithUTF8String:"X\xc3\xa9\xf0\x9f\x9a\x80Z"];
+    unsigned char buf[12]; memset(buf,0x55,sizeof(buf));
+    NSRange all={1,4},remaining={0,0};
+    failures += [s lengthOfBytesUsingEncoding:4]!=8;
+    failures += ![s getBytes:buf maxLength:5 usedLength:&used encoding:4 options:0
+                       range:all remainingRange:&remaining];
+    failures += used!=2 || remaining.location!=2 || remaining.length!=3 ||
+                buf[0]!=0xc3 || buf[1]!=0xa9 || buf[2]!=0x55;
+    failures += [s getBytes:buf maxLength:3 usedLength:&used encoding:4 options:0
+                      range:remaining remainingRange:NULL] || used;
+    failures += ![s getBytes:NULL maxLength:0 usedLength:&used encoding:4 options:0
+                       range:remaining remainingRange:&remaining];
+    failures += used!=5 || remaining.location!=5 || remaining.length!=0;
+    failures += ![@"abc" getBytes:buf maxLength:3 usedLength:NULL encoding:4 options:0
+                            range:((NSRange){0,3}) remainingRange:NULL];
+    failures += memcmp(buf,"abc",3)!=0 || buf[3]!=0x55;
+    int cfUsed=0;
+    failures += CFStringGetBytes(s,all,0x08000100,0,0,buf,6,&cfUsed)!=3 || cfUsed!=6;
+    failures += memcmp(buf,"\xc3\xa9\xf0\x9f\x9a\x80",6)!=0 || buf[6]!=0x55;
+    failures += CFStringGetBytes(s,all,0x08000100,0,0,NULL,0,&cfUsed)!=4 || cfUsed!=7;
+    NSData *data=[s dataUsingEncoding:4];
+    failures += [data length]!=8 || memcmp([data bytes],"X\xc3\xa9\xf0\x9f\x9a\x80Z",8)!=0;
+    failures += [s dataUsingEncoding:1]!=0;
+    return failures;
+}
+
 static unsigned foundation_compat_smoke(void) {
     UIScreen *screen=[UIScreen mainScreen];
     UIScreenMode *mode=[screen currentMode];
@@ -2384,7 +2421,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=object_copy_smoke();
+    unsigned failures=object_copy_smoke()+byte_conversion_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

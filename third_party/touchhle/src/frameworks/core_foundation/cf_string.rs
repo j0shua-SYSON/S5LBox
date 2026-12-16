@@ -308,33 +308,22 @@ fn CFStringGetBytes(
     max_buf_len: CFIndex,
     used_buf_len: MutPtr<CFIndex>,
 ) -> CFIndex {
-    assert_eq!(loss_byte, 0);
-    assert!(!is_external); // TODO
-
-    let range_len = range.length;
     let range = NSRange {
         location: range.location.try_into().unwrap(),
-        length: range_len.try_into().unwrap(),
+        length: range.length.try_into().unwrap(),
     };
-    // TODO: avoid copying
-    let substring: id = msg![env; string substringWithRange:range];
-
     let encoding = CFStringConvertEncodingToNSStringEncoding(env, encoding);
-    let buffer_size: NSUInteger = max_buf_len.try_into().unwrap();
-    let success: bool =
-        ns_string::get_bytes_buffer_inner(env, substring, buffer, buffer_size, encoding, false);
-    assert!(success); // TODO
-    let length: NSUInteger = msg![env; substring length];
-    assert_eq!(length, range_len.try_into().unwrap());
-
-    if !used_buf_len.is_null() {
-        let result_bytes_length: NSUInteger =
-            msg![env; substring lengthOfBytesUsingEncoding:encoding];
-        env.mem
-            .write(used_buf_len, result_bytes_length.try_into().unwrap());
+    let limit = if buffer.is_null() { CFIndex::MAX } else { max_buf_len.max(0) };
+    let (bytes, count) = ns_string::encode_range(
+        env, string, range, encoding, loss_byte, is_external, limit as NSUInteger,
+    );
+    if !buffer.is_null() && !bytes.is_empty() {
+        env.mem.bytes_at_mut(buffer, bytes.len() as NSUInteger).copy_from_slice(&bytes);
     }
-
-    length.try_into().unwrap()
+    if !used_buf_len.is_null() {
+        env.mem.write(used_buf_len, bytes.len() as CFIndex);
+    }
+    count as CFIndex
 }
 
 fn CFStringGetFileSystemRepresentation(

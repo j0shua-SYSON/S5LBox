@@ -8,6 +8,7 @@
 //! Resources:
 //! - Apple's [String Programming Guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Strings/introStrings.html)
 
+mod encoding;
 mod path_algorithms;
 
 use super::ns_keyed_archiver::set_value_to_encode_for_current_key;
@@ -488,13 +489,33 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding {
-    if C_STRING_FRIENDLY_ENCODINGS.contains(&encoding) {
-        let string = to_rust_string(env, this);
-        assert!(string.as_bytes().iter().all(|byte| byte.is_ascii())); // TODO
-        string.len().try_into().unwrap()
-    } else {
-        unimplemented!("lengthOfBytesUsingEncoding: {}", encoding)
+    let length: NSUInteger = msg![env; this length];
+    let (bytes, count) = encode_range(env, this, NSRange { location: 0, length },
+                                      encoding, 0, false, NSUInteger::MAX);
+    if count == length { bytes.len() as NSUInteger } else { 0 }
+}
+
+- (bool)getBytes:(MutPtr<u8>)buffer
+       maxLength:(NSUInteger)capacity
+      usedLength:(MutPtr<NSUInteger>)used
+        encoding:(NSStringEncoding)encoding
+         options:(NSUInteger)options
+           range:(NSRange)range
+  remainingRange:(MutPtr<NSRange>)remaining {
+    let NSRange { location, length } = range;
+    let limit = if buffer.is_null() { NSUInteger::MAX } else { capacity };
+    let loss_byte = if options & 1 != 0 { b'?' } else { 0 };
+    let (bytes, count) = encode_range(env, this, range, encoding, loss_byte, options & 2 != 0, limit);
+    let size = bytes.len() as NSUInteger;
+    if !buffer.is_null() && size != 0 {
+        env.mem.bytes_at_mut(buffer, size).copy_from_slice(&bytes);
     }
+    if !used.is_null() { env.mem.write(used, size); }
+    if !remaining.is_null() {
+        env.mem.write(remaining, NSRange { location: location + count, length: length - count });
+    }
+    let fail_on_partial = options & (1 << 20) != 0;
+    count == length || (count != 0 && !fail_on_partial)
 }
 
 - (NSRange)rangeOfString:(id)search_string {
@@ -1671,34 +1692,39 @@ fn init_with_format_inner(env: &mut Environment, this: id, format: id, args: VaL
     this
 }
 
-/// This helper is used in `dataUsingEncoding:allowLossyConversion:` on our
-/// private subclasses _touchHLE_NSString and _touchHLE_NSMutableString
+pub(crate) fn encode_range(
+    env: &mut Environment,
+    string: id,
+    range: NSRange,
+    encoding: NSStringEncoding,
+    loss_byte: u8,
+    external: bool,
+    limit: NSUInteger,
+) -> (Vec<u8>, NSUInteger) {
+    let (units, _) = env.objc.borrow_mut::<StringHostObject>(string).convert_to_utf16_inplace();
+    let start = range.location as usize;
+    let Some(slice) = units.get(start..start + range.length as usize) else {
+        return (Vec::new(), 0);
+    };
+    let (bytes, count) = encoding::encode(slice, encoding, loss_byte, external, limit as usize);
+    (bytes, count as NSUInteger)
+}
+
 fn data_using_encoding_lossy_inner(
     env: &mut Environment,
     this: id,
     encoding: NSStringEncoding,
     lossy: bool,
 ) -> id {
-    if lossy {
-        log!(
-            "Warning: ignoring allowLossyConversion for '{}'",
-            to_rust_string(env, this)
-        );
-    }
-    assert!(
-        encoding == NSUTF8StringEncoding
-            || encoding == NSASCIIStringEncoding
-            || encoding == NSISOLatin1StringEncoding
-    );
-
-    let string = to_rust_string(env, this);
-    if encoding == NSASCIIStringEncoding || encoding == NSISOLatin1StringEncoding {
-        assert!(string.as_bytes().iter().all(|byte| byte.is_ascii()));
-    }
-    let c_string = env.mem.alloc_and_write_cstr(string.as_bytes());
-    let length: NSUInteger = (string.len() + 1).try_into().unwrap();
-
-    msg_class![env; NSData dataWithBytesNoCopy:(c_string.cast_void()) length:length]
+    let length: NSUInteger = msg![env; this length];
+    let (bytes, count) = encode_range(env, this, NSRange { location: 0, length }, encoding,
+                                      if lossy { b'?' } else { 0 }, true, NSUInteger::MAX);
+    if count != length { return nil; }
+    if bytes.is_empty() { return msg_class![env; NSData data]; }
+    let size = bytes.len() as NSUInteger;
+    let ptr = env.mem.alloc(size);
+    env.mem.bytes_at_mut(ptr.cast(), size).copy_from_slice(&bytes);
+    msg_class![env; NSData dataWithBytesNoCopy:ptr length:size]
 }
 
 /// For use by [crate::dyld]: Handle static strings listed in the app binary.
