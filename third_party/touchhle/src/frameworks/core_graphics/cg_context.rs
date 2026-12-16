@@ -71,6 +71,7 @@ type ContextState = (
     CGFontRef,                            // font
     CGFloat,                              // font size
     CGBlendMode,                          // blend mode
+    bool,                                 // should antialias
 );
 
 pub(super) struct CGContextHostObject {
@@ -81,6 +82,8 @@ pub(super) struct CGContextHostObject {
     /// Current transform.
     pub(super) transform: CGAffineTransform,
     pub(super) blend_mode: CGBlendMode,
+    pub(super) allows_antialiasing: bool,
+    pub(super) should_antialias: bool,
     /// Text transform.
     pub(super) text_transform: Option<CGAffineTransform>,
     pub(super) state_stack: Vec<ContextState>,
@@ -107,6 +110,9 @@ pub fn CGContextRetain(env: &mut Environment, c: CGContextRef) -> CGContextRef {
 }
 
 fn CGContextSetBlendMode(env: &mut Environment, context: CGContextRef, blend_mode: CGBlendMode) {
+    if context.is_null() {
+        return;
+    }
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
         .blend_mode = blend_mode;
@@ -135,6 +141,9 @@ pub fn CGContextSetRGBFillColor(
     blue: CGFloat,
     alpha: CGFloat,
 ) {
+    if context.is_null() {
+        return;
+    }
     let color = (red, green, blue, alpha);
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
@@ -147,6 +156,9 @@ fn CGContextSetGrayFillColor(
     gray: CGFloat,
     alpha: CGFloat,
 ) {
+    if context.is_null() {
+        return;
+    }
     let color = (gray, gray, gray, alpha);
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
@@ -201,14 +213,23 @@ fn CGContextSetShadowWithColor(
 }
 
 pub fn CGContextFillRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
+    if context.is_null() {
+        return;
+    }
     cg_bitmap_context::fill_rect(env, context, rect, /* clear: */ false);
 }
 
 pub fn CGContextClearRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
+    if context.is_null() {
+        return;
+    }
     cg_bitmap_context::fill_rect(env, context, rect, /* clear: */ true);
 }
 
 fn CGContextClipToRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
+    if context.is_null() {
+        return;
+    }
     if rect.origin == CGPointZero
         && rect.size.height == CGBitmapContextGetHeight(env, context) as f32
         && rect.size.width == CGBitmapContextGetWidth(env, context) as f32
@@ -229,21 +250,33 @@ pub fn CGContextConcatCTM(
     context: CGContextRef,
     transform: CGAffineTransform,
 ) {
+    if context.is_null() {
+        return;
+    }
     log_dbg!("CGContextConcatCTM({:?})", transform);
     let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
     host_obj.transform = transform.concat(host_obj.transform);
 }
 pub fn CGContextGetCTM(env: &mut Environment, context: CGContextRef) -> CGAffineTransform {
+    if context.is_null() {
+        return CGAffineTransformIdentity;
+    }
     let res = env.objc.borrow::<CGContextHostObject>(context).transform;
     log_dbg!("CGContextGetCTM() => {:?}", res);
     res
 }
 pub fn CGContextRotateCTM(env: &mut Environment, context: CGContextRef, angle: CGFloat) {
+    if context.is_null() {
+        return;
+    }
     log_dbg!("CGContextRotateCTM({:?})", angle);
     let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
     host_obj.transform = host_obj.transform.rotate(angle);
 }
 pub fn CGContextScaleCTM(env: &mut Environment, context: CGContextRef, x: CGFloat, y: CGFloat) {
+    if context.is_null() {
+        return;
+    }
     log_dbg!("CGContextScaleCTM({:?})", (x, y));
     let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
     host_obj.transform = host_obj.transform.scale(x, y);
@@ -254,6 +287,9 @@ pub fn CGContextTranslateCTM(
     tx: CGFloat,
     ty: CGFloat,
 ) {
+    if context.is_null() {
+        return;
+    }
     log_dbg!("CGContextTranslateCTM({:?})", (tx, ty));
     let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
     host_obj.transform = host_obj.transform.translate(tx, ty);
@@ -265,10 +301,15 @@ pub fn CGContextDrawImage(
     rect: CGRect,
     image: CGImageRef,
 ) {
-    cg_bitmap_context::draw_image(env, context, rect, image);
+    if !context.is_null() && !image.is_null() && rect.size.width != 0.0 && rect.size.height != 0.0 {
+        cg_bitmap_context::draw_image(env, context, rect, image);
+    }
 }
 
 fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
+    if context.is_null() {
+        return;
+    }
     let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
     host_obj.state_stack.push((
         host_obj.rgb_fill_color,
@@ -276,11 +317,15 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.font,
         host_obj.font_size,
         host_obj.blend_mode,
+        host_obj.should_antialias,
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
 
 fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
+    if context.is_null() {
+        return;
+    }
     // We need to release _old_ font, there are 2 cases:
     // - font hasn't been set between save/restore -> this release corresponds
     // the font retain from save
@@ -294,6 +339,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.font = state.2;
     host_obj.font_size = state.3;
     host_obj.blend_mode = state.4;
+    host_obj.should_antialias = state.5;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -307,12 +353,23 @@ fn CGContextSetInterpolationQuality(
         quality
     );
 }
-fn CGContextSetAllowsAntialiasing(_env: &mut Environment, context: CGContextRef, allow: bool) {
-    log!(
-        "TODO: CGContextSetAllowsAntialiasing({:?}, {})",
-        context,
-        allow
-    );
+fn CGContextSetAllowsAntialiasing(env: &mut Environment, context: CGContextRef, allow: bool) {
+    if context.is_null() {
+        return;
+    }
+    // The context-wide switch is independent of the saved graphics state.
+    env.objc
+        .borrow_mut::<CGContextHostObject>(context)
+        .allows_antialiasing = allow;
+}
+
+fn CGContextSetShouldAntialias(env: &mut Environment, context: CGContextRef, should: bool) {
+    if context.is_null() {
+        return;
+    }
+    env.objc
+        .borrow_mut::<CGContextHostObject>(context)
+        .should_antialias = should;
 }
 
 fn CGContextSetShouldSmoothFonts(_env: &mut Environment, context: CGContextRef, should: bool) {
@@ -324,6 +381,9 @@ fn CGContextSetShouldSmoothFonts(_env: &mut Environment, context: CGContextRef, 
 }
 
 fn CGContextSetFont(env: &mut Environment, context: CGContextRef, font: CGFontRef) {
+    if context.is_null() {
+        return;
+    }
     CGFontRetain(env, font);
     let old_font = env.objc.borrow_mut::<CGContextHostObject>(context).font;
     CGFontRelease(env, old_font);
@@ -331,6 +391,9 @@ fn CGContextSetFont(env: &mut Environment, context: CGContextRef, font: CGFontRe
 }
 
 fn CGContextSetFontSize(env: &mut Environment, context: CGContextRef, size: CGFloat) {
+    if context.is_null() {
+        return;
+    }
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
         .font_size = size;
@@ -349,6 +412,9 @@ fn CGContextSetTextMatrix(
     context: CGContextRef,
     transform: CGAffineTransform,
 ) {
+    if context.is_null() {
+        return;
+    }
     log_dbg!("CGContextSetTextMatrix({:?})", transform);
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
@@ -363,6 +429,9 @@ fn CGContextShowGlyphsAtPoint(
     glyphs: ConstPtr<CGGlyph>,
     count: GuestUSize,
 ) {
+    if context.is_null() {
+        return;
+    }
     let mut glyph_ids = Vec::new();
     for i in 0..count {
         let glyph_id = env.mem.read(glyphs + i);
@@ -406,6 +475,9 @@ fn CGContextShowGlyphsAtPositions(
     positions: ConstPtr<CGPoint>,
     count: GuestUSize,
 ) {
+    if context.is_null() {
+        return;
+    }
     let text_transform = env
         .objc
         .borrow::<CGContextHostObject>(context)
@@ -452,6 +524,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextRestoreGState(_)),
     export_c_func!(CGContextSetInterpolationQuality(_, _)),
     export_c_func!(CGContextSetAllowsAntialiasing(_, _)),
+    export_c_func!(CGContextSetShouldAntialias(_, _)),
     export_c_func!(CGContextSetShouldSmoothFonts(_, _)),
     export_c_func!(CGContextSetFont(_, _)),
     export_c_func!(CGContextSetFontSize(_, _)),

@@ -324,6 +324,7 @@ pub fn draw_font_glyph(
             (tex_x * glyph_rect.size.width - 0.5).round() as i32,
             (tex_y * glyph_rect.size.height - 0.5).round() as i32,
         ));
+        let coverage = if drawer.antialias { coverage } else { coverage.round() };
         let (r, g, b, a) = fill_color;
         let (r, g, b, a) = (r * coverage, g * coverage, b * coverage, a * coverage);
         drawer.put_pixel((x, y), (r, g, b, a), /* blend: */ true);
@@ -353,6 +354,9 @@ pub fn draw_at_point(
     let clip_x = width_and_line_break_mode.map(|(width, _)| point.x..(point.x + width));
     let (width, height) =
         font.calculate_text_size(host_object.size, text, width_and_line_break_mode);
+    if context.is_null() {
+        return CGSize { width, height };
+    }
 
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
     let fill_color = drawer.rgb_fill_color();
@@ -389,6 +393,9 @@ pub fn draw_in_rect(
     let context = UIGraphicsGetCurrentContext(env);
 
     let text_size = size_with_font(env, font, text, Some((rect.size, line_break_mode)));
+    if context.is_null() {
+        return text_size;
+    }
 
     let host_object = env.objc.borrow::<UIFontHostObject>(font);
 

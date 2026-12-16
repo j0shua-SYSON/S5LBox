@@ -13,8 +13,10 @@ use crate::frameworks::core_graphics::cg_color_space::{
     kCGColorSpaceGenericRGB, CGColorSpaceHostObject, CGColorSpaceRef,
 };
 use crate::frameworks::core_graphics::CGFloat;
-use crate::mem::MutPtr;
-use crate::objc::{objc_classes, ClassExports, HostObject, ObjC};
+use crate::mem::{ConstPtr, GuestUSize, MutPtr};
+use crate::objc::{
+    impl_HostObject_with_superclass, msg_super, objc_classes, ClassExports, HostObject, ObjC,
+};
 use crate::Environment;
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -25,6 +27,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 // those are just Objective-C types, so we need a class for it, but its name is
 // not visible anywhere.
 @implementation _touchHLE_CGColor: NSObject
+- (())dealloc {
+    let components = env.objc.borrow::<ColorStorage>(this).components;
+    if !components.is_null() { env.mem.free(components.cast()); }
+    () = msg_super![env; this dealloc];
+}
 @end
 
 };
@@ -40,6 +47,15 @@ pub struct CGColorHostObject {
     pub a: CGFloat,
 }
 impl HostObject for CGColorHostObject {}
+
+// Core Animation copies the RGBA value during interpolation. Keep the
+// guest pointer returned by CGColorGetComponents tied to the color object
+// itself, never to those temporary value copies.
+struct ColorStorage {
+    superclass: CGColorHostObject,
+    components: MutPtr<CGFloat>,
+}
+impl_HostObject_with_superclass!(ColorStorage);
 // Implemented to aid animation code.
 // Theres are the operations needed for the interpolation.
 impl Mul<f32> for CGColorHostObject {
@@ -124,7 +140,59 @@ fn CGColorEqualToColor(env: &mut Environment, a: CGColorRef, b: CGColorRef) -> b
     to_rgba(&env.objc, a) == to_rgba(&env.objc, b)
 }
 
+fn CGColorGetNumberOfComponents(env: &mut Environment, color: CGColorRef) -> GuestUSize {
+    if color.is_null() {
+        return 0;
+    }
+    // All colors currently use GenericRGB with alpha.
+    let _ = to_rgba(&env.objc, color);
+    4
+}
+
+fn CGColorGetComponents(env: &mut Environment, color: CGColorRef) -> ConstPtr<CGFloat> {
+    if color.is_null() {
+        return ConstPtr::null();
+    }
+    let storage = env.objc.borrow_mut::<ColorStorage>(color);
+    if storage.components.is_null() {
+        let value = storage.superclass;
+        let components: MutPtr<CGFloat> = env
+            .mem
+            .alloc(4 * crate::mem::guest_size_of::<CGFloat>())
+            .cast();
+        for (index, component) in [value.r, value.g, value.b, value.a].into_iter().enumerate() {
+            env.mem.write(components + index as GuestUSize, component);
+        }
+        storage.components = components;
+    }
+    storage.components.cast_const()
+}
+
+fn CGColorGetAlpha(env: &mut Environment, color: CGColorRef) -> CGFloat {
+    if color.is_null() {
+        0.0
+    } else {
+        to_rgba(&env.objc, color).3
+    }
+}
+
+fn CGColorCreateCopyWithAlpha(
+    env: &mut Environment,
+    color: CGColorRef,
+    alpha: CGFloat,
+) -> CGColorRef {
+    if color.is_null() {
+        return color;
+    }
+    let (r, g, b, _) = to_rgba(&env.objc, color);
+    from_rgba(env, (r, g, b, alpha))
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CGColorGetNumberOfComponents(_)),
+    export_c_func!(CGColorGetComponents(_)),
+    export_c_func!(CGColorGetAlpha(_)),
+    export_c_func!(CGColorCreateCopyWithAlpha(_, _)),
     export_c_func!(CGColorRetain(_)),
     export_c_func!(CGColorRelease(_)),
     export_c_func!(CGColorCreate(_, _)),
@@ -136,12 +204,15 @@ pub const FUNCTIONS: FunctionExports = &[
 /// an rgba tuple of CGFloats.
 pub fn from_rgba(env: &mut Environment, rgba: (CGFloat, CGFloat, CGFloat, CGFloat)) -> CGColorRef {
     let (r, g, b, a) = rgba;
-    let host_obj = Box::new(CGColorHostObject {
-        color_space_name: kCGColorSpaceGenericRGB,
-        r,
-        g,
-        b,
-        a,
+    let host_obj = Box::new(ColorStorage {
+        superclass: CGColorHostObject {
+            color_space_name: kCGColorSpaceGenericRGB,
+            r,
+            g,
+            b,
+            a,
+        },
+        components: MutPtr::null(),
     });
     let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
     env.objc.alloc_object(class, host_obj, &mut env.mem)

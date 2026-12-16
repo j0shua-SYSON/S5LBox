@@ -272,6 +272,27 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this setNeedsDisplay];
 }
 
+- (CGSize)sizeThatFits:(CGSize)size {
+    let label = env.objc.borrow::<UILabelHostObject>(this);
+    let (text, font) = (label.text, label.font);
+    let (lines, mode) = (label.number_of_lines, label.line_break_mode);
+    if text == nil || font == nil {
+        return CGSize { width: 0.0, height: 0.0 };
+    }
+    // With no initial frame there is no width constraint. This is common
+    // when a label is first laid out for drawing into a texture.
+    let mut fit: CGSize = if lines == 1 || size.width <= 0.0 {
+        msg![env; text sizeWithFont:font]
+    } else {
+        msg![env; text sizeWithFont:font constrainedToSize:size lineBreakMode:mode]
+    };
+    if lines > 0 {
+        let height: CGFloat = msg![env; font lineHeight];
+        fit.height = fit.height.min(height * lines as CGFloat);
+    }
+    CGSize { width: fit.width.ceil(), height: fit.height.ceil() }
+}
+
 - (())setBaselineAdjustment:(UIBaselineAdjustment)value {
     todo_objc_setter!(this, value);
 }

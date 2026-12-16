@@ -8,14 +8,21 @@ typedef signed char BOOL;
 typedef id (*IMP)(id,SEL,...);
 extern SEL sel_getUid(const char *name);
 extern SEL sel_registerName(const char *name);
+extern const char *sel_getName(SEL);
+extern BOOL sel_isEqual(SEL,SEL);
 typedef void *Method;
 extern Method class_getInstanceMethod(Class,SEL);
+extern Method *class_copyMethodList(Class,unsigned *);
+extern BOOL class_respondsToSelector(Class,SEL);
 extern Method class_getClassMethod(Class,SEL);
 extern BOOL class_addMethod(Class,SEL,IMP,const char *);
 extern IMP class_replaceMethod(Class,SEL,IMP,const char *);
 extern IMP method_getImplementation(Method);
 extern SEL method_getName(Method);
 extern const char *method_getTypeEncoding(Method);
+extern unsigned method_getNumberOfArguments(Method);
+extern void method_getArgumentType(Method,unsigned,char *,unsigned);
+extern void method_getReturnType(Method,char *,unsigned);
 extern IMP method_setImplementation(Method,IMP);
 extern void method_exchangeImplementations(Method,Method);
 typedef void *Ivar;
@@ -75,14 +82,17 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 + (void)performSelector:(SEL)selector onThread:(id)thread withObject:(id)object waitUntilDone:(BOOL)wait;
 + (void)cancelPreviousPerformRequestsWithTarget:(id)target;
 - (IMP)methodForSelector:(SEL)selector;
+- (id)methodSignatureForSelector:(SEL)selector;
 @end
 @interface NSAutoreleasePool : NSObject @end
 @interface RuntimeBase : NSObject { @public int count; id object; }
 + (int)classAnswer;
+- (double)convert:(double)value previous:(int *)previous;
 - (int)first;
 - (int)second;
 @end
 @implementation RuntimeBase
+- (double)convert:(double)value previous:(int *)previous { return value+*previous; }
 + (int)classAnswer { return 3; }
 - (int)first { return 11; }
 - (int)second { return 22; }
@@ -134,6 +144,32 @@ static unsigned methods_smoke(void) {
     Method second=class_getInstanceMethod([RuntimeBase class],@selector(second));
     failures += !first || !second || first==second;
     failures += first!=class_getInstanceMethod([RuntimeChild class],@selector(first));
+    failures += !class_respondsToSelector([RuntimeChild class],@selector(first));
+    failures += class_respondsToSelector([RuntimeChild class],@selector(missingMethod));
+    failures += class_respondsToSelector(NULL,@selector(first));
+    Method convert=class_getInstanceMethod([RuntimeChild class],@selector(convert:previous:));
+    failures += method_getNumberOfArguments(first)!=2 || method_getNumberOfArguments(convert)!=4;
+    unsigned countMethods=0,foundConvert=0;
+    Method *own=class_copyMethodList([RuntimeBase class],&countMethods);
+    failures += !own || countMethods<3 || own[countMethods]!=NULL;
+    for (unsigned i=0;i<countMethods;i++) {
+        SEL name=method_getName(own[i]);
+        if (sel_isEqual(name,@selector(convert:previous:))) {
+            foundConvert++;
+            failures += own[i]!=convert || strcmp(sel_getName(name),"convert:previous:")!=0;
+        }
+    }
+    free(own); failures += foundConvert!=1;
+    own=class_copyMethodList([RuntimeChild class],&countMethods);
+    for (unsigned i=0;i<countMethods;i++) failures += own[i]==convert;
+    free(own);
+    char type[8]={0};
+    method_getReturnType(convert,type,sizeof(type)); failures += strcmp(type,"d")!=0;
+    method_getArgumentType(convert,2,type,sizeof(type)); failures += strcmp(type,"d")!=0;
+    method_getArgumentType(convert,3,type,sizeof(type)); failures += strcmp(type,"^i")!=0;
+    method_getArgumentType(convert,4,type,sizeof(type)); failures += type[0]!=0;
+    type[1]='x'; method_getArgumentType(convert,3,type,1);
+    failures += type[0]!='^' || type[1]!='x';
     failures += method_getName(first)!=@selector(first);
     failures += !method_getTypeEncoding(first) || method_getTypeEncoding(first)[0]!='i';
     failures += class_getInstanceMethod([RuntimeBase class],@selector(missingMethod))!=NULL;
@@ -213,6 +249,9 @@ static unsigned methods_smoke(void) {
 - (CGPoint)CGPointValue;
 @end
 @interface NSString : NSObject
++ (id)stringWithContentsOfURL:(id)url;
+- (id)initWithContentsOfURL:(id)url;
+- (id)initWithContentsOfURL:(id)url encoding:(unsigned)encoding error:(id *)error;
 + (id)stringWithString:(id)text;
 + (id)stringWithUTF8String:(const char *)text;
 - (const char *)UTF8String;
@@ -446,6 +485,14 @@ extern id CFUUIDCreate(void *allocator);
 - (int)compare:(id)other;
 @end
 @interface NSURL : NSObject
+- (BOOL)isFileURL;
+- (id)path;
+- (id)host;
+- (id)port;
+- (id)scheme;
+- (id)query;
+- (id)fragment;
+- (id)absoluteString;
 + (id)fileURLWithPath:(id)path;
 + (id)URLWithString:(id)string;
 @end
@@ -575,6 +622,12 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)setContentOffset:(CGPoint)offset;
 @end
 @interface CALayer : NSObject
+- (CGRect)contentsCenter;
+- (void)setContentsCenter:(CGRect)rect;
+- (CGRect)contentsRect;
+- (void)setContentsRect:(CGRect)rect;
+- (id)fillMode;
+- (void)setFillMode:(id)value;
 - (BOOL)masksToBounds;
 - (void)setMasksToBounds:(BOOL)mask;
 - (void)setFrame:(CGRect)frame;
@@ -893,6 +946,9 @@ static unsigned redraw_smoke(void) {
     unsigned failures=0;
     RedrawView *view=[[RedrawView alloc] initWithFrame:(CGRect){{0,0},{32,24}}];
     CALayer *layer=[view layer];
+    failures += ![[layer fillMode] isEqualToString:@"removed"];
+    [layer setFillMode:@"both"]; failures += ![[layer fillMode] isEqualToString:@"both"];
+    [layer setFillMode:0]; failures += ![[layer fillMode] isEqualToString:@"removed"];
     [view setNeedsDisplay]; [layer displayIfNeeded];
     failures += view->draws!=1;
     [view setNeedsDisplayInRect:(CGRect){{0,0},{0,4}}];
@@ -926,6 +982,8 @@ static unsigned redraw_smoke(void) {
 - (UIFont *)fontWithSize:(float)size;
 @end
 @interface UILabel : UIView
+- (void)sizeToFit;
+- (CGSize)sizeThatFits:(CGSize)constraint;
 - (UIFont *)font;
 - (BOOL)adjustsFontSizeToFitWidth;
 - (void)setAdjustsFontSizeToFitWidth:(BOOL)adjusts;
@@ -1090,9 +1148,20 @@ static unsigned cell_background_smoke(void) {
 - (void)setTitleShadowOffset:(CGSize)offset;
 @end
 extern void *CGColorSpaceCreateDeviceRGB(void);
+extern unsigned CGColorGetNumberOfComponents(id color);
+extern const float *CGColorGetComponents(id color);
+extern float CGColorGetAlpha(id color);
+extern id CGColorCreateCopyWithAlpha(id color,float alpha);
+extern void CGColorRelease(id color);
 extern void CGColorSpaceRelease(void *space);
 extern void *CGBitmapContextCreate(void *data,unsigned width,unsigned height,unsigned bits,unsigned stride,void *space,unsigned bitmapInfo);
 extern void CGContextRelease(void *context);
+extern void CGContextSaveGState(void *context);
+extern void CGContextRestoreGState(void *context);
+extern void CGContextTranslateCTM(void *,float,float);
+extern void CGContextScaleCTM(void *,float,float);
+extern void CGContextSetShouldAntialias(void *context,_Bool enabled);
+extern void CGContextSetAllowsAntialiasing(void *context,_Bool enabled);
 extern void UIGraphicsPushContext(void *context);
 extern void UIGraphicsPopContext(void);
 static unsigned text_shadow_smoke(void) {
@@ -1100,7 +1169,21 @@ static unsigned text_shadow_smoke(void) {
     id pool=[[NSAutoreleasePool alloc] init];
     id red=[[UIColor colorWithRed:1 green:0 blue:0 alpha:1] retain];
     id blue=[[UIColor colorWithRed:0 green:0 blue:1 alpha:1] retain];
+    id color=CGColorCreateCopyWithAlpha([red CGColor],0.25f);
+    const float *values=CGColorGetComponents(color);
+    failures += CGColorGetNumberOfComponents(color)!=4 || CGColorGetComponents(color)!=values;
+    failures += !values || values[0]!=1 || values[1]!=0 || values[2]!=0 || values[3]!=0.25f;
+    failures += CGColorGetAlpha(color)!=0.25f || CGColorGetAlpha([red CGColor])!=1;
+    CGColorRelease(color);
     UILabel *label=[[UILabel alloc] initWithFrame:(CGRect){{0,0},{100,50}}];
+    UILabel *fit=[[UILabel alloc] initWithFrame:(CGRect){{5,8},{0,0}}];
+    [fit setText:@"Draw"];
+    [fit sizeToFit];
+    CGRect before=[fit frame];
+    failures += before.origin.x!=5 || before.origin.y!=8 || before.size.width<=0 || before.size.height<=0;
+    [fit setText:@"Draw into a bitmap"]; [fit sizeToFit];
+    failures += [fit frame].size.width<=before.size.width || [fit frame].size.height!=before.size.height;
+    [fit release];
     CGSize offset=[label shadowOffset];
     failures += [label shadowColor]!=0 || offset.width!=0 || offset.height!=-1;
     [label setText:@"H"]; [label setTextColor:[UIColor whiteColor]];
@@ -1110,6 +1193,18 @@ static unsigned text_shadow_smoke(void) {
     UIGraphicsPushContext(context);
     memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
     memcpy(plain,shadow,sizeof(plain));
+    CGContextSaveGState(context); CGContextSetShouldAntialias(context,0);
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures += !memcmp(plain,shadow,sizeof(plain));
+    for (unsigned i=3;i<sizeof(shadow);i+=4) failures += shadow[i]!=0 && shadow[i]!=255;
+    CGContextRestoreGState(context);
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures += memcmp(plain,shadow,sizeof(plain))!=0;
+    CGContextSaveGState(context); CGContextSetAllowsAntialiasing(context,0);
+    CGContextRestoreGState(context);
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures += !memcmp(plain,shadow,sizeof(plain));
+    CGContextSetAllowsAntialiasing(context,1);
     [label setShadowColor:red]; [label setShadowOffset:(CGSize){30,0}];
     unsigned refs=[red retainCount]; [label setShadowColor:red];
     failures += [red retainCount]!=refs || [label shadowColor]!=red;
@@ -2377,10 +2472,18 @@ static unsigned png_export_smoke(void) {
     unsigned char pixels[]={255,0,0,255,64,32,0,128,0,0,0,0,1,1,1,1};
     void *space=CGColorSpaceCreateDeviceRGB();
     void *context=CGBitmapContextCreate(pixels,2,2,8,8,space,1);
+    unsigned failures = CGBitmapContextCreate(pixels,0,0,8,0,space,1)!=NULL;
+    failures += CGBitmapContextCreate(pixels,2,2,8,4,space,1)!=NULL;
+    failures += CGBitmapContextCreate(NULL,0x40000001u,1,8,0,space,1)!=NULL;
+    failures += CGBitmapContextCreate(NULL,1,0x40000001u,8,4,space,1)!=NULL;
+    CGContextTranslateCTM(NULL,0,0);
+    CGContextScaleCTM(NULL,1,-1);
+    CGContextSaveGState(NULL);
+    CGContextRestoreGState(NULL);
     void *cg=CGBitmapContextCreateImage(context);
     UIImage *image=[UIImage imageWithCGImage:cg];
     NSData *png=UIImagePNGRepresentation(image);
-    unsigned failures=!png || [png length]<8;
+    failures+=!png || [png length]<8;
     const unsigned char magic[]={137,80,78,71,13,10,26,10};
     if (!failures) failures += memcmp([png bytes],magic,8)!=0;
     UIImage *decoded=[UIImage imageWithData:png];
@@ -2539,6 +2642,142 @@ extern void CFBinaryHeapAddValue(id,const void *),CFBinaryHeapRemoveMinimumValue
 extern const HeapCallbacks kCFStringBinaryHeapCallBacks;
 extern id CFRetain(id);
 extern void CFRelease(id);
+@interface NSOperation : NSObject
+- (BOOL)isReady;
+- (BOOL)isExecuting;
+- (BOOL)isFinished;
+- (BOOL)isCancelled;
+- (void)start;
+- (void)cancel;
+- (void)addDependency:(NSOperation *)op;
+- (void)removeDependency:(NSOperation *)op;
+- (id)dependencies;
+- (void)setQueuePriority:(int)priority;
+- (void)waitUntilFinished;
+@end
+@interface NSInvocationOperation : NSOperation
+- (id)initWithTarget:(id)target selector:(SEL)selector object:(id)argument;
+- (id)result;
+@end
+@interface NSOperationQueue : NSObject
++ (NSOperationQueue *)mainQueue;
++ (NSOperationQueue *)currentQueue;
+- (void)setSuspended:(BOOL)value;
+- (BOOL)isSuspended;
+- (unsigned)operationCount;
+- (id)operations;
+- (void)setMaxConcurrentOperationCount:(int)value;
+- (int)maxConcurrentOperationCount;
+- (void)addOperation:(NSOperation *)job;
+- (void)cancelAllOperations;
+- (void)waitUntilAllOperationsAreFinished;
+@end
+static volatile int jobOrder,jobErrors,operationIsDone;
+static NSOperationQueue *workerQueue;
+@interface JobProbe : NSObject
+@end
+@implementation JobProbe
+- (id)record:(id)value {
+    jobErrors += [NSOperationQueue currentQueue]!=workerQueue || [NSThread isMainThread];
+    jobOrder=jobOrder*10+([value isEqualToString:@"One"]?1:2);
+    return value;
+}
+- (void)onMain {
+    jobErrors += ![NSThread isMainThread] || [NSOperationQueue currentQueue]!=[NSOperationQueue mainQueue];
+    operationIsDone=1;
+}
+@end
+@interface CustomJob : NSOperation @end
+@interface AsyncJob : NSOperation { BOOL finished; }
+@end
+@implementation AsyncJob
+- (BOOL)isConcurrent { return 1; }
+- (BOOL)isFinished { return finished; }
+- (void)finish:(id)unused { finished=1; }
+- (void)start { [self performSelector:@selector(finish:) withObject:0 afterDelay:0.005]; }
+@end
+@implementation CustomJob
+- (void)main {
+    jobErrors += ![self isExecuting] || [self isFinished] || [NSThread isMainThread];
+    jobOrder=jobOrder*10+3;
+}
+@end
+static unsigned operation_smoke(void) {
+    unsigned failures=0;
+    jobOrder=jobErrors=operationIsDone=0;
+    JobProbe *probe=[[JobProbe alloc] init];
+    failures += [probe methodSignatureForSelector:@selector(record:)]==0;
+    failures += [probe methodSignatureForSelector:sel_registerName("nonexistentMethod") ]!=0;
+    workerQueue=[[NSOperationQueue alloc] init];
+    [workerQueue setSuspended:1];
+    [workerQueue setMaxConcurrentOperationCount:1];
+    NSInvocationOperation *first=[[NSInvocationOperation alloc] initWithTarget:probe selector:@selector(record:) object:@"One"];
+    NSInvocationOperation *second=[[NSInvocationOperation alloc] initWithTarget:probe selector:@selector(record:) object:@"Two"];
+    CustomJob *third=[[CustomJob alloc] init];
+    [second addDependency:first]; [second addDependency:first];
+    [third addDependency:second];
+    [second setQueuePriority:8];
+    [workerQueue addOperation:third]; [workerQueue addOperation:second]; [workerQueue addOperation:first];
+    failures += [workerQueue operationCount]!=3 || [[workerQueue operations] count]!=3;
+    failures += [[second dependencies] count]!=1 || [second isReady] || ![first isReady];
+    failures += ![workerQueue isSuspended] || [workerQueue maxConcurrentOperationCount]!=1 || jobOrder!=0;
+    [workerQueue setSuspended:0]; [workerQueue waitUntilAllOperationsAreFinished];
+    failures += jobOrder!=123 || ![first isFinished] || ![third isFinished] || [workerQueue operationCount]!=0;
+    failures += ![[second result] isEqualToString:@"Two"] || [second isExecuting];
+    [first release]; [second release]; [third release];
+    [workerQueue setSuspended:1];
+    CustomJob *aborted=[[CustomJob alloc] init]; [workerQueue addOperation:aborted];
+    [workerQueue cancelAllOperations]; [workerQueue setSuspended:0]; [aborted waitUntilFinished];
+    failures += ![aborted isFinished] || ![aborted isCancelled] || jobOrder!=123;
+    [workerQueue waitUntilAllOperationsAreFinished];
+    AsyncJob *asyncWorker=[[AsyncJob alloc] init];
+    [workerQueue addOperation:asyncWorker];
+    [workerQueue waitUntilAllOperationsAreFinished];
+    failures += ![asyncWorker isFinished];
+    [asyncWorker release];
+    [aborted release]; [workerQueue release]; workerQueue=0;
+    AsyncJob *asyncMain=[[AsyncJob alloc] init];
+    [[NSOperationQueue mainQueue] addOperation:asyncMain];
+    NSInvocationOperation *mainTask=[[NSInvocationOperation alloc] initWithTarget:probe selector:@selector(onMain) object:0];
+    [mainTask addDependency:asyncMain];
+    [[NSOperationQueue mainQueue] addOperation:mainTask];
+    failures += operationIsDone!=0;
+    for(unsigned i=0;i<20 && !operationIsDone;i++)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += ![asyncMain isFinished] || ![mainTask isFinished] || !operationIsDone || jobErrors;
+    failures += [[NSOperationQueue mainQueue] operationCount]!=0;
+    [asyncMain release];
+    [mainTask release]; [probe release];
+    printf("S5LBOX-HLE-OPERATIONS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
+extern id NSLocaleLanguageCode,NSLocaleCountryCode;
+extern id CFLocaleCreate(void *,id);
+extern id CFLocaleGetIdentifier(id);
+extern id CFLocaleCreateCanonicalLocaleIdentifierFromString(void *,id);
+@interface NSLocale : NSObject
+- (id)initWithLocaleIdentifier:(id)identifier;
+- (id)localeIdentifier;
+- (id)objectForKey:(id)key;
+@end
+static unsigned locale_smoke(void) {
+    unsigned failures=0;
+    NSLocale *locale=[[NSLocale alloc] initWithLocaleIdentifier:@"en"];
+    failures += ![[locale localeIdentifier] isEqualToString:@"en"];
+    failures += [locale objectForKey:NSLocaleCountryCode]!=0;
+    [locale release];
+    locale=CFLocaleCreate(0,@"es-419");
+    failures += ![CFLocaleGetIdentifier(locale) isEqualToString:@"es_419"];
+    failures += ![[locale objectForKey:NSLocaleLanguageCode] isEqualToString:@"es"];
+    failures += ![[locale objectForKey:NSLocaleCountryCode] isEqualToString:@"419"];
+    CFRelease(locale);
+    id name=CFLocaleCreateCanonicalLocaleIdentifierFromString(0,@"zh-hant-tw");
+    failures += ![name isEqualToString:@"zh_Hant_TW"];
+    CFRelease(name);
+    printf("S5LBOX-HLE-LOCALE %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned heapRetains,heapReleases,heapContextCallbacks,heapComparisons;
 static id heapForCallbackQuery;
 static const void *heap_retain(const void *allocator,const void *value) {
@@ -2687,9 +2926,26 @@ static unsigned document_smoke(void) {
     const char body[]="<p>Local file</p>";
     NSData *data=[NSData dataWithBytes:body length:sizeof(body)-1];
     failures += ![fm createFileAtPath:path contents:data attributes:0];
-    id request=[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path]];
+    failures += locale_smoke();
+    failures += operation_smoke();
+    id url=[NSURL fileURLWithPath:path];
+    NSString *fileText=[[NSString alloc] initWithContentsOfURL:url];
+    failures += ![fileText isEqualToString:@"<p>Local file</p>"];
+    failures += ![[NSString stringWithContentsOfURL:url] isEqualToString:fileText];
+    [fileText release];
+    id request=[NSURLRequest requestWithURL:url];
     [web loadRequest:request];
     failures += [web request]!=request || [scroll contentOffset].y!=0 || [scroll contentSize].height>=tall;
+    failures += ![fm removeItemAtPath:path error:0];
+    failures += [NSString stringWithContentsOfURL:url]!=0;
+    const unsigned char utf16[]={0xff,0xfe,'A',0,'B',0};
+    data=[NSData dataWithBytes:utf16 length:sizeof(utf16)];
+    failures += ![fm createFileAtPath:path contents:data attributes:0];
+    failures += ![[NSString stringWithContentsOfURL:url] isEqualToString:@"AB"];
+    id decodeError=0;
+    fileText=[[NSString alloc] initWithContentsOfURL:url encoding:4 error:&decodeError];
+    failures += fileText!=0 || [decodeError code]!=261;
+    [fileText release];
     failures += ![fm removeItemAtPath:path error:0];
     [web loadRequest:request];
     [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.invalid/"]]];
@@ -2749,8 +3005,153 @@ static unsigned gradient_smoke(void) {
 @end
 extern int CFStringGetBytes(id,NSRange,unsigned,unsigned char,BOOL,void *,int,int *);
 
+@interface NSMutableString (Replacement)
+- (unsigned)replaceOccurrencesOfString:(id)target withString:(id)other options:(unsigned)options range:(NSRange)range;
+@end
+@interface NSString (RangeSearch)
+- (NSRange)rangeOfString:(id)target options:(unsigned)options range:(NSRange)range;
+@end
+extern id CFURLCreateWithBytes(void *,const char *,int,unsigned,id);
+extern id CFURLCreateWithString(void *,id,id);
+extern id CFURLGetString(id),CFURLGetBaseURL(id),CFURLCopyAbsoluteURL(id),CFURLCopyScheme(id);
+extern BOOL CFURLGetFileSystemRepresentation(id,BOOL,char *,int);
+typedef struct {
+    int version;
+    const void *(*retain)(const void *,const void *);
+    void (*release)(const void *,const void *);
+    id (*description)(const void *);
+    BOOL (*equal)(const void *,const void *);
+} ArrayCallbacks;
+extern const ArrayCallbacks kCFTypeArrayCallBacks;
+extern id CFArrayCreateMutable(void *,int,const ArrayCallbacks *);
+extern int CFArrayGetCount(id);
+extern const void *CFArrayGetValueAtIndex(id,int);
+extern void CFArrayAppendValue(id,const void *);
+extern void CFArraySetValueAtIndex(id,int,const void *);
+extern void CFArrayRemoveAllValues(id);
+static unsigned arrayRetains,arrayReleases;
+static const void *retain_slot(const void *allocator,const void *value) {
+    (void)allocator; arrayRetains++; return value;
+}
+static void release_slot(const void *allocator,const void *value) {
+    (void)allocator; (void)value; arrayReleases++;
+}
+typedef struct {
+    int version;
+    void *info;
+    void *(*retain)(void *);
+    void (*release)(void *);
+    id (*description)(void *);
+} ReachContext;
+extern id SCNetworkReachabilityCreateWithName(void *,const char *);
+extern BOOL SCNetworkReachabilityGetFlags(id,unsigned *);
+extern BOOL SCNetworkReachabilitySetCallback(id,void(*)(id,unsigned,void *),const ReachContext *);
+extern BOOL SCNetworkReachabilityScheduleWithRunLoop(id,id,id);
+extern BOOL SCNetworkReachabilityUnscheduleFromRunLoop(id,id,id);
+extern id CFRunLoopGetCurrent(void);
+extern id const kCFRunLoopDefaultMode;
+static unsigned reachEvents,reachRetains,reachReleases;
+static void *retain_reach(void *info) { reachRetains++; return info; }
+static void release_reach(void *info) { if (info==&reachEvents) reachReleases++; }
+static void on_reach(id reach,unsigned flags,void *info) {
+    if (reach && flags==0 && info==&reachEvents) reachEvents++;
+}
+static unsigned bridge_smoke(void) {
+    unsigned failures=0;
+    NSMutableString *text=[@"AaABa" mutableCopy];
+    CALayer *layer=[[CALayer alloc] init];
+    failures += [layer contentsCenter].size.width!=1 || [layer contentsRect].size.height!=1;
+    [layer setContentsCenter:(CGRect){{0.25,0.5},{0.5,0.125}}];
+    [layer setContentsRect:(CGRect){{0.125,0},{0.25,1}}];
+    failures += [layer contentsCenter].size.height!=0.125 || [layer contentsRect].origin.x!=0.125;
+    id custom=[[NSObject alloc] init]; unsigned initial=[custom retainCount];
+    [layer setValue:custom forKey:@"customValue"];
+    failures += [layer valueForKey:@"customValue"]!=custom || [custom retainCount]!=initial+1;
+    [layer setValue:0 forKey:@"customValue"];
+    failures += [layer valueForKey:@"customValue"]!=0 || [custom retainCount]!=initial;
+    [layer setValue:custom forKey:@"customValue"]; [layer release];
+    failures += [custom retainCount]!=initial;
+    [custom release];
+    unsigned replaced=[text replaceOccurrencesOfString:@"a" withString:@"xyz" options:1 range:(NSRange){1,3}];
+    failures += replaced!=2 || ![text isEqualToString:@"AxyzxyzBa"];
+    failures += [text replaceOccurrencesOfString:@"" withString:@"!" options:0 range:(NSRange){0,1}]!=0;
+    [text release];
+    text=[@"aAa-X-aaA" mutableCopy];
+    NSRange match=[text rangeOfString:@"aa" options:1|4|8 range:(NSRange){2,7}];
+    failures += match.location!=7 || match.length!=2;
+    replaced=[text replaceOccurrencesOfString:@"aa" withString:@"yz" options:1|4|8 range:(NSRange){0,9}];
+    failures += replaced!=1 || ![text isEqualToString:@"aAa-X-ayz"];
+    replaced=[text replaceOccurrencesOfString:@"aa" withString:@"Q" options:1|4 range:(NSRange){0,9}];
+    failures += replaced!=1 || ![text isEqualToString:@"aQ-X-ayz"];
+    [text release];
+    const char path[]="file://localhost/tmp/hello%20file";
+    NSURL *url=CFURLCreateWithBytes(0,path,sizeof(path)-1,0x08000100,0);
+    failures += ![url isFileURL] || ![[url path] isEqualToString:@"/tmp/hello file"];
+    NSURL *relative=CFURLCreateWithString(0,@"folder/note%23.txt",url);
+    failures += CFURLGetBaseURL(relative)!=url || ![CFURLGetString(relative) isEqualToString:@"folder/note%23.txt"];
+    char filePath[80]={0};
+    failures += !CFURLGetFileSystemRepresentation(relative,1,filePath,sizeof(filePath)) || strcmp(filePath,"/tmp/folder/note#.txt");
+    failures += !CFURLGetFileSystemRepresentation(relative,0,filePath,sizeof(filePath)) || strcmp(filePath,"folder/note#.txt");
+    failures += CFURLGetFileSystemRepresentation(relative,1,filePath,1);
+    failures += CFURLGetFileSystemRepresentation(relative,1,filePath,-1);
+    NSURL *absolute=CFURLCopyAbsoluteURL(relative);
+    CFRelease(relative);
+    failures += CFURLGetBaseURL(absolute)!=0 || ![[absolute path] isEqualToString:@"/tmp/folder/note#.txt"];
+    id scheme=CFURLCopyScheme(absolute);
+    failures += ![scheme isEqualToString:@"file"];
+    CFRelease(scheme); CFRelease(absolute);
+    CFRelease(url);
+    failures += [NSURL URLWithString:@"file://remote.invalid/tmp/test"]!=0;
+    failures += [NSURL URLWithString:@"file:///tmp/%00"]!=0;
+    const char remote[]="https://example.invalid/";
+    url=CFURLCreateWithBytes(0,remote,sizeof(remote)-1,0x08000100,0);
+    failures += [url isFileURL] || ![[url absoluteString] isEqualToString:@"https://example.invalid/"];
+    failures += CFURLGetFileSystemRepresentation(url,1,filePath,sizeof(filePath));
+    CFRelease(url);
+    url=[NSURL URLWithString:@"https://example.invalid:8243/one/two/"];
+    relative=CFURLCreateWithString(0,@"../a%20b?a=b#anchor",url);
+    failures += ![[relative scheme] isEqualToString:@"https"] || ![[relative host] isEqualToString:@"example.invalid"];
+    failures += [[relative port] longLongValue]!=8243 || ![[relative path] isEqualToString:@"/one/a b"];
+    failures += ![[relative query] isEqualToString:@"a=b"] || ![[relative fragment] isEqualToString:@"anchor"];
+    CFRelease(relative);
+    failures += CFURLCreateWithBytes(0,remote,sizeof(remote)-1,0x12345678,0)!=0;
+    ArrayCallbacks table=kCFTypeArrayCallBacks;
+    id array=CFArrayCreateMutable(0,0,&table);
+    id entry=[[NSObject alloc] init]; unsigned refs=[entry retainCount];
+    CFArrayAppendValue(array,entry);
+    failures += CFArrayGetCount(array)!=1 || [entry retainCount]!=refs+1;
+    CFRelease(array); failures += [entry retainCount]!=refs; [entry release];
+    arrayRetains=arrayReleases=0;
+    table.retain=retain_slot; table.release=release_slot;
+    array=CFArrayCreateMutable(0,0,&table);
+    memset(&table,0,sizeof(table));
+    CFArrayAppendValue(array,&arrayRetains); CFArraySetValueAtIndex(array,0,&arrayReleases);
+    failures += arrayRetains!=2 || arrayReleases!=1 || CFArrayGetValueAtIndex(array,0)!=&arrayReleases;
+    CFArrayRemoveAllValues(array); CFArrayAppendValue(array,&arrayRetains);
+    CFRelease(array); failures += arrayRetains!=3 || arrayReleases!=3;
+    reachEvents=reachRetains=reachReleases=0;
+    id reach=SCNetworkReachabilityCreateWithName(0,"fixture.invalid");
+    ReachContext context={0,&reachEvents,retain_reach,release_reach,0};
+    unsigned flags=1;
+    failures += !SCNetworkReachabilityGetFlags(reach,&flags) || flags!=0;
+    failures += !SCNetworkReachabilitySetCallback(reach,on_reach,&context);
+    id loop=CFRunLoopGetCurrent();
+    failures += !SCNetworkReachabilityScheduleWithRunLoop(reach,loop,kCFRunLoopDefaultMode);
+    failures += !SCNetworkReachabilityUnscheduleFromRunLoop(reach,loop,kCFRunLoopDefaultMode);
+    failures += !SCNetworkReachabilityScheduleWithRunLoop(reach,loop,kCFRunLoopDefaultMode);
+    failures += reachEvents!=0;
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += reachEvents!=1;
+    failures += !SCNetworkReachabilityUnscheduleFromRunLoop(reach,loop,kCFRunLoopDefaultMode);
+    failures += !SCNetworkReachabilitySetCallback(reach,0,0);
+    failures += reachRetains!=1 || reachReleases!=1;
+    CFRelease(reach);
+    printf("S5LBOX-HLE-BRIDGE %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 static unsigned byte_conversion_smoke(void) {
-    unsigned failures=0,used=0;
+    unsigned failures=bridge_smoke(),used=0;
     NSString *s=[NSString stringWithUTF8String:"X\xc3\xa9\xf0\x9f\x9a\x80Z"];
     unsigned char buf[12]; memset(buf,0x55,sizeof(buf));
     NSRange all={1,4},remaining={0,0};

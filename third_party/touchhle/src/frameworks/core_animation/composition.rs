@@ -50,6 +50,7 @@ pub(super) struct RenderLayer {
     background_color: Option<CGColorHostObject>,
     corner_radius: CGFloat,
     texture: Option<Rc<GLuint>>,
+    image_patch: Option<[PatchAxis; 2]>,
     flipped: bool,
     children: Vec<Rc<RenderLayer>>,
     transition: Option<TransitionFrame>,
@@ -81,11 +82,11 @@ struct MiscGlObjects {
     /// [FLIPPED_SQUARE_POINTS], used as texture co-ords for some textured
     /// quads.
     flipped_square_buffer: GLuint,
-    /// 9-patch rounded corner texture co-ords (always the same).
+    /// Dynamic positions for rounded backgrounds and resizable images.
     rounded_vertex_buffer: GLuint,
-    /// 9-patch rounded corner vertex co-ords (varies with ratio of corner
-    /// radius to overall rectangle size).
+    /// Immutable rounded corner coordinates and separate dynamic image UVs.
     rounded_tex_coord_buffer: GLuint,
+    image_tex_coord_buffer: GLuint,
     /// Index buffer for 9-patch (first 6 elements can be used for square).
     index_buffer: GLuint,
 }
@@ -312,9 +313,9 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 );
             }
 
-            let [basic_square_buffer, flipped_square_buffer, rounded_vertex_buffer, rounded_tex_coord_buffer, index_buffer] = unsafe {
-                let mut array_buffers = [0; 5];
-                gles.GenBuffers(5, array_buffers.as_mut_ptr());
+            let [basic_square_buffer, flipped_square_buffer, rounded_vertex_buffer, rounded_tex_coord_buffer, image_tex_coord_buffer, index_buffer] = unsafe {
+                let mut array_buffers = [0; 6];
+                gles.GenBuffers(6, array_buffers.as_mut_ptr());
                 array_buffers
             };
             unsafe {
@@ -346,6 +347,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 flipped_square_buffer,
                 rounded_vertex_buffer,
                 rounded_tex_coord_buffer,
+                image_tex_coord_buffer,
                 index_buffer,
             }
         });
@@ -577,6 +579,7 @@ fn prepare_render_layer(
             .collect()
     };
     let render = Rc::new(RenderLayer {
+        image_patch: image_patch(env, &host_obj),
         bounds: host_obj.bounds,
         transform: host_obj.superlayer_to_layer_transform().into(),
         hidden: host_obj.hidden,
@@ -806,25 +809,43 @@ unsafe fn composite_render_layer(
         }
 
         gles.EnableClientState(gles11::VERTEX_ARRAY);
-        gles.BindBuffer(gles11::ARRAY_BUFFER, misc.basic_square_buffer);
-        gles.VertexPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
-
         gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
-        // Normal images will have top-to-bottom row order, but OpenGL ES
-        // expects bottom-to-top, so flip the UVs in that case.
-        gles.BindBuffer(
-            gles11::ARRAY_BUFFER,
-            if !host_obj.flipped {
-                misc.basic_square_buffer
-            } else {
-                misc.flipped_square_buffer
-            },
-        );
+        let count = if let Some([x, y]) = host_obj.image_patch {
+            gles.BindBuffer(gles11::ARRAY_BUFFER, misc.rounded_vertex_buffer);
+            upload_slice(
+                gles,
+                gles11::ARRAY_BUFFER,
+                &make_9patch_coords(x.positions, y.positions),
+                gles11::DYNAMIC_DRAW,
+            );
+            gles.VertexPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            gles.BindBuffer(gles11::ARRAY_BUFFER, misc.image_tex_coord_buffer);
+            upload_slice(
+                gles,
+                gles11::ARRAY_BUFFER,
+                &make_9patch_coords(x.coordinates, y.coordinates),
+                gles11::DYNAMIC_DRAW,
+            );
+            INDICES_PER_9PATCH
+        } else {
+            gles.BindBuffer(gles11::ARRAY_BUFFER, misc.basic_square_buffer);
+            gles.VertexPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            // Bitmap contexts and CGImages have opposite row orders.
+            gles.BindBuffer(
+                gles11::ARRAY_BUFFER,
+                if host_obj.flipped {
+                    misc.flipped_square_buffer
+                } else {
+                    misc.basic_square_buffer
+                },
+            );
+            SQUARE_INDICES.len()
+        };
         gles.TexCoordPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
         gles.Enable(gles11::TEXTURE_2D);
         gles.DrawElements(
             gles11::TRIANGLES,
-            SQUARE_INDICES.len() as _,
+            count as _,
             gles11::UNSIGNED_BYTE,
             0 as *const GLvoid,
         );
@@ -943,6 +964,103 @@ const SQUARE_INDICES: [u8; 6] = [0, 1, 2, 2, 1, 3];
 const FLIPPED_SQUARE_POINTS: [f32; 4 * FLOATS_PER_POINT] = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0];
 const FLOATS_PER_9PATCH: usize = BASIC_SQUARE_POINTS.len() * 3 * 3;
 const INDICES_PER_9PATCH: usize = SQUARE_INDICES.len() * 3 * 3;
+
+// The fixed borders of a resizable image keep their point size. If the
+// destination is smaller than both borders together, shrink them uniformly
+// and collapse the center instead of turning the middle triangles inside out.
+#[derive(Clone, Copy)]
+struct PatchAxis {
+    positions: [f32; 4],
+    coordinates: [f32; 4],
+}
+
+fn patch_axis(
+    start: f32,
+    extent: f32,
+    center: f32,
+    stretch: f32,
+    source: f32,
+    dest: f32,
+) -> PatchAxis {
+    let leading = center.clamp(0.0, 1.0);
+    let upper = (center + stretch).clamp(leading, 1.0);
+    let trailing = 1.0 - upper;
+    let size = extent * source;
+    let ratio = size / dest.max((leading + trailing) * size).max(f32::EPSILON);
+    PatchAxis {
+        positions: [0.0, leading * ratio, 1.0 - trailing * ratio, 1.0],
+        coordinates: [
+            start,
+            start + leading * extent,
+            start + upper * extent,
+            start + extent,
+        ],
+    }
+}
+
+fn image_patch(env: &Environment, layer: &CALayerHostObject) -> Option<[PatchAxis; 2]> {
+    let src = layer.contents_rect;
+    let center = layer.contents_center;
+    if layer.contents == nil
+        || (src == super::ca_layer::UNIT_RECT && center == super::ca_layer::UNIT_RECT)
+    {
+        return None;
+    }
+    let (w, h) = cg_image::borrow_image(&env.objc, layer.contents).dimensions();
+    let scale = layer.contents_scale;
+    let dest = layer.bounds.size;
+    if ![
+        src.origin.x,
+        src.origin.y,
+        src.size.width,
+        src.size.height,
+        center.origin.x,
+        center.origin.y,
+        center.size.width,
+        center.size.height,
+        scale,
+        dest.width,
+        dest.height,
+    ]
+    .iter()
+    .all(|n| n.is_finite())
+        || scale <= 0.0
+        || src.size.width <= 0.0
+        || src.size.height <= 0.0
+    {
+        return None;
+    }
+    Some([
+        patch_axis(
+            src.origin.x,
+            src.size.width,
+            center.origin.x,
+            center.size.width,
+            w as f32 / scale,
+            dest.width,
+        ),
+        patch_axis(
+            src.origin.y,
+            src.size.height,
+            center.origin.y,
+            center.size.height,
+            h as f32 / scale,
+            dest.height,
+        ),
+    ])
+}
+
+#[test]
+fn stretchable_image_preserves_caps_and_selects_region() {
+    let mesh = patch_axis(0.25, 0.5, 0.25, 0.5, 64.0, 128.0);
+    assert_eq!(mesh.positions, [0.0, 0.0625, 0.9375, 1.0]);
+    assert_eq!(mesh.coordinates, [0.25, 0.375, 0.625, 0.75]);
+    let small = patch_axis(0.0, 1.0, 0.25, 0.5, 64.0, 12.0);
+    assert_eq!(small.positions, [0.0, 0.5, 0.5, 1.0]);
+    let crop = patch_axis(0.5, 0.25, 0.0, 1.0, 64.0, 12.0);
+    assert_eq!(crop.positions, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(crop.coordinates, [0.5, 0.5, 0.75, 0.75]);
+}
 
 fn make_9patch_coords(x_edges: [f32; 4], y_edges: [f32; 4]) -> [f32; FLOATS_PER_9PATCH] {
     let mut out_points = [0.0; FLOATS_PER_9PATCH];

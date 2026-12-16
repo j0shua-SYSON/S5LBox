@@ -935,12 +935,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, enabled);
 }
 
-- (CGSize)sizeThatFits:(CGSize)size {
-    // default implementation, subclasses can override
-    size
+- (CGSize)sizeThatFits:(CGSize)_size {
+    let bounds: CGRect = msg![env; this bounds];
+    bounds.size
 }
 - (())sizeToFit {
-    log!("TODO: [(UIView *){:?} sizeToFit]", this);
+    let mut frame: CGRect = msg![env; this frame];
+    let bounds: CGRect = msg![env; this bounds];
+    let size: CGSize = msg![env; this sizeThatFits:(bounds.size)];
+    if size != bounds.size && size.width.is_finite() && size.height.is_finite() {
+        frame.size = size;
+        () = msg![env; this setFrame:frame];
+    }
 }
 
 - (())setContentScaleFactor:(CGFloat)factor {

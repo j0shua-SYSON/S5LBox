@@ -22,7 +22,7 @@ use crate::frameworks::core_graphics::cg_context::{
 use crate::frameworks::core_graphics::cg_image::{
     kCGImageAlphaPremultipliedLast, kCGImageByteOrder32Big,
 };
-use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_array;
 use crate::frameworks::foundation::ns_string::{self, get_static_str, to_rust_string};
 use crate::mem::{GuestUSize, Ptr};
@@ -32,6 +32,14 @@ use crate::objc::{
 };
 use crate::Environment;
 use std::collections::{HashMap, HashSet};
+
+pub(super) const UNIT_RECT: CGRect = CGRect {
+    origin: CGPoint { x: 0.0, y: 0.0 },
+    size: CGSize {
+        width: 1.0,
+        height: 1.0,
+    },
+};
 
 #[derive(Clone)]
 pub(super) struct CALayerHostObject {
@@ -48,6 +56,7 @@ pub(super) struct CALayerHostObject {
     pub(super) hidden: bool,
     pub(super) opaque: bool,
     pub(super) masks_to_bounds: bool,
+    fill_mode: id,
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
@@ -56,6 +65,9 @@ pub(super) struct CALayerHostObject {
     /// `CGImageRef*`
     pub(super) contents: id,
     pub(super) contents_scale: CGFloat,
+    pub(super) contents_center: CGRect,
+    pub(super) contents_rect: CGRect,
+    custom_values: std::rc::Rc<HashMap<String, id>>,
     /// For CAEAGLLayer only
     pub(super) drawable_properties: id,
     /// For CAEAGLLayer only (internal state for compositor)
@@ -120,6 +132,7 @@ impl Default for CALayerHostObject {
             hidden: false,
             opaque: false,
             masks_to_bounds: false,
+            fill_mode: nil,
             opacity: 1.0,
             background_color: None,
             corner_radius: 0.0,
@@ -127,6 +140,9 @@ impl Default for CALayerHostObject {
             needs_display_on_bounds_change: false,
             contents: nil,
             contents_scale: 1.0,
+            contents_center: UNIT_RECT,
+            contents_rect: UNIT_RECT,
+            custom_values: Default::default(),
             drawable_properties: nil,
             presented_pixels: None,
             cg_context: None,
@@ -157,22 +173,29 @@ pub const CLASSES: ClassExports = objc_classes! {
     super::composition::forget_layer(env, this);
     let &mut CALayerHostObject {
         drawable_properties,
+        fill_mode,
         contents,
         superlayer,
         cg_context,
         ref mut sublayers,
         ref mut animations,
         ref mut anonymous_animations,
+        ref mut custom_values,
         ..
     } = env.objc.borrow_mut(this);
     let sublayers = std::mem::take(sublayers);
     let animations = std::mem::take(animations);
     let anonymous_animations = std::mem::take(anonymous_animations);
+    let custom_values = std::mem::take(custom_values);
+    for &value in custom_values.values() {
+        release(env, value);
+    }
 
     for animation in animations.into_values().chain(anonymous_animations) {
         release(env, animation);
     }
 
+    release(env, fill_mode);
     if drawable_properties != nil {
         release(env, drawable_properties);
     }
@@ -278,6 +301,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     let sublayer = sublayers.remove(idx);
     assert!(sublayer == this);
     release(env, this);
+}
+
+- (id)fillMode {
+    let value = env.objc.borrow::<CALayerHostObject>(this).fill_mode;
+    if value == nil { get_static_str(env, super::ca_animation::kCAFillModeRemoved) } else { value }
+}
+- (())setFillMode:(id)value {
+    let copy: id = msg![env; value copy];
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<CALayerHostObject>(this).fill_mode, copy);
+    release(env, old);
 }
 
 - (CGRect)bounds {
@@ -418,8 +451,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (CGColorRef)backgroundColor {
     if let Some(bg_color) = env.objc.borrow::<CALayerHostObject>(this).background_color {
-        let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
-        let obj = env.objc.alloc_object(class, Box::new(bg_color), &mut env.mem);
+        let CGColorHostObject { r, g, b, a, .. } = bg_color;
+        let obj = crate::frameworks::core_graphics::cg_color::from_rgba(env, (r, g, b, a));
         autorelease(env, obj)
     } else {
         nil
@@ -546,6 +579,31 @@ pub const CLASSES: ClassExports = objc_classes! {
     CGContextClearRect(env, cg_context, CGRect { origin, size });
     () = msg![env; delegate drawLayer:this inContext:cg_context];
     CGContextTranslateCTM(env, cg_context, origin.x, origin.y);
+}
+
+// Core Animation supports per-layer keys that have no accessor or ivar.
+// Leave ordinary properties on NSObject's existing KVC path.
+- (id)valueForUndefinedKey:(id)key {
+    let key = to_rust_string(env, key);
+    env.objc.borrow::<CALayerHostObject>(this).custom_values.get(key.as_ref()).copied().unwrap_or(nil)
+}
+
+- (())setValue:(id)value forUndefinedKey:(id)key {
+    let key = to_rust_string(env, key);
+    retain(env, value);
+    let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+    let values = std::rc::Rc::make_mut(&mut layer.custom_values);
+    let previous = if value == nil { values.remove(key.as_ref()) } else { values.insert(key.into_owned(), value) };
+    if let Some(previous) = previous { release(env, previous); }
+}
+
+- (CGRect)contentsCenter { env.objc.borrow::<CALayerHostObject>(this).contents_center }
+- (())setContentsCenter:(CGRect)rect {
+    env.objc.borrow_mut::<CALayerHostObject>(this).contents_center = rect;
+}
+- (CGRect)contentsRect { env.objc.borrow::<CALayerHostObject>(this).contents_rect }
+- (())setContentsRect:(CGRect)rect {
+    env.objc.borrow_mut::<CALayerHostObject>(this).contents_rect = rect;
 }
 
 - (CGFloat)contentsScale { env.objc.borrow::<CALayerHostObject>(this).contents_scale }

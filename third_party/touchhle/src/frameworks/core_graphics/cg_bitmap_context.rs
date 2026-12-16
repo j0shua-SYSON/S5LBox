@@ -49,28 +49,39 @@ pub fn CGBitmapContextCreate(
     color_space: CGColorSpaceRef,
     bitmap_info: u32,
 ) -> CGContextRef {
-    assert!(bits_per_component == 8); // TODO: support other bit depths
+    // UIKit can ask for a bitmap before a view has a nonempty layout.
+    if width == 0 || height == 0 || bits_per_component != 8 || color_space.is_null() {
+        return Ptr::null();
+    }
 
     let color_space = env.objc.borrow::<CGColorSpaceHostObject>(color_space).name;
 
-    let component_count = match color_space {
-        kCGColorSpaceGenericRGB => components_for_rgb(bitmap_info).unwrap(),
-        kCGColorSpaceGenericGray => components_for_gray(bitmap_info).unwrap(),
-        _ => unimplemented!("support other color spaces"),
+    let Ok(component_count) = (match color_space {
+        kCGColorSpaceGenericRGB => components_for_rgb(bitmap_info),
+        kCGColorSpaceGenericGray => components_for_gray(bitmap_info),
+        _ => Err(()),
+    }) else {
+        return Ptr::null();
     };
-
-    let (data, data_is_owned, bytes_per_row) = if data.is_null() {
-        let bytes_per_row = if bytes_per_row == 0 {
-            width.checked_mul(component_count).unwrap()
-        } else {
-            bytes_per_row
-        };
-        let total_size = bytes_per_row.checked_mul(height).unwrap();
-        let data = env.mem.alloc(total_size);
-        (data, true, bytes_per_row)
+    let Some(minimum_stride) = width.checked_mul(component_count) else {
+        return Ptr::null();
+    };
+    let bytes_per_row = if data.is_null() && bytes_per_row == 0 {
+        minimum_stride
     } else {
-        assert!(bytes_per_row != 0);
-        (data, false, bytes_per_row)
+        bytes_per_row
+    };
+    let Some(total_size) = bytes_per_row.checked_mul(height) else {
+        return Ptr::null();
+    };
+    if bytes_per_row < minimum_stride {
+        return Ptr::null();
+    }
+    let data_is_owned = data.is_null();
+    let data = if data_is_owned {
+        env.mem.alloc(total_size)
+    } else {
+        data
     };
 
     let host_object = CGContextHostObject {
@@ -90,6 +101,8 @@ pub fn CGBitmapContextCreate(
         font_size: 14.0,
         transform: CGAffineTransformIdentity,
         blend_mode: kCGBlendModeNormal,
+        allows_antialiasing: true,
+        should_antialias: true,
         text_transform: None,
         state_stack: Vec::new(),
     };
@@ -101,30 +114,45 @@ pub fn CGBitmapContextCreate(
 }
 
 fn CGBitmapContextGetData(env: &mut Environment, context: CGContextRef) -> MutVoidPtr {
+    if context.is_null() {
+        return Ptr::null();
+    }
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
     bitmap_data.data
 }
 
 pub fn CGBitmapContextGetWidth(env: &mut Environment, context: CGContextRef) -> GuestUSize {
+    if context.is_null() {
+        return 0;
+    }
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
     bitmap_data.width
 }
 
 pub fn CGBitmapContextGetHeight(env: &mut Environment, context: CGContextRef) -> GuestUSize {
+    if context.is_null() {
+        return 0;
+    }
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
     bitmap_data.height
 }
 
 fn CGBitmapContextGetBytesPerRow(env: &mut Environment, context: CGContextRef) -> GuestUSize {
+    if context.is_null() {
+        return 0;
+    }
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
     bitmap_data.bytes_per_row
 }
 
 pub fn CGBitmapContextCreateImage(env: &mut Environment, context: CGContextRef) -> CGImageRef {
+    if context.is_null() {
+        return Ptr::null();
+    }
     // TODO: Image::from_pixel_vec() should not exist, and this function should
     // support any bitmap format.
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
@@ -414,6 +442,7 @@ fn put_pixel(
 /// Abstract interface for use by host code that wants to draw in a bitmap
 /// context.
 pub struct CGBitmapContextDrawer<'a> {
+    pub(crate) antialias: bool,
     bitmap_info: CGBitmapContextData,
     rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
     blend_mode: CGBlendMode,
@@ -428,6 +457,8 @@ impl CGBitmapContextDrawer<'_> {
     ) -> CGBitmapContextDrawer<'a> {
         let &CGContextHostObject {
             subclass: CGContextSubclass::CGBitmapContext(bitmap_info),
+            allows_antialiasing,
+            should_antialias,
             rgb_fill_color,
             transform,
             blend_mode,
@@ -438,6 +469,7 @@ impl CGBitmapContextDrawer<'_> {
 
         CGBitmapContextDrawer {
             bitmap_info,
+            antialias: allows_antialiasing && should_antialias,
             rgb_fill_color,
             blend_mode,
             transform,
@@ -555,6 +587,7 @@ fn test_iter_transformed_pixels() {
             },
             rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
             blend_mode: kCGBlendModeNormal,
+            antialias: true,
             transform,
             pixels: &mut [],
         }

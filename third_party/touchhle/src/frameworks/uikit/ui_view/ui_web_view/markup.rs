@@ -174,9 +174,22 @@ impl Document {
     fn end_table(&mut self) {
         self.end_block();
         let rows = &mut self.blocks[self.table_start..];
-        let columns = rows.iter().map(|row| row.columns).max().unwrap_or(1);
+        // A full-width caption may declare more columns than the table
+        // actually uses. Preserve the coordinates of every populated cell
+        // without reserving space for unused trailing slots.
+        let columns = rows
+            .iter()
+            .flat_map(|row| row.cells.iter().zip(&row.spans))
+            .filter(|(text, _)| !text.is_empty())
+            .map(|(_, span)| span.start + 1)
+            .max()
+            .unwrap_or(1);
         for row in rows {
             if matches!(row.style, Style::Header | Style::Row) {
+                while row.spans.last().is_some_and(|span| span.start >= columns) {
+                    row.spans.pop();
+                    row.cells.pop();
+                }
                 row.columns = columns;
             }
         }
@@ -346,6 +359,12 @@ mod tests {
         assert_eq!(rows[3].spans[1].start, 1);
         assert_eq!(rows[4].cells, ["", "4"]);
         assert_eq!(rows[5].columns, 2);
+        let rows = parse(
+            "<table><tr><th>Label<th>Rate<th>Total</tr>\
+            <tr><td colspan=4>Caption</tr><tr><td>A<td>1<td>2<td></tr></table>",
+        );
+        assert_eq!(rows[0].columns, 3);
+        assert_eq!(rows[2].cells, ["A", "1", "2"]);
         let rows = parse("<tr><td rowspan=2>A<td>B</tr><tr><td>C</tr>");
         assert_eq!(rows[1].spans[0].start, 1);
         assert_eq!(
