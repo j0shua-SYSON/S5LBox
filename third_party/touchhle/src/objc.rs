@@ -54,10 +54,12 @@ use classes::{
 };
 pub(crate) use messages::objc_msgSend;
 use messages::{objc_msgSendSuper2, objc_msgSend_stret, MsgSendSignature, MsgSendSuperSignature};
+use methods::class_copyMethodList;
+pub(crate) use methods::method_types;
 use methods::{
     class_addMethod, class_getClassMethod, class_getInstanceMethod, method_exchangeImplementations,
-    method_getImplementation, method_getName, method_getTypeEncoding, method_list_t,
-    method_setImplementation,
+    method_getArgumentType, method_getImplementation, method_getName, method_getNumberOfArguments,
+    method_getReturnType, method_getTypeEncoding, method_list_t, method_setImplementation,
 };
 use objects::{objc_object, object_getClass, HostObjectEntry};
 use properties::{
@@ -65,7 +67,7 @@ use properties::{
     ivar_getTypeEncoding, object_getIvar, object_setIvar,
 };
 use properties::{ivar_list_t, objc_copyStruct, objc_getProperty, objc_setProperty};
-use selectors::sel_registerName;
+use selectors::{sel_getName, sel_isEqual, sel_registerName};
 use synchronization::{objc_sync_enter, objc_sync_exit};
 
 /// Typedef for `NSZone *`. This is a [fossil type] found in the signature of
@@ -121,6 +123,10 @@ impl ObjC {
     }
 }
 
+fn class_respondsToSelector(env: &mut Environment, class: Class, selector: SEL) -> bool {
+    !class.is_null() && !selector.is_null() && env.objc.class_has_method(class, selector)
+}
+
 pub const DYLIB: HostDylib = HostDylib {
     path: "/usr/lib/libobjc.A.dylib",
     aliases: &["/usr/lib/libobjc.dylib"],
@@ -160,10 +166,15 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(class_replaceMethod(_, _, _, _)),
     export_c_func!(class_addMethod(_, _, _, _)),
     export_c_func!(class_getInstanceMethod(_, _)),
+    export_c_func!(class_copyMethodList(_, _)),
+    export_c_func!(class_respondsToSelector(_, _)),
     export_c_func!(class_getClassMethod(_, _)),
     export_c_func!(method_getName(_)),
     export_c_func!(method_getImplementation(_)),
     export_c_func!(method_getTypeEncoding(_)),
+    export_c_func!(method_getNumberOfArguments(_)),
+    export_c_func!(method_getArgumentType(_, _, _, _)),
+    export_c_func!(method_getReturnType(_, _, _)),
     export_c_func!(method_setImplementation(_, _)),
     export_c_func!(method_exchangeImplementations(_, _)),
     export_c_func!(objc_msgSend(_, _)),
@@ -184,6 +195,8 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(objc_sync_exit(_)),
     export_c_func!(object_getClass(_)),
     export_c_func!(sel_registerName(_)),
+    export_c_func!(sel_getName(_)),
+    export_c_func!(sel_isEqual(_, _)),
     // Apple's runtime defines these two registration functions identically.
     export_c_func_aliased!("sel_getUid", sel_registerName(_)),
     export_c_func!(_Block_object_dispose(_, _)),

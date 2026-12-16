@@ -274,6 +274,20 @@ impl ObjC {
     }
 }
 
+pub(super) fn sel_getName(env: &mut Environment, selector: SEL) -> ConstPtr<u8> {
+    if selector.is_null() {
+        return env
+            .objc
+            .register_host_selector("<null selector>".into(), &mut env.mem)
+            .0;
+    }
+    selector.0
+}
+
+pub(super) fn sel_isEqual(_env: &mut Environment, left: SEL, right: SEL) -> bool {
+    left == right
+}
+
 /// Standard Objective-C runtime function for selector registration.
 pub(super) fn sel_registerName(env: &mut Environment, name: ConstPtr<u8>) -> SEL {
     let name = env.mem.cstr_at_utf8(name).unwrap();

@@ -12,7 +12,7 @@ use super::{
     id, nil, objc_super, Class, ClassHostObject, MsgSendSignature, MsgSendSuperSignature, ObjC, SEL,
 };
 use crate::abi::{CallFromGuest, DotDotDot, GuestArg, GuestFunction, GuestRet};
-use crate::mem::{guest_size_of, ConstPtr, GuestUSize, Mem, Ptr, SafeRead};
+use crate::mem::{guest_size_of, ConstPtr, GuestUSize, Mem, MutPtr, Ptr, SafeRead};
 use crate::Environment;
 use std::any::TypeId;
 
@@ -193,6 +193,40 @@ pub(super) fn class_getInstanceMethod(
     Ptr::null()
 }
 
+pub(super) fn class_copyMethodList(
+    env: &mut Environment,
+    class: Class,
+    count: MutPtr<u32>,
+) -> MutPtr<Method> {
+    // Only include methods owned by this class. The caller frees the list,
+    // while the runtime retains ownership of each stable Method handle.
+    let mut selectors: Vec<SEL> = if class == nil {
+        Vec::new()
+    } else {
+        env.objc
+            .borrow::<ClassHostObject>(class)
+            .methods
+            .keys()
+            .copied()
+            .collect()
+    };
+    let len = selectors.len() as u32;
+    if !count.is_null() {
+        env.mem.write(count, len);
+    }
+    if len == 0 {
+        return Ptr::null();
+    }
+    selectors.sort_by(|a, b| a.as_str(&env.mem).cmp(b.as_str(&env.mem)));
+    let list: MutPtr<Method> = env.mem.alloc((len + 1) * guest_size_of::<Method>()).cast();
+    for (i, selector) in selectors.into_iter().enumerate() {
+        let handle = class_getInstanceMethod(env, class, selector);
+        env.mem.write(list + i as u32, handle);
+    }
+    env.mem.write(list + len, Ptr::null());
+    list
+}
+
 pub(super) fn class_getClassMethod(env: &mut Environment, class: Class, selector: SEL) -> Method {
     if class == nil {
         return Ptr::null();
@@ -214,6 +248,139 @@ pub(super) fn method_getImplementation(env: &mut Environment, method: Method) ->
     }
     let RuntimeMethod { owner, selector } = env.mem.read(method);
     super::classes::class_getMethodImplementation(env, owner, selector)
+}
+
+// Method encodings include the return type, frame size, then each argument
+// with its stack offset. Skip offsets only at the top level. Nested arrays,
+// quoted field names and pointer qualifiers are all part of one type.
+pub(crate) fn method_types(mut types: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let original = types;
+        while matches!(
+            types.first(),
+            Some(b'r' | b'n' | b'N' | b'o' | b'O' | b'R' | b'V' | b'^' | b'j')
+        ) {
+            types = &types[1..];
+        }
+        let (&kind, rest) = types.split_first()?;
+        types = rest;
+        match kind {
+            b'{' | b'(' | b'[' => {
+                let mut depth = 1;
+                let mut quoted = false;
+                while depth != 0 {
+                    let (&next, rest) = types.split_first()?;
+                    types = rest;
+                    match next {
+                        b'"' => quoted = !quoted,
+                        b'{' | b'(' | b'[' if !quoted => depth += 1,
+                        b'}' | b')' | b']' if !quoted => depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+            b'@' if types.starts_with(b"?") => types = &types[1..],
+            b'@' if types.starts_with(b"\"") => {
+                let end = types[1..].iter().position(|&b| b == b'"')?;
+                types = &types[end + 2..];
+            }
+            b'b' => {
+                while types.first().is_some_and(u8::is_ascii_digit) {
+                    types = &types[1..];
+                }
+            }
+            _ => {}
+        }
+        let result = &original[..original.len() - types.len()];
+        if matches!(types.first(), Some(b'+' | b'-')) {
+            types = &types[1..];
+        }
+        while types.first().is_some_and(u8::is_ascii_digit) {
+            types = &types[1..];
+        }
+        Some(result)
+    })
+}
+
+pub(super) fn method_getNumberOfArguments(env: &mut Environment, method: Method) -> u32 {
+    if method.is_null() {
+        return 0;
+    }
+    let signature = method_getTypeEncoding(env, method);
+    if signature.is_null() {
+        let selector = method_getName(env, method);
+        return 2 + selector.as_str(&env.mem).matches(':').count() as u32;
+    }
+    method_types(env.mem.cstr_at(signature)).skip(1).count() as u32
+}
+
+fn write_method_type(
+    env: &mut Environment,
+    method: Method,
+    index: usize,
+    dst: MutPtr<u8>,
+    len: GuestUSize,
+) {
+    if dst.is_null() || len == 0 {
+        return;
+    }
+    let signature = method_getTypeEncoding(env, method);
+    let value = if !signature.is_null() {
+        method_types(env.mem.cstr_at(signature))
+            .nth(index)
+            .unwrap_or_default()
+    } else if !method.is_null() && index == 1 {
+        b"@"
+    } else if !method.is_null() && index == 2 {
+        b":"
+    } else {
+        &[] as &[u8]
+    };
+    let bytes = value[..value.len().min(len as usize)].to_owned();
+    let count = bytes.len() as u32;
+    if count > 0 {
+        env.mem.bytes_at_mut(dst, count).copy_from_slice(&bytes);
+    }
+    if count < len {
+        env.mem.write(dst + count, 0u8);
+    }
+}
+
+pub(super) fn method_getArgumentType(
+    env: &mut Environment,
+    method: Method,
+    index: u32,
+    dst: MutPtr<u8>,
+    len: GuestUSize,
+) {
+    write_method_type(env, method, index as usize + 1, dst, len);
+}
+
+pub(super) fn method_getReturnType(
+    env: &mut Environment,
+    method: Method,
+    dst: MutPtr<u8>,
+    len: GuestUSize,
+) {
+    write_method_type(env, method, 0, dst, len);
+}
+
+#[test]
+fn separate_encoded_types_from_offsets() {
+    let signature = br#"{P=ff}24@0:4r^{T="x2"[2i]"y"@}8@?12d16"#;
+    assert_eq!(
+        method_types(signature).collect::<Vec<_>>(),
+        [
+            &b"{P=ff}"[..],
+            b"@",
+            b":",
+            br#"r^{T="x2"[2i]"y"@}"#,
+            b"@?",
+            b"d"
+        ]
+    );
+    assert_eq!(method_types(b"v@:@").count(), 4);
+    assert_eq!(method_types(b"v8@0:4^{incomplete").count(), 3);
 }
 
 pub(super) fn method_getTypeEncoding(env: &mut Environment, method: Method) -> ConstPtr<u8> {
