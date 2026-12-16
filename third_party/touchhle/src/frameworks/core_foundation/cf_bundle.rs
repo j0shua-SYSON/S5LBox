@@ -8,6 +8,7 @@
 //! This is not even toll-free bridged to `NSBundle` in Apple's implementation,
 //! but here it is the same type.
 
+use super::cf_allocator::CFAllocatorRef;
 use super::cf_array::CFArrayRef;
 use super::cf_dictionary::CFDictionaryRef;
 use super::cf_string::CFStringRef;
@@ -34,6 +35,11 @@ pub const CONSTANTS: ConstantExports = &[
 ];
 
 pub type CFBundleRef = CFTypeRef;
+
+fn CFBundleCreate(env: &mut Environment, _allocator: CFAllocatorRef, url: CFURLRef) -> CFBundleRef {
+    let bundle: id = msg_class![env; NSBundle alloc];
+    msg![env; bundle initWithURL:url]
+}
 
 fn CFBundleGetMainBundle(env: &mut Environment) -> CFBundleRef {
     msg_class![env; NSBundle mainBundle]
@@ -189,6 +195,7 @@ fn CFBundleCopyLocalizedString(
 }
 
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFBundleCreate(_, _)),
     export_c_func!(CFBundleGetMainBundle()),
     export_c_func!(CFBundleGetInfoDictionary(_)),
     export_c_func!(CFBundleGetValueForInfoDictionaryKey(_, _)),

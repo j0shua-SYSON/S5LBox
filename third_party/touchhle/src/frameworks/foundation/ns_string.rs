@@ -459,6 +459,33 @@ pub const CLASSES: ClassExports = objc_classes! {
     NSUTF8StringEncoding
 }
 
+// The decoding step creates owned host storage, so the guest buffer can
+// be released as soon as conversion finishes, including on decode failure.
+- (id)initWithBytesNoCopy:(MutPtr<u8>)bytes
+                   length:(NSUInteger)length
+                 encoding:(NSStringEncoding)encoding
+             freeWhenDone:(bool)free {
+    if bytes.is_null() && length != 0 {
+        release(env, this);
+        return nil;
+    }
+    let result: id = msg![env; this initWithBytes:(bytes.cast_const()) length:length encoding:encoding];
+    if free && !bytes.is_null() { env.mem.free(bytes.cast_void()); }
+    result
+}
+
+- (id)initWithCharactersNoCopy:(MutPtr<unichar>)characters
+                        length:(NSUInteger)length
+                  freeWhenDone:(bool)free {
+    let Some(bytes) = length.checked_mul(2) else {
+        if free && !characters.is_null() { env.mem.free(characters.cast_void()); }
+        release(env, this);
+        return nil;
+    };
+    msg![env; this initWithBytesNoCopy:(characters.cast::<u8>()) length:bytes
+                       encoding:NSUTF16StringEncoding freeWhenDone:free]
+}
+
 - (id)initWithUTF8String:(ConstPtr<u8>)utf8_string {
     msg![env; this initWithCString:utf8_string encoding:NSUTF8StringEncoding]
 }

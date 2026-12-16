@@ -75,6 +75,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, Box::new(object), &mut env.mem)
 }
 
++ (id)bundleWithURL:(id)url {
+    let bundle: id = msg![env; this alloc];
+    let bundle: id = msg![env; bundle initWithURL:url];
+    autorelease(env, bundle)
+}
+
 + (id)bundleWithPath:(id)path {
     let bundle: id = msg![env; this alloc];
     let bundle: id = msg![env; bundle initWithPath:path];
@@ -122,6 +128,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)preferredLocalizationsFromArray:(id)localizations_array { // NSArray<NSString *> *
     let preferredLocalizations = CFBundleCopyPreferredLocalizationsFromArray(env, localizations_array);
     autorelease(env, preferredLocalizations)
+}
+
+- (id)initWithURL:(id)url {
+    let file_url: bool = msg![env; url isFileURL];
+    if !file_url {
+        release(env, this);
+        return nil;
+    }
+    let path: id = msg![env; url path];
+    msg![env; this initWithPath:path]
 }
 
 - (id)initWithPath:(id)path {

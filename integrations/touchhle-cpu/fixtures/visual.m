@@ -462,7 +462,9 @@ CF_TYPE(UUID); CF_TYPE(Error);
 #undef CF_TYPE
 extern id const kCFBooleanTrue,kCFBooleanFalse;
 extern id CFUUIDCreate(void *allocator);
+extern id CFBundleCreate(void *,id);
 @interface NSBundle : NSObject
++ (id)bundleWithURL:(id)url;
 + (id)mainBundle;
 + (id)allBundles;
 + (id)bundleWithPath:(id)path;
@@ -2997,6 +2999,8 @@ static unsigned gradient_smoke(void) {
 }
 
 @interface NSString (ByteConversion)
+- (id)initWithBytesNoCopy:(void *)bytes length:(unsigned)size encoding:(unsigned)encoding freeWhenDone:(BOOL)freeBytes;
+- (id)initWithCharactersNoCopy:(unsigned short *)chars length:(unsigned)count freeWhenDone:(BOOL)freeChars;
 - (BOOL)getBytes:(void *)buf maxLength:(unsigned)maxLength usedLength:(unsigned *)used
         encoding:(unsigned)encoding options:(unsigned)options range:(NSRange)range
   remainingRange:(NSRange *)remaining;
@@ -3084,6 +3088,12 @@ static unsigned bridge_smoke(void) {
     replaced=[text replaceOccurrencesOfString:@"aa" withString:@"Q" options:1|4 range:(NSRange){0,9}];
     failures += replaced!=1 || ![text isEqualToString:@"aQ-X-ayz"];
     [text release];
+    NSBundle *main=[NSBundle mainBundle];
+    id location=[NSURL fileURLWithPath:[main bundlePath]];
+    id ownedBundle=CFBundleCreate(NULL,location);
+    failures += ownedBundle!=main || [NSBundle bundleWithURL:location]!=main;
+    if (ownedBundle) CFRelease(ownedBundle);
+    failures += CFBundleCreate(NULL,[NSURL URLWithString:@"https://example.invalid/Bundle"])!=0;
     const char path[]="file://localhost/tmp/hello%20file";
     NSURL *url=CFURLCreateWithBytes(0,path,sizeof(path)-1,0x08000100,0);
     failures += ![url isFileURL] || ![[url path] isEqualToString:@"/tmp/hello file"];
@@ -3175,6 +3185,94 @@ static unsigned byte_conversion_smoke(void) {
     NSData *data=[s dataUsingEncoding:4];
     failures += [data length]!=8 || memcmp([data bytes],"X\xc3\xa9\xf0\x9f\x9a\x80Z",8)!=0;
     failures += [s dataUsingEncoding:1]!=0;
+    unsigned short pair[]={'a',0x00e9};
+    NSString *borrowed=[[NSString alloc] initWithCharactersNoCopy:pair length:2 freeWhenDone:0];
+    failures += ![borrowed isEqualToString:@"a\u00e9"];
+    [borrowed release];
+    void *owned=malloc(3);
+    memcpy(owned,"a\xc3\xa9",3);
+    NSString *copy=[[NSString alloc] initWithBytesNoCopy:owned length:3 encoding:4 freeWhenDone:1];
+    failures += ![copy isEqualToString:@"a\u00e9"];
+    [copy release];
+    unsigned char *bad=malloc(1); *bad=0xff;
+    failures += [[NSString alloc] initWithBytesNoCopy:bad length:1 encoding:4 freeWhenDone:1]!=0;
+    return failures;
+}
+
+@interface NSNumberFormatter : NSObject
+- (void)setLocale:(id)locale;
+- (void)setNumberStyle:(unsigned)style;
+- (void)setGroupingSeparator:(id)separator;
+- (void)setGroupingSize:(unsigned)size;
+- (void)setUsesGroupingSeparator:(BOOL)use;
+- (void)setMaximumFractionDigits:(unsigned)digits;
+- (id)stringFromNumber:(id)number;
+- (id)numberFromString:(id)string;
+@end
+extern id NSLocaleCurrencyCode,NSLocaleCurrencySymbol;
+extern id kCFNumberFormatterDecimalSeparator,kCFNumberFormatterGroupingSeparator;
+extern id CFNumberFormatterCreate(void *,id,int);
+extern id CFNumberFormatterCopyProperty(id,id);
+extern void CFNumberFormatterSetProperty(id,id,id);
+extern void CFNumberFormatterSetFormat(id,id);
+extern id CFNumberFormatterGetFormat(id);
+extern id CFNumberFormatterCreateStringWithValue(void *,id,int,const void *);
+extern id CFNumberFormatterCreateNumberFromString(void *,id,id,NSRange *,unsigned);
+extern BOOL CFNumberFormatterGetValueFromString(id,id,NSRange *,int,void *);
+static unsigned number_formatter_smoke(void) {
+    unsigned failures=0;
+    id locale=CFLocaleCreate(NULL,@"de_DE");
+    failures += ![[locale objectForKey:NSLocaleCurrencyCode] isEqualToString:@"EUR"];
+    failures += ![[locale objectForKey:NSLocaleCurrencySymbol] isEqualToString:@"\u20ac"];
+    NSNumberFormatter *ns=[[NSNumberFormatter alloc] init];
+    [ns setNumberStyle:1];
+    [ns setLocale:locale];
+    [ns setMaximumFractionDigits:2];
+    failures += ![[ns stringFromNumber:[NSNumber numberWithDouble:1234.375]] isEqualToString:@"1.234,38"];
+    failures += [[ns numberFromString:@"1.234,25"] doubleValue]!=1234.25;
+    failures += [ns numberFromString:@"1.234,25x"]!=0 || [ns numberFromString:@""]!=0;
+    [ns setGroupingSeparator:@" "];
+    [ns setGroupingSize:3];
+    [ns setUsesGroupingSeparator:1];
+    id big=[NSNumber numberWithUnsignedLongLong:18446744073709551615ULL];
+    failures += ![[ns stringFromNumber:big] isEqualToString:@"18 446 744 073 709 551 615"];
+    failures += [[ns numberFromString:[ns stringFromNumber:big]] unsignedLongLongValue]!=18446744073709551615ULL;
+    [ns release];
+
+    id cf=CFNumberFormatterCreate(NULL,locale,1);
+    CFRelease(locale);
+    id separator=CFNumberFormatterCopyProperty(cf,kCFNumberFormatterDecimalSeparator);
+    failures += ![separator isEqualToString:@","];
+    CFRelease(separator);
+    CFNumberFormatterSetProperty(cf,kCFNumberFormatterGroupingSeparator,@"_");
+    CFNumberFormatterSetFormat(cf,@"#,##0.00;(#,##0.00)");
+    failures += ![CFNumberFormatterGetFormat(cf) isEqualToString:@"#,##0.00;(#,##0.00)"];
+    double real=-12345.5;
+    id text=CFNumberFormatterCreateStringWithValue(NULL,cf,13,&real);
+    failures += ![text isEqualToString:@"(12_345,50)"];
+    CFRelease(text);
+    NSRange range={2,11};
+    real=0;
+    failures += !CFNumberFormatterGetValueFromString(cf,@"\U0001F4D0(12_345,50)kg",&range,6,&real);
+    failures += range.location!=2 || range.length!=11 || real!=-12345.5;
+    range=(NSRange){2,6};
+    int integer=0;
+    failures += !CFNumberFormatterGetValueFromString(cf,@"xx124,56",&range,15,&integer);
+    failures += range.length!=3 || integer!=124;
+    range=(NSRange){0,3};
+    failures += CFNumberFormatterGetValueFromString(cf,@"abc",&range,3,&integer);
+    failures += integer!=124 || range.length!=0;
+    range=(NSRange){12,1};
+    failures += CFNumberFormatterGetValueFromString(cf,@"abc",&range,3,&integer);
+    failures += integer!=124;
+    long long precise=0;
+    failures += !CFNumberFormatterGetValueFromString(cf,@"9007199254740993",NULL,4,&precise);
+    failures += precise!=9007199254740993LL;
+    id parsed=CFNumberFormatterCreateNumberFromString(NULL,cf,@"123,75",NULL,0);
+    failures += [parsed doubleValue]!=123.75;
+    if (parsed) CFRelease(parsed);
+    CFRelease(cf);
+    printf("S5LBOX-HLE-NUMBER-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
 
@@ -3186,7 +3284,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
+    unsigned failures=number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);
