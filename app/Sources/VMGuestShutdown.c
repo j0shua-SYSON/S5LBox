@@ -79,7 +79,9 @@ vm_shutdown_action_t vm_guest_shutdown_step(
 }
 
 int vm_guest_shutdown_touch_x(const vm_guest_shutdown_t *s) {
-    return 55 + (int)s->drag_step * 11;
+    /* Finish near the right edge. The flat Whited00r track is wider than
+     * the stock thumb's travel; stopping at x=275 can cancel its slide. */
+    return 55 + (int)s->drag_step * 13;
 }
 
 static bool red(const uint8_t *p) {
@@ -95,6 +97,31 @@ static bool gray(const uint8_t *p) {
     return low > 100u && high - low < 25u;
 }
 
+static bool dark(const uint8_t *p) {
+    return p[0] <= 95u && p[1] <= 95u && p[2] <= 95u;
+}
+
+static bool flat_cancel(const uint8_t *p, unsigned stride) {
+    /* Whited00r can replace the Cancel button with centered blue text over a
+     * dimmed screen. Require ink in all three parts of the word and dark
+     * surroundings; an isolated blue icon or a blue toolbar is insufficient. */
+    unsigned ink[3] = {0u, 0u, 0u};
+    for (unsigned y = 424u; y <= 446u; y += 2u)
+        for (unsigned x = 120u; x <= 200u; x += 2u) {
+            const uint8_t *q = p + (size_t)y * stride + x * 4u;
+            if (q[0] > 110u && q[1] > 50u &&
+                q[0] > (unsigned)q[2] + 50u && q[0] > (unsigned)q[1] + 20u)
+                ink[(x - 120u) / 28u]++;
+        }
+    if (ink[0] < 6u || ink[1] < 6u || ink[2] < 6u) return false;
+    for (unsigned x = 35u; x <= 285u; x += 25u) {
+        if (x >= 110u && x <= 210u) continue;
+        if (!dark(p + (size_t)420u * stride + x * 4u) ||
+            !dark(p + (size_t)448u * stride + x * 4u)) return false;
+    }
+    return true;
+}
+
 bool vm_guest_shutdown_power_slider(const uint8_t *p, size_t size,
                                      unsigned w, unsigned h, unsigned stride) {
     if (!p || w != 320u || h != 480u || stride < 1280u ||
@@ -108,14 +135,27 @@ bool vm_guest_shutdown_power_slider(const uint8_t *p, size_t size,
         }
     if (red_count * 100u < red_samples * 55u) return false;
     /* Cancel is a wide neutral button at the bottom, not the unlock thumb. */
+    bool neutral_cancel = true;
     for (unsigned x = 35u; x <= 285u; x += 25u) {
         if (!gray(p + (size_t)420u * stride + x * 4u) ||
-            !gray(p + (size_t)448u * stride + x * 4u)) return false;
+            !gray(p + (size_t)448u * stride + x * 4u)) neutral_cancel = false;
     }
-    /* The track beside the red thumb is dark; a red navigation bar is not it. */
+    /* The stock track beside the red thumb is dark. Whited00r uses a flat
+     * red track instead: require its full height, inset black edges and the
+     * black gap underneath as well as the separate Cancel button above.
+     * A single red navigation-bar row must never trigger a swipe. */
+    bool stock_track = true, flat_track = true;
     for (unsigned x = 105u; x <= 280u; x += 25u) {
         const uint8_t *q = p + (size_t)48u * stride + x * 4u;
-        if (q[0] > 95u || q[1] > 95u || q[2] > 95u) return false;
+        if (!dark(q)) stock_track = false;
+        if (!red(q) || !red(p + (size_t)84u * stride + x * 4u)) flat_track = false;
     }
-    return true;
+    if (stock_track) return neutral_cancel;
+    if (!flat_track) return false;
+    for (unsigned y = 48u; y <= 84u; y += 12u)
+        if (!dark(p + (size_t)y * stride) ||
+            !dark(p + (size_t)y * stride + 319u * 4u)) return false;
+    for (unsigned x = 35u; x <= 285u; x += 25u)
+        if (!dark(p + (size_t)108u * stride + x * 4u)) return false;
+    return neutral_cancel || flat_cancel(p, stride);
 }

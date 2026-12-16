@@ -6,6 +6,7 @@
 #import "VMInstanceStore.h"
 
 #import "VMFirmwareBoot.h"
+#import "VMFirmwareStore.h"
 #import "VMOptions.h"
 #import "VMSettings.h"
 #include "VMDiskSize.h"
@@ -460,6 +461,11 @@ static NSString *VMGraphicsRecordText(BOOL mbxEnabled,
 }
 
 - (NSString *)createInstanceNamed:(NSString *)name diskSizeGiB:(NSUInteger)gib error:(NSError **)error {
+    return [self createInstanceNamed:name firmwareIdentifier:nil diskSizeGiB:gib error:error];
+}
+
+- (NSString *)createInstanceNamed:(NSString *)name firmwareIdentifier:(NSString *)firmwareIdentifier
+                      diskSizeGiB:(NSUInteger)gib error:(NSError **)error {
     NSString *identifier = [self freshIdentifier];
     if (!identifier) {
         if (error) *error = [self errorFor:VM_INSTANCE_ERR_ID_TAKEN];
@@ -508,6 +514,18 @@ static NSString *VMGraphicsRecordText(BOOL mbxEnabled,
             [[self containerDirectory] stringByAppendingPathComponent:identifier] error:nil];
         return nil;
     }
+    NSString *firmwareRoot = [[[self containerDirectory] stringByDeletingLastPathComponent]
+        stringByAppendingPathComponent:@"firmware"];
+    if ((firmwareIdentifier || [VMFirmwareStore hasPreparedFilesInDirectory:
+            [VMFirmwareStore activeDirectoryInRoot:firmwareRoot]]) &&
+        ![VMFirmwareStore pinFirmware:firmwareIdentifier
+            forMachine:[[self containerDirectory] stringByAppendingPathComponent:identifier]
+            inRoot:firmwareRoot error:error]) {
+        (void)vm_instance_remove(&_list, added);
+        [NSFileManager.defaultManager removeItemAtPath:
+            [[self containerDirectory] stringByAppendingPathComponent:identifier] error:nil];
+        return nil;
+    }
     /* Do not write the graphics ownership marker yet. The first open, not the list-row
      * creation, is when the image-time setting becomes immutable. This also
      * lets the automatically created first row follow a choice made before it
@@ -548,6 +566,17 @@ static NSString *VMGraphicsRecordText(BOOL mbxEnabled,
         if (error) *error = [NSError errorWithDomain:kErrorDomain code:1001
             userInfo:@{NSLocalizedDescriptionKey:@"The source machine's disk-size record is invalid or unreadable."}];
         return nil;
+    }
+    NSString *firmwareRoot = [[[self containerDirectory] stringByDeletingLastPathComponent]
+        stringByAppendingPathComponent:@"firmware"];
+    NSString *sourceDirectory = [self directoryForInstanceWithID:source[@"id"]];
+    NSString *firmwareIdentifier = nil;
+    if ([NSFileManager.defaultManager fileExistsAtPath:
+            [sourceDirectory stringByAppendingPathComponent:@"firmware-source.txt"]] ||
+        [VMFirmwareStore hasPreparedFilesInDirectory:[VMFirmwareStore activeDirectoryInRoot:firmwareRoot]]) {
+        NSString *firmware = [VMFirmwareStore firmwareForMachine:sourceDirectory inRoot:firmwareRoot error:error];
+        if (!firmware) return nil;
+        firmwareIdentifier = [firmware isEqual:firmwareRoot] ? @"legacy" : firmware.lastPathComponent;
     }
     NSString *identifier = [self freshIdentifier];
     if (!identifier) {
@@ -631,6 +660,14 @@ static NSString *VMGraphicsRecordText(BOOL mbxEnabled,
             stringByAppendingPathComponent:identifier];
         (void)[[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
         if (error) *error = graphicsError;
+        return nil;
+    }
+    if (firmwareIdentifier && ![VMFirmwareStore pinFirmware:firmwareIdentifier
+        forMachine:[[self containerDirectory] stringByAppendingPathComponent:identifier]
+        inRoot:firmwareRoot error:error]) {
+        (void)vm_instance_remove(&_list, added);
+        [NSFileManager.defaultManager removeItemAtPath:
+            [[self containerDirectory] stringByAppendingPathComponent:identifier] error:NULL];
         return nil;
     }
     if (![self saveReportingError:error]) {

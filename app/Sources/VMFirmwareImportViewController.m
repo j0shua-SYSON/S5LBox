@@ -7,6 +7,7 @@
 
 #import "VMFirmwareImport.h"
 #import "VMFirmwareImporter.h"
+#import "VMFirmwareStore.h"
 #import "VMFirmwareBoot.h"
 #import "VMSettings.h"
 
@@ -324,6 +325,9 @@ static BOOL VMProbeFirmware(vm_firmware_boot_state_t *out) {
 #pragma mark - Table shape
 
 - (void)refresh {
+    _intro.text = [VMFirmwareImporter hasConfiguredFirmware]
+        ? [VMFirmwareStore displayNameInDirectory:VMSettings.sharedSettings.firmwareDirectory]
+        : @"iPhone OS 3.1.3 or Whited00r 7.1 for iPhone 3G";
     [self rebuildSections];
     [self.tableView reloadData];
 }
@@ -408,7 +412,7 @@ titleForFooterInSection:(NSInteger)section {
     switch ((VMImportSection)[self sectionAt:section]) {
         case VMImportSectionChoose:
             return @"Choose an IPSW from Files, or place it in S5LBox > firmware. "
-                    "Allow about 700 MB of free space for preparation. Keep the app open.";
+                    "Allow at least 1 GB of free space for preparation. Keep the app open.";
 
         case VMImportSectionProgress:
             return @"Cancel discards this attempt. Previously prepared firmware is kept.";
