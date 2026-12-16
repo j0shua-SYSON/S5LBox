@@ -10,7 +10,7 @@ use super::cf_array::CFArrayRef;
 use super::cf_string::CFStringRef;
 use super::CFTypeRef;
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
-use crate::frameworks::foundation::NSUInteger;
+use crate::frameworks::foundation::{ns_locale, ns_string};
 use crate::objc::{id, msg, msg_class};
 use crate::Environment;
 
@@ -64,11 +64,15 @@ fn CFLocaleCreateCanonicalLocaleIdentifierFromString(
     locale_identifier: CFStringRef,
 ) -> CFLocaleIdentifier {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    let len: NSUInteger = msg![env; locale_identifier length];
-    // TODO: support arbitrary locale identification strings
-    assert_eq!(len, 2);
-    let ns_string: id = msg_class![env; NSString alloc];
-    msg![env; ns_string initWithString:locale_identifier]
+    if locale_identifier.is_null() {
+        return locale_identifier;
+    }
+    let name = ns_locale::canonical_identifier(&ns_string::to_rust_string(env, locale_identifier));
+    ns_string::from_rust_string(env, name)
+}
+
+fn CFLocaleGetIdentifier(env: &mut Environment, locale: CFLocaleRef) -> CFLocaleIdentifier {
+    msg![env; locale localeIdentifier]
 }
 
 fn CFLocaleGetSystem(env: &mut Environment) -> CFLocaleRef {
@@ -85,5 +89,6 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFLocaleCreate(_, _)),
     export_c_func!(CFLocaleCreateCanonicalLocaleIdentifierFromString(_, _)),
     export_c_func!(CFLocaleGetSystem()),
+    export_c_func!(CFLocaleGetIdentifier(_)),
     export_c_func!(CFLocaleGetValue(_, _)),
 ];

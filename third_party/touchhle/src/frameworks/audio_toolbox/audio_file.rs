@@ -102,7 +102,9 @@ pub fn AudioFileOpenURL(
         _ => log_dbg!("Ignoring file type hint for AudioFileOpenURL()"),
     }
 
-    let path = to_rust_path(env, in_file_ref);
+    let Some(path) = to_rust_path(env, in_file_ref) else {
+        return kAudioFileFileNotFoundError;
+    };
     let audio_file = match audio::AudioFile::open_for_reading(path, &env.fs) {
         Ok(audio_file) => audio_file,
         Err(error) => {

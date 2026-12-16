@@ -164,10 +164,12 @@ fn _touchHLE_CFDictionary_release(
     CFRelease(env, value.cast_mut().cast());
 }
 fn _touchHLE_CFDictionary_copyDescription(
-    _env: &mut Environment,
-    _value: ConstVoidPtr,
+    env: &mut Environment,
+    value: ConstVoidPtr,
 ) -> CFStringRef {
-    todo!()
+    let object: id = value.cast_mut().cast();
+    let description: id = msg![env; object description];
+    msg![env; description copy]
 }
 fn _touchHLE_CFDictionary_equal(
     env: &mut Environment,
@@ -237,25 +239,22 @@ pub const CONSTANTS: ConstantExports = &[
     ),
     (
         "_kCFTypeDictionaryValueCallBacks",
-        HostConstant::Custom(|env| {
-            // All the functions here (except `hash` one)
-            // are the same as for `kCFTypeDictionaryKeyCallBacks`,
-            // but we still re-create guest functions for the sake
-            // of the (current) code simplicity
-            // TODO: create related guest functions only once, not twice
-            let common = create_default_callback_functions(&mut env.mem, &mut env.dyld);
-            let callbacks = CFDictionaryValueCallBacks {
-                version: 0, // always 0
-                retain: common.retain,
-                release: common.release,
-                copy_desc: common.copy_desc,
-                equal: common.equal,
-            };
-            env.mem.alloc_and_write(callbacks).cast_void().cast_const()
-        }),
+        HostConstant::Custom(type_value_callbacks),
     ),
 ];
 
+// Arrays and dictionary values have the same version-zero callback layout.
+pub(super) fn type_value_callbacks(env: &mut Environment) -> ConstVoidPtr {
+    let common = create_default_callback_functions(&mut env.mem, &mut env.dyld);
+    let callbacks = CFDictionaryValueCallBacks {
+        version: 0,
+        retain: common.retain,
+        release: common.release,
+        copy_desc: common.copy_desc,
+        equal: common.equal,
+    };
+    env.mem.alloc_and_write(callbacks).cast_void().cast_const()
+}
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFDictionaryCreateMutable(_, _, _, _)),
     export_c_func!(CFDictionaryAddValue(_, _, _)),

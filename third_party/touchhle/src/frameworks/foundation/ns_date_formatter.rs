@@ -23,6 +23,7 @@ struct NSDateFormatterHostObject {
     date_style: NSUInteger,
     time_style: NSUInteger,
     time_zone: id,
+    locale: id,
 }
 impl HostObject for NSDateFormatterHostObject {}
 
@@ -70,6 +71,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     if let Some(old) = old { release(env, old); }
 }
 
+- (())setLocale:(id)locale {
+    let copy: id = msg![env; locale copy];
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<NSDateFormatterHostObject>(this).locale, copy);
+    release(env, old);
+}
+- (id)locale {
+    let locale = env.objc.borrow::<NSDateFormatterHostObject>(this).locale;
+    if locale == nil { msg_class![env; NSLocale currentLocale] } else { locale }
+}
+
 - (())setTimeZone:(id)time_zone {
     retain(env, time_zone);
     let old = std::mem::replace(&mut env.objc.borrow_mut::<NSDateFormatterHostObject>(this).time_zone, time_zone);
@@ -105,7 +116,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())dealloc {
     let state = env.objc.borrow::<NSDateFormatterHostObject>(this);
-    let (format, zone) = (state.date_format, state.time_zone);
+    let (format, zone, locale) = (state.date_format, state.time_zone, state.locale);
+    release(env, locale);
     if let Some(format) = format { release(env, format); }
     release(env, zone);
     env.objc.dealloc_object(this, &mut env.mem);

@@ -14,6 +14,8 @@ use super::{
     NSRange, NSUInteger,
 };
 use crate::abi::{CallFromHost, DotDotDot, GuestFunction};
+use crate::frameworks::core_foundation::cf_allocator::CFAllocatorRef;
+use super::ns_dictionary::CFDictionaryValueCallBacks as CFArrayCallBacks;
 use crate::frameworks::foundation::ns_keyed_archiver::{
     encode_object, get_value_to_encode_for_current_key,
 };
@@ -40,6 +42,32 @@ pub(super) struct ArrayHostObject {
     pub(super) array: Vec<id>,
 }
 impl HostObject for ArrayHostObject {}
+
+#[derive(Default)]
+struct CallbackArray {
+    superclass: ArrayHostObject,
+    allocator: CFAllocatorRef,
+    callbacks: Option<CFArrayCallBacks>,
+}
+crate::objc::impl_HostObject_with_superclass!(CallbackArray);
+
+fn retain_element(env: &mut Environment, array: id, value: id) -> id {
+    let state = env.objc.borrow::<CallbackArray>(array);
+    let Some(callbacks) = &state.callbacks else { return value; };
+    let callback = callbacks.retain;
+    if callback.to_ptr().is_null() { return value; }
+    let allocator = state.allocator;
+    callback.call_from_host(env, (allocator, value))
+}
+
+fn release_element(env: &mut Environment, array: id, value: id) {
+    let state = env.objc.borrow::<CallbackArray>(array);
+    let Some(callbacks) = &state.callbacks else { return; };
+    let callback = callbacks.release;
+    if callback.to_ptr().is_null() { return; }
+    let allocator = state.allocator;
+    () = callback.call_from_host(env, (allocator, value));
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -126,7 +154,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
-    let path = ns_url::to_rust_path(env, url);
+    let Some(path) = ns_url::to_rust_path(env, url) else { return nil; };
     deserialize_plist_from_file(env, &path, /* array_expected: */ true)
 }
 
@@ -324,7 +352,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
-    let path = ns_url::to_rust_path(env, url);
+    let Some(path) = ns_url::to_rust_path(env, url) else { return nil; };
     let tmp = deserialize_plist_from_file(env, &path, /* array_expected: */ true);
     if tmp == nil {
         return nil;
@@ -764,24 +792,66 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @end
 
-// Special variant for use by CFArray with NULL callbacks: objects aren't
-// necessarily Objective-C objects and won't be retained/released.
+// CFArray values may be raw pointers. Ownership is defined by the caller's
+// callback table, copied at creation because its storage can be on the stack.
 @implementation _touchHLE_NSMutableArray_non_retaining: _touchHLE_NSMutableArray
 
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this, Box::<CallbackArray>::default(), &mut env.mem)
+}
+- (id)_touchHLEInitWithAllocator:(CFAllocatorRef)allocator callbacks:(ConstPtr<CFArrayCallBacks>)callbacks {
+    let state = env.objc.borrow_mut::<CallbackArray>(this);
+    state.allocator = allocator;
+    if !callbacks.is_null() { state.callbacks = Some(env.mem.read(callbacks)); }
+    this
+}
 - (())dealloc {
+    let values = std::mem::take(&mut env.objc.borrow_mut::<ArrayHostObject>(this).array);
+    for item in values { release_element(env, this, item); }
     env.objc.dealloc_object(this, &mut env.mem)
 }
 
 - (())addObject:(id)object {
+    let object = retain_element(env, this, object);
     env.objc.borrow_mut::<ArrayHostObject>(this).array.push(object);
+}
+- (())insertObject:(id)object atIndex:(NSUInteger)index {
+    let object = retain_element(env, this, object);
+    env.objc.borrow_mut::<ArrayHostObject>(this).array.insert(index as usize, object);
+}
+- (())replaceObjectAtIndex:(NSUInteger)index withObject:(id)object {
+    let object = retain_element(env, this, object);
+    let values = &mut env.objc.borrow_mut::<ArrayHostObject>(this).array;
+    let old = std::mem::replace(&mut values[index as usize], object);
+    release_element(env, this, old);
+}
+- (NSUInteger)indexOfObject:(id)value {
+    let state = env.objc.borrow::<CallbackArray>(this);
+    let equal = state.callbacks.as_ref().map(|c| c.equal).filter(|f| !f.to_ptr().is_null());
+    let len = state.superclass.array.len();
+    for index in 0..len {
+        let Some(&item) = env.objc.borrow::<ArrayHostObject>(this).array.get(index) else { break; };
+        if item == value || equal.is_some_and(|f| f.call_from_host(env, (item, value))) {
+            return index as NSUInteger;
+        }
+    }
+    NSNotFound as NSUInteger
 }
 
 - (())removeObjectAtIndex:(NSUInteger)index {
-    env.objc.borrow_mut::<ArrayHostObject>(this).array.remove(index as usize);
+    let old = env.objc.borrow_mut::<ArrayHostObject>(this).array.remove(index as usize);
+    release_element(env, this, old);
 }
 
 - (())removeLastObject {
-    env.objc.borrow_mut::<ArrayHostObject>(this).array.pop().unwrap();
+    if let Some(old) = env.objc.borrow_mut::<ArrayHostObject>(this).array.pop() {
+        release_element(env, this, old);
+    }
+}
+
+- (())removeAllObjects {
+    let values = std::mem::take(&mut env.objc.borrow_mut::<ArrayHostObject>(this).array);
+    for item in values { release_element(env, this, item); }
 }
 
 @end

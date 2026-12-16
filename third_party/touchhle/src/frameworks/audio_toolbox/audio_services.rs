@@ -80,7 +80,9 @@ fn AudioServicesCreateSystemSoundID(
     file: CFURLRef,
     out_system_sound_id: MutPtr<SystemSoundID>,
 ) -> OSStatus {
-    let path = to_rust_path(env, file);
+    let Some(path) = to_rust_path(env, file) else {
+        return -50;
+    };
     let Ok(mut audio_file) = audio::AudioFile::open_for_reading(&path, &env.fs) else {
         log!(
             "Warning: Failed to open audio file {:?} for AudioServicesCreateSystemSoundID()",

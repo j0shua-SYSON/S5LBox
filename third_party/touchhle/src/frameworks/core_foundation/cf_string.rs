@@ -32,6 +32,8 @@ pub const kCFStringEncodingUTF16: CFStringEncoding = kCFStringEncodingUnicode;
 pub const kCFStringEncodingUTF16BE: CFStringEncoding = 0x10000100;
 pub const kCFStringEncodingUTF16LE: CFStringEncoding = 0x14000100;
 pub const kCFStringEncodingISOLatin1: CFStringEncoding = 0x0201;
+const kCFStringEncodingWindowsLatin1: CFStringEncoding = 0x0500;
+const kCFStringEncodingDOSJapanese: CFStringEncoding = 0x0420;
 
 fn CFStringAppend(
     env: &mut Environment,
@@ -78,7 +80,9 @@ pub fn CFStringConvertEncodingToNSStringEncoding(
         kCFStringEncodingUTF16BE => ns_string::NSUTF16BigEndianStringEncoding,
         kCFStringEncodingUTF16LE => ns_string::NSUTF16LittleEndianStringEncoding,
         kCFStringEncodingISOLatin1 => ns_string::NSISOLatin1StringEncoding,
-        _ => unimplemented!("Unhandled: CFStringEncoding {:#x}", encoding),
+        kCFStringEncodingWindowsLatin1 => ns_string::NSWindowsCP1252StringEncoding,
+        kCFStringEncodingDOSJapanese => ns_string::NSShiftJISStringEncoding,
+        _ => u32::MAX,
     }
 }
 fn CFStringConvertNSStringEncodingToEncoding(
@@ -93,7 +97,9 @@ fn CFStringConvertNSStringEncodingToEncoding(
         ns_string::NSUTF16BigEndianStringEncoding => kCFStringEncodingUTF16BE,
         ns_string::NSUTF16LittleEndianStringEncoding => kCFStringEncodingUTF16LE,
         ns_string::NSISOLatin1StringEncoding => kCFStringEncodingISOLatin1,
-        _ => unimplemented!("Unhandled: NSStringEncoding {:#x}", encoding),
+        ns_string::NSWindowsCP1252StringEncoding => kCFStringEncodingWindowsLatin1,
+        ns_string::NSShiftJISStringEncoding => kCFStringEncodingDOSJapanese,
+        _ => u32::MAX,
     }
 }
 
@@ -313,12 +319,24 @@ fn CFStringGetBytes(
         length: range.length.try_into().unwrap(),
     };
     let encoding = CFStringConvertEncodingToNSStringEncoding(env, encoding);
-    let limit = if buffer.is_null() { CFIndex::MAX } else { max_buf_len.max(0) };
+    let limit = if buffer.is_null() {
+        CFIndex::MAX
+    } else {
+        max_buf_len.max(0)
+    };
     let (bytes, count) = ns_string::encode_range(
-        env, string, range, encoding, loss_byte, is_external, limit as NSUInteger,
+        env,
+        string,
+        range,
+        encoding,
+        loss_byte,
+        is_external,
+        limit as NSUInteger,
     );
     if !buffer.is_null() && !bytes.is_empty() {
-        env.mem.bytes_at_mut(buffer, bytes.len() as NSUInteger).copy_from_slice(&bytes);
+        env.mem
+            .bytes_at_mut(buffer, bytes.len() as NSUInteger)
+            .copy_from_slice(&bytes);
     }
     if !used_buf_len.is_null() {
         env.mem.write(used_buf_len, bytes.len() as CFIndex);

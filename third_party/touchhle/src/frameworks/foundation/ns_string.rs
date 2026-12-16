@@ -54,6 +54,7 @@ pub type NSStringCompareOptions = NSUInteger;
 pub const NSCaseInsensitiveSearch: NSUInteger = 1;
 pub const NSLiteralSearch: NSUInteger = 2;
 pub const NSBackwardsSearch: NSUInteger = 4;
+pub const NSAnchoredSearch: NSUInteger = 8;
 pub const NSNumericSearch: NSUInteger = 64;
 
 /// Encodings that C strings (null-terminated byte strings) can use.
@@ -97,80 +98,103 @@ enum StringHostObject {
     Utf16(Utf16String),
 }
 impl HostObject for StringHostObject {}
-impl StringHostObject {
-    fn decode(bytes: Cow<[u8]>, encoding: NSStringEncoding) -> StringHostObject {
-        if bytes.is_empty() {
-            return StringHostObject::Utf8(Cow::Borrowed(""));
+
+// NSData handles guest file access and populates the caller's NSError on a
+// read failure. Only a successful read can produce a text-decoding error.
+fn init_with_text_data(
+    env: &mut Environment,
+    this: id,
+    data: id,
+    encoding: Option<NSStringEncoding>,
+    error: MutPtr<id>,
+) -> id {
+    if data == nil {
+        release(env, this);
+        return nil;
+    }
+    let bytes: ConstVoidPtr = msg![env; data bytes];
+    let len: NSUInteger = msg![env; data length];
+    let slice = if len == 0 {
+        &[]
+    } else {
+        env.mem.bytes_at(bytes.cast::<u8>(), len)
+    };
+    let encoding = encoding.unwrap_or_else(|| {
+        if slice.starts_with(&[0xfe, 0xff]) || slice.starts_with(&[0xff, 0xfe]) {
+            NSUTF16StringEncoding
+        } else {
+            NSUTF8StringEncoding
         }
-
-        // TODO: error handling
-
-        match encoding {
-            NSASCIIStringEncoding => {
-                assert!(bytes.iter().all(|byte| byte.is_ascii()));
-                // Safety: guaranteed by above assertion
-                let string = unsafe { String::from_utf8_unchecked(bytes.into_owned()) };
-                StringHostObject::Utf8(Cow::Owned(string))
+    });
+    let slice = if encoding == NSUTF8StringEncoding {
+        slice.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(slice)
+    } else {
+        slice
+    };
+    if let Some(value) = StringHostObject::decode(slice, encoding) {
+        *env.objc.borrow_mut(this) = value;
+        return this;
+    }
+    if !error.is_null() {
+        let domain = get_static_str(env, super::ns_error::NSCocoaErrorDomain);
+        let failure: id = msg_class![env; NSError errorWithDomain:domain code:261i32 userInfo:nil];
+        env.mem.write(error, failure);
+    }
+    release(env, this);
+    nil
+}
+impl StringHostObject {
+    fn decode(bytes: &[u8], encoding: NSStringEncoding) -> Option<StringHostObject> {
+        if bytes.is_empty() {
+            return Some(Self::Utf8(Cow::Borrowed("")));
+        }
+        let text = match encoding {
+            NSASCIIStringEncoding if bytes.is_ascii() => {
+                std::str::from_utf8(bytes).ok()?.to_owned()
             }
-            NSMacOSRomanStringEncoding | NSISOLatin1StringEncoding => {
-                // TODO: support non ASCII symbols
-                assert!(bytes.iter().all(|byte| byte.is_ascii()));
-                // Safety: guaranteed by above assertion
-                let string = unsafe { String::from_utf8_unchecked(bytes.into_owned()) };
-                StringHostObject::Utf8(Cow::Owned(string))
-            }
-            NSUTF8StringEncoding => {
-                let string = String::from_utf8(bytes.into_owned()).unwrap();
-                StringHostObject::Utf8(Cow::Owned(string))
-            }
-            NSWindowsCP1252StringEncoding => {
-                let (cow, encoding_used, had_errors) = WINDOWS_1252.decode(&bytes);
-                assert_eq!(encoding_used, WINDOWS_1252);
-                assert!(!had_errors);
-                StringHostObject::Utf8(Cow::Owned(cow.into_owned()))
-            }
-            NSShiftJISStringEncoding => {
-                let (cow, encoding_used, had_errors) = SHIFT_JIS.decode(&bytes);
-                assert_eq!(encoding_used, SHIFT_JIS);
-                assert!(!had_errors);
-                log_dbg!("ShiftJIS decoded {:?}", cow);
-                StringHostObject::Utf8(Cow::Owned(cow.to_string()))
+            NSUTF8StringEncoding => std::str::from_utf8(bytes).ok()?.to_owned(),
+            NSISOLatin1StringEncoding => bytes.iter().copied().map(char::from).collect(),
+            NSMacOSRomanStringEncoding
+            | NSWindowsCP1252StringEncoding
+            | NSShiftJISStringEncoding => {
+                let codec = match encoding {
+                    NSMacOSRomanStringEncoding => encoding_rs::MACINTOSH,
+                    NSWindowsCP1252StringEncoding => WINDOWS_1252,
+                    _ => SHIFT_JIS,
+                };
+                codec
+                    .decode_without_bom_handling_and_without_replacement(bytes)?
+                    .into_owned()
             }
             NSUTF16StringEncoding
             | NSUTF16BigEndianStringEncoding
             | NSUTF16LittleEndianStringEncoding => {
-                assert!(bytes.len().is_multiple_of(2));
-
-                let is_big_endian = match encoding {
-                    NSUTF16BigEndianStringEncoding => true,
-                    NSUTF16LittleEndianStringEncoding => false,
-                    NSUTF16StringEncoding => match &bytes[0..2] {
-                        [0xFE, 0xFF] => true,
-                        [0xFF, 0xFE] => false,
-                        // Assuming NSUTF16LittleEndianStringEncoding if no BOM
-                        // is present
-                        // TODO: it seems that foundation can prefix string
-                        // with BOM bytes?
-                        _ => false,
-                    },
-                    _ => unreachable!(),
+                if !bytes.len().is_multiple_of(2) {
+                    return None;
+                }
+                let (big_endian, data) = match encoding {
+                    NSUTF16BigEndianStringEncoding => (true, bytes),
+                    NSUTF16LittleEndianStringEncoding => (false, bytes),
+                    _ if bytes.starts_with(&[0xfe, 0xff]) => (true, &bytes[2..]),
+                    _ if bytes.starts_with(&[0xff, 0xfe]) => (false, &bytes[2..]),
+                    _ => (false, bytes),
                 };
-                // TODO: Should the BOM be stripped? Always/sometimes/never?
-
-                StringHostObject::Utf16(if is_big_endian {
-                    bytes
-                        .chunks(2)
-                        .map(|chunk| u16::from_be_bytes(chunk.try_into().unwrap()))
-                        .collect()
-                } else {
-                    bytes
-                        .chunks(2)
-                        .map(|chunk| u16::from_le_bytes(chunk.try_into().unwrap()))
-                        .collect()
-                })
+                let units = data
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        let pair = [pair[0], pair[1]];
+                        if big_endian {
+                            u16::from_be_bytes(pair)
+                        } else {
+                            u16::from_le_bytes(pair)
+                        }
+                    })
+                    .collect();
+                return Some(Self::Utf16(units));
             }
-            _ => panic!("Unimplemented encoding: {encoding:#x}"),
-        }
+            _ => return None,
+        };
+        Some(Self::Utf8(Cow::Owned(text)))
     }
     fn to_utf8(&self) -> Result<Cow<'static, str>, FromUtf16Error> {
         match self {
@@ -370,6 +394,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)stringWithContentsOfURL:(id)url {
+    let new: id = msg![env; this alloc];
+    let new: id = msg![env; new initWithContentsOfURL:url];
+    autorelease(env, new)
+}
+
 + (id)stringWithContentsOfURL:(id)url // NSURL*
                      encoding:(NSStringEncoding)encoding
                          error:(MutPtr<id>)error { // NSError**
@@ -522,53 +552,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this rangeOfString:search_string options:0u32]
 }
 
-- (NSRange)rangeOfString:(id)search_string
-                 options:(NSStringCompareOptions)options { // NSString *
-    log_dbg!(
-        "[(NSString *){} rangeOfString:{} options:{}]",
-        to_rust_string(env, this), to_rust_string(env, search_string), options
-    );
-    let len: NSUInteger = msg![env; this length];
-    let len_search: NSUInteger = msg![env; search_string length];
-    if len_search == 0 {
-        return NSRange { location: NSNotFound as NSUInteger, length: 0 };
-    }
-    // TODO: other search options
-    // TODO: OR'ing of options
-    match options {
-        // 0 is for default options, which is NSLiteralSearch
-        NSLiteralSearch | 0 => {
-            for i in 0..len {
-                if is_match_at_position(env, this, search_string, i, len, len_search, |a, b| a == b) {
-                    return NSRange { location: i, length: len_search }
-                }
-            }
-        },
-        NSCaseInsensitiveSearch => {
-            let compare = |a, b| {
-                let (Some(a_c), Some(b_c)) = (char::from_u32(a as u32), char::from_u32(b as u32)) else {
-                    panic!("Invalid chars in the strings!");
-                };
-                a_c.to_lowercase().eq(b_c.to_lowercase())
-            };
-            for i in 0..len {
-                if is_match_at_position(env, this, search_string, i, len, len_search, compare) {
-                    return NSRange { location: i, length: len_search }
-                }
-            }
-        },
-        NSBackwardsSearch => {
-            for i in (0..len).rev() {
-                if is_match_at_position(env, this, search_string, i, len, len_search, |a, b| a == b) {
-                    return NSRange { location: i, length: len_search }
-                }
-            }
-        },
-        _ => unimplemented!("options {}", options)
-    }
-    NSRange { location: NSNotFound as NSUInteger, length: 0 }
+- (NSRange)rangeOfString:(id)search_string options:(NSStringCompareOptions)options {
+    let length = msg![env; this length];
+    let range = NSRange { location: 0, length };
+    msg![env; this rangeOfString:search_string options:options range:range]
 }
 
+- (NSRange)rangeOfString:(id)search_string options:(NSStringCompareOptions)options range:(NSRange)range {
+    let source = string_units(env, this);
+    let target = string_units(env, search_string);
+    let start = range.location as usize;
+    let found = source.get(start..start + range.length as usize)
+        .and_then(|slice| find_units(slice, &target, options));
+    match found {
+        Some(index) => NSRange { location: (start + index) as NSUInteger, length: target.len() as NSUInteger },
+        None => NSRange { location: NSNotFound as NSUInteger, length: 0 },
+    }
+}
 - (NSRange)rangeOfCharacterFromSet:(id)set { // NSCharacterSet *
     let length: NSUInteger = msg![env; this length];
     let mut idx: NSUInteger = 0;
@@ -961,7 +961,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let left: id = msg![env; this substringToIndex:loc];
     let middle: id = msg![env; this substringWithRange:range];
     let right: id = msg![env; this substringFromIndex:(loc + len)];
-    let new_middle: id = string_by_replacing_occurrences_inner(env, middle, target, replacement, options);
+    let (new_middle, _) = string_by_replacing_occurrences_inner(env, middle, target, replacement, options);
     let res: id = msg![env; left stringByAppendingString:new_middle];
     msg![env; res stringByAppendingString:right]
 }
@@ -1304,6 +1304,25 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; new initWithString:this]
 }
 
+- (())replaceCharactersInRange:(NSRange)range withString:(id)replacement {
+    let before: id = msg![env; this substringToIndex:(range.location)];
+    let after: id = msg![env; this substringFromIndex:(range.location + range.length)];
+    let prefix: id = msg![env; before stringByAppendingString:replacement];
+    let combined: id = msg![env; prefix stringByAppendingString:after];
+    () = msg![env; this setString:combined];
+}
+
+- (NSUInteger)replaceOccurrencesOfString:(id)target withString:(id)replacement
+    options:(NSStringCompareOptions)options range:(NSRange)range {
+    let part = NSRange { location: range.location, length: range.length };
+    let source: id = msg![env; this substringWithRange:part];
+    let (updated, count) = string_by_replacing_occurrences_inner(env, source, target, replacement, options);
+    if count != 0 {
+        () = msg![env; this replaceCharactersInRange:range withString:updated];
+    }
+    count
+}
+
 - (())appendString:(id)a_string { // NSString*
     assert_ne!(a_string, nil);
     // TODO: this is inefficient? append in place instead
@@ -1388,7 +1407,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     let bytes: ConstPtr<u8> = bytes.cast();
     let length: NSUInteger = msg![env; data length];
     let new = msg![env; this initWithBytes:bytes length:length encoding:encoding];
-    log_dbg!("initWithData:encoding: {}", to_rust_string(env, new));
     new
 }
 
@@ -1406,8 +1424,11 @@ pub const CLASSES: ClassExports = objc_classes! {
              length:(NSUInteger)len
            encoding:(NSStringEncoding)encoding {
     // TODO: error handling
-    let slice = env.mem.bytes_at(bytes, len);
-    let host_object = StringHostObject::decode(Cow::Borrowed(slice), encoding);
+    let slice = if len == 0 { &[] } else { env.mem.bytes_at(bytes, len) };
+    let Some(host_object) = StringHostObject::decode(slice, encoding) else {
+        release(env, this);
+        return nil;
+    };
 
     *env.objc.borrow_mut(this) = host_object;
 
@@ -1431,59 +1452,28 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithContentsOfFile:(id)path { // NSString*
-    if path == nil {
-        return nil;
-    }
-    // TODO: avoid copy?
-    let path = to_rust_string(env, path);
-    let Ok(bytes) = env.fs.read(GuestPath::new(&path)) else {
-        return nil;
-    };
-    let len = bytes.len();
+    let data: id = msg_class![env; NSData dataWithContentsOfFile:path];
+    init_with_text_data(env, this, data, None, MutPtr::null())
+}
 
-    let encoding = if len > 1 && (bytes[..2] == [0xFE, 0xFF] || bytes[..2] == [0xFF, 0xFE]) {
-        NSUTF16StringEncoding
-    } else if len > 2 && bytes[..3] == [0xEF, 0xBB, 0xBF] {
-        NSUTF8StringEncoding
-    } else {
-        msg_class![env; NSString defaultCStringEncoding]
-    };
-
-    let host_object = StringHostObject::decode(Cow::Owned(bytes), encoding);
-    *env.objc.borrow_mut(this) = host_object;
-    this
+- (id)initWithContentsOfURL:(id)url {
+    let data: id = msg_class![env; NSData dataWithContentsOfURL:url];
+    init_with_text_data(env, this, data, None, MutPtr::null())
 }
 
 - (id)initWithContentsOfFile:(id)path // NSString*
                     encoding:(NSStringEncoding)encoding
                        error:(MutPtr<id>)error { // NSError**
-    // TODO: avoid copy?
-    let path = to_rust_string(env, path);
-    let Ok(bytes) = env.fs.read(GuestPath::new(&path)) else {
-        assert!(error.is_null()); // TODO: error handling
-        release(env, this);
-        return nil;
-    };
-
-    // TODO: error handling for encoding
-    let host_object = StringHostObject::decode(Cow::Owned(bytes), encoding);
-    *env.objc.borrow_mut(this) = host_object;
-    this
+    let data: id = msg_class![env; NSData dataWithContentsOfFile:path options:0u32 error:error];
+    init_with_text_data(env, this, data, Some(encoding), error)
 }
 
 - (id)initWithContentsOfURL:(id)url // NSURL*
                     encoding:(NSStringEncoding)encoding
                        error:(MutPtr<id>)error { // NSError**
-    let data: id = msg_class![env; NSData dataWithContentsOfURL:url];
-    if data == nil {
-        assert!(error.is_null()); // TODO: error handling
-        release(env, this);
-        return nil;
-    }
-    // TODO: error handling for encoding
-    msg![env; this initWithData:data encoding:encoding]
+    let data: id = msg_class![env; NSData dataWithContentsOfURL:url options:0u32 error:error];
+    init_with_text_data(env, this, data, Some(encoding), error)
 }
-
 - (bool)isAbsolutePath {
     // TODO: avoid copy?
     let path = to_rust_string(env, this);
@@ -1626,8 +1616,11 @@ pub const CLASSES: ClassExports = objc_classes! {
              length:(NSUInteger)len
            encoding:(NSStringEncoding)encoding {
     // TODO: error handling
-    let slice = env.mem.bytes_at(bytes, len);
-    let host_object = StringHostObject::decode(Cow::Borrowed(slice), encoding);
+    let slice = if len == 0 { &[] } else { env.mem.bytes_at(bytes, len) };
+    let Some(host_object) = StringHostObject::decode(slice, encoding) else {
+        release(env, this);
+        return nil;
+    };
 
     *env.objc.borrow_mut(this) = host_object;
 
@@ -1701,7 +1694,10 @@ pub(crate) fn encode_range(
     external: bool,
     limit: NSUInteger,
 ) -> (Vec<u8>, NSUInteger) {
-    let (units, _) = env.objc.borrow_mut::<StringHostObject>(string).convert_to_utf16_inplace();
+    let (units, _) = env
+        .objc
+        .borrow_mut::<StringHostObject>(string)
+        .convert_to_utf16_inplace();
     let start = range.location as usize;
     let Some(slice) = units.get(start..start + range.length as usize) else {
         return (Vec::new(), 0);
@@ -1717,13 +1713,29 @@ fn data_using_encoding_lossy_inner(
     lossy: bool,
 ) -> id {
     let length: NSUInteger = msg![env; this length];
-    let (bytes, count) = encode_range(env, this, NSRange { location: 0, length }, encoding,
-                                      if lossy { b'?' } else { 0 }, true, NSUInteger::MAX);
-    if count != length { return nil; }
-    if bytes.is_empty() { return msg_class![env; NSData data]; }
+    let (bytes, count) = encode_range(
+        env,
+        this,
+        NSRange {
+            location: 0,
+            length,
+        },
+        encoding,
+        if lossy { b'?' } else { 0 },
+        true,
+        NSUInteger::MAX,
+    );
+    if count != length {
+        return nil;
+    }
+    if bytes.is_empty() {
+        return msg_class![env; NSData data];
+    }
     let size = bytes.len() as NSUInteger;
     let ptr = env.mem.alloc(size);
-    env.mem.bytes_at_mut(ptr.cast(), size).copy_from_slice(&bytes);
+    env.mem
+        .bytes_at_mut(ptr.cast(), size)
+        .copy_from_slice(&bytes);
     msg_class![env; NSData dataWithBytesNoCopy:ptr length:size]
 }
 
@@ -1860,29 +1872,56 @@ where
         });
 }
 
-/// Helper function for `rangeOfString:options:` method
-/// Note: this implementation is linear
-fn is_match_at_position<F: Fn(u16, u16) -> bool>(
-    env: &mut Environment,
-    the_string: id,
-    search_string: id,
-    start: NSUInteger,
-    len: NSUInteger,
-    len_search: NSUInteger,
-    compare_fn: F,
-) -> bool {
-    (0..len_search).all(|j| {
-        let curr: NSUInteger = start + j;
-        if curr < len {
-            let a_c: u16 = msg![env; the_string characterAtIndex:curr];
-            let b_c: u16 = msg![env; search_string characterAtIndex:j];
-            compare_fn(a_c, b_c)
-        } else {
-            false
-        }
-    })
+fn string_units(env: &mut Environment, string: id) -> Utf16String {
+    if let Some(object) = env
+        .objc
+        .get_host_object(string)
+        .and_then(|host| host.as_any().downcast_ref::<StringHostObject>())
+    {
+        return object.iter_code_units().collect();
+    }
+    // Guest subclasses can implement the two NSString primitives themselves.
+    let length: NSUInteger = msg![env; string length];
+    (0..length)
+        .map(|index| {
+            let unit: u16 = msg![env; string characterAtIndex:index];
+            unit
+        })
+        .collect()
 }
 
+// NSString ranges count UTF-16 code units, including unpaired surrogates.
+// Search only within the supplied range so anchoring works at either end.
+fn find_units(source: &[u16], target: &[u16], options: NSStringCompareOptions) -> Option<usize> {
+    if target.is_empty() || target.len() > source.len() {
+        return None;
+    }
+    let matches = |candidate: &[u16]| {
+        if options & NSCaseInsensitiveSearch == 0 {
+            return candidate == target;
+        }
+        candidate.iter().zip(target).all(|(&a, &b)| {
+            a == b
+                || match (char::from_u32(a.into()), char::from_u32(b.into())) {
+                    (Some(a), Some(b)) => a.to_lowercase().eq(b.to_lowercase()),
+                    _ => false,
+                }
+        })
+    };
+    let backwards = options & NSBackwardsSearch != 0;
+    if options & NSAnchoredSearch != 0 {
+        let index = if backwards {
+            source.len() - target.len()
+        } else {
+            0
+        };
+        matches(&source[index..index + target.len()]).then_some(index)
+    } else if backwards {
+        source.windows(target.len()).rposition(matches)
+    } else {
+        source.windows(target.len()).position(matches)
+    }
+}
 /// Helper function for shared `doubleValue` and `floatValue` implementations.
 fn float_value_common<F: std::str::FromStr + Default>(env: &mut Environment, string: id) -> F {
     let st = to_rust_string(env, string);
@@ -2116,53 +2155,41 @@ fn string_by_replacing_occurrences_inner(
     target: id,      // NSString *
     replacement: id, // NSString *
     options: NSStringCompareOptions,
-) -> id {
-    // TODO: support foreign subclasses (perhaps via a helper function that
-    // copies the string first)
-    let mut main_iter = env
-        .objc
-        .borrow::<StringHostObject>(source)
-        .iter_code_units();
-    let target_iter = env
-        .objc
-        .borrow::<StringHostObject>(target)
-        .iter_code_units();
-    let replacement_iter = env
-        .objc
-        .borrow::<StringHostObject>(replacement)
-        .iter_code_units();
-
-    // Zero-length target case
-    if target_iter.clone().next().is_none() {
-        let res = msg![env; source copy];
-        return autorelease(env, res);
-    }
-
-    let case_insensitive = match options {
-        0 => false, // No options mean literal match
-        NSCaseInsensitiveSearch => true,
-        _ => unimplemented!(),
-    };
-
-    let mut result: Utf16String = Vec::new();
-    loop {
-        if let Some(new_main_iter) = main_iter.strip_prefix(&target_iter, case_insensitive) {
-            // matched target, replace it
-            result.extend(replacement_iter.clone());
-            main_iter = new_main_iter;
+) -> (id, NSUInteger) {
+    let units = string_units(env, source);
+    let target = string_units(env, target);
+    let replacement = string_units(env, replacement);
+    let mut part = units.as_slice();
+    let mut result = Vec::with_capacity(units.len());
+    let backwards = options & NSBackwardsSearch != 0;
+    let mut count = 0;
+    while let Some(index) = find_units(part, &target, options) {
+        let end = index + target.len();
+        if backwards {
+            result.extend(part[end..].iter().rev().copied());
+            result.extend(replacement.iter().rev().copied());
+            part = &part[..index];
         } else {
-            // no match, copy as normal
-            match main_iter.next() {
-                Some(cur) => result.push(cur),
-                None => break,
-            }
+            result.extend_from_slice(&part[..index]);
+            result.extend_from_slice(&replacement);
+            part = &part[end..];
         }
+        count += 1;
     }
-
+    if count == 0 {
+        let copy = msg![env; source copy];
+        return (autorelease(env, copy), 0);
+    }
+    if backwards {
+        result.extend(part.iter().rev().copied());
+        result.reverse();
+    } else {
+        result.extend_from_slice(part);
+    }
     // TODO: For a foreign subclass of NSString, do we have to return that
     // subclass? The signature implies this isn't the case and it's probably not
     // worth the effort, but it's an interesting question.
     let result_ns_string = msg_class![env; _touchHLE_NSString alloc];
     *env.objc.borrow_mut(result_ns_string) = StringHostObject::Utf16(result);
-    autorelease(env, result_ns_string)
+    (autorelease(env, result_ns_string), count)
 }

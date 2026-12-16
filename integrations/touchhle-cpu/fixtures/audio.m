@@ -23,7 +23,8 @@ typedef struct { UInt32 mNumberBuffers; AudioBuffer mBuffers[1]; } AudioBufferLi
 enum { kAudioFileReadPermission=1, kAudioFormatMPEGLayer3=0x2e6d7033, kAudioFormatLinearPCM=0x6c70636d,
     kAudioFormatFlagIsSignedInteger=4, kAudioFormatFlagIsPacked=8, kAudioFilePropertyDataFormat=0x64666d74,
     kAudioFilePropertyAudioDataPacketCount=0x70636e74, kAudioFilePropertyPacketSizeUpperBound=0x706b7562,
-    kExtAudioFileProperty_ClientDataFormat=0x63666d74, eofErr=-39 };
+    kExtAudioFileProperty_ClientDataFormat=0x63666d74,
+    kExtAudioFileProperty_FileLengthFrames=0x2366726d, eofErr=-39 };
 extern void *CFRunLoopGetCurrent(void);
 extern id kCFRunLoopCommonModes, NSDefaultRunLoopMode;
 extern OSStatus AudioFileOpenURL(CFURLRef,signed char,UInt32,AudioFileID *);
@@ -41,6 +42,7 @@ extern OSStatus AudioQueueReset(AudioQueueRef);
 extern OSStatus AudioQueueStop(AudioQueueRef,bool);
 extern OSStatus AudioQueueDispose(AudioQueueRef,bool);
 extern OSStatus ExtAudioFileOpenURL(CFURLRef,ExtAudioFileRef *);
+extern OSStatus ExtAudioFileGetProperty(ExtAudioFileRef,UInt32,UInt32 *,void *);
 extern OSStatus ExtAudioFileSetProperty(ExtAudioFileRef,UInt32,UInt32,const void *);
 extern OSStatus ExtAudioFileRead(ExtAudioFileRef,UInt32 *,AudioBufferList *);
 extern OSStatus ExtAudioFileDispose(ExtAudioFileRef);
@@ -215,6 +217,13 @@ int main(void) {
 
     ExtAudioFileRef ext = NULL;
     CHECK(ExtAudioFileOpenURL((CFURLRef)url, &ext) == 0);
+    int64_t frameCount = -1;
+    size = 4;
+    CHECK(ExtAudioFileGetProperty(ext,kExtAudioFileProperty_FileLengthFrames,&size,&frameCount)==-66562);
+    CHECK(frameCount==-1);
+    size = sizeof(frameCount);
+    CHECK(ExtAudioFileGetProperty(ext,kExtAudioFileProperty_FileLengthFrames,&size,&frameCount)==0);
+    CHECK(size==sizeof(frameCount) && frameCount==12*1152);
     AudioStreamBasicDescription pcm = {44100, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, 4, 1, 4, 2, 16, 0};
     CHECK(ExtAudioFileSetProperty(ext, kExtAudioFileProperty_ClientDataFormat, sizeof(pcm), &pcm) == 0);
     unsigned char samples[60000];
@@ -235,9 +244,15 @@ int main(void) {
     AudioServicesPlaySystemSound(sound);
     pump(0.7); CHECK(sound_completions == 1);
     CHECK(AudioServicesDisposeSystemSoundID(sound) == 0);
-    AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL];
+    id playbackError = (id)0x10;
+    AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&playbackError];
+    CHECK(playbackError==nil);
     CHECK(player != nil && [player prepareToPlay] && [player play]);
     pump(0.7); [player stop]; [player release];
+    playbackError = (id)0x10;
+    player = [[AVAudioPlayer alloc] initWithData:data error:&playbackError];
+    CHECK(player!=nil && playbackError==nil);
+    [player release];
     CHECK(AudioFileClose(file) == 0);
     [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
     CHECK([[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL] == nil);
@@ -256,6 +271,9 @@ int main(void) {
     CHECK(format.mFormatID==kAudioFormatMPEGLayer3 && format.mFramesPerPacket==576 && format.mSampleRate==22050 && format.mChannelsPerFrame==1);
     CHECK(AudioFileClose(file)==0);
     CHECK(ExtAudioFileOpenURL((CFURLRef)url,&ext)==0);
+    size=sizeof(frameCount);
+    CHECK(ExtAudioFileGetProperty(ext,kExtAudioFileProperty_FileLengthFrames,&size,&frameCount)==0);
+    CHECK(frameCount==12*576);
     pcm.mSampleRate=22050; pcm.mChannelsPerFrame=1; pcm.mBytesPerPacket=2; pcm.mBytesPerFrame=2;
     CHECK(ExtAudioFileSetProperty(ext,kExtAudioFileProperty_ClientDataFormat,sizeof(pcm),&pcm)==0);
     frames=15000; output.mBuffers[0].mDataByteSize=sizeof(samples);

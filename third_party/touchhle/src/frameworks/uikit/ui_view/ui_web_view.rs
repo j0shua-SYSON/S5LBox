@@ -213,11 +213,7 @@ fn draw(env: &mut Environment, this: id, rect: CGRect) {
 
 fn file_html(env: &mut Environment, request: id) -> Result<String, NSInteger> {
     let url: id = msg![env; request URL];
-    let file: bool = msg![env; url isFileURL];
-    if !file {
-        return Err(-1002);
-    }
-    let path = ns_url::to_rust_path(env, url);
+    let path = ns_url::to_rust_path(env, url).ok_or(-1002)?;
     if env.fs.size(&path).map_err(|_| -1100)? > markup::MAX_BYTES as u64 {
         return Err(-1103);
     }

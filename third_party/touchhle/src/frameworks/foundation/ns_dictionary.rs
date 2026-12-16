@@ -448,7 +448,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
-    let path = ns_url::to_rust_path(env, url);
+    let Some(path) = ns_url::to_rust_path(env, url) else { return nil; };
     deserialize_plist_from_file(env, &path, /* array_expected: */ false)
 }
 
@@ -583,7 +583,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
-    let path = ns_url::to_rust_path(env, url);
+    let Some(path) = ns_url::to_rust_path(env, url) else { return nil; };
     let tmp = deserialize_plist_from_file(env, &path, /* array_expected: */ false);
     if tmp == nil {
         return nil;

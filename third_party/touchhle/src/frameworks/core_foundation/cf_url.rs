@@ -12,8 +12,7 @@ use super::cf_allocator::{kCFAllocatorDefault, CFAllocatorRef};
 use super::CFIndex;
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::cf_string::{
-    kCFStringEncodingASCII, CFStringConvertEncodingToNSStringEncoding, CFStringEncoding,
-    CFStringRef,
+    CFStringConvertEncodingToNSStringEncoding, CFStringEncoding, CFStringRef,
 };
 use crate::frameworks::foundation::ns_string::{
     get_static_str, to_rust_string, NSUTF8StringEncoding,
@@ -39,21 +38,19 @@ pub fn CFURLGetFileSystemRepresentation(
     buffer: MutPtr<u8>,
     buffer_size: CFIndex,
 ) -> bool {
-    if resolve_against_base {
-        // this function usually called to resolve resources from the main
-        // bundle
-        // thus, the url should already be an absolute path name
-        // TODO: use absoluteURL instead once implemented
-        let path = msg![env; url path];
-        // TODO: avoid copy
-        assert!(to_rust_string(env, path).starts_with('/'));
+    if url.is_null() || buffer.is_null() || buffer_size <= 0 || !msg![env; url isFileURL] {
+        return false;
     }
-    let buffer_size: NSUInteger = buffer_size.try_into().unwrap();
-
-    msg![env; url getFileSystemRepresentation:buffer
-                                    maxLength:buffer_size]
+    let base: id = msg![env; url baseURL];
+    let path: id = if !resolve_against_base && !base.is_null() {
+        let relative: id = msg![env; url relativeString];
+        let relative: id = msg_class![env; NSURL URLWithString:relative];
+        msg![env; relative path]
+    } else {
+        msg![env; url path]
+    };
+    msg![env; path getFileSystemRepresentation:buffer maxLength:(buffer_size as NSUInteger)]
 }
-
 pub fn CFURLCreateFromFileSystemRepresentation(
     env: &mut Environment,
     allocator: CFAllocatorRef,
@@ -63,7 +60,10 @@ pub fn CFURLCreateFromFileSystemRepresentation(
 ) -> CFURLRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
 
-    let buffer_size: NSUInteger = buffer_size.try_into().unwrap();
+    if buffer.is_null() || buffer_size <= 0 {
+        return Ptr::null();
+    }
+    let buffer_size = buffer_size as NSUInteger;
 
     let string: id = msg_class![env; NSString alloc];
     let string: id = msg![env; string initWithBytes:buffer
@@ -85,31 +85,31 @@ fn CFURLCreateWithBytes(
     base_url: CFURLRef,
 ) -> CFURLRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(encoding, kCFStringEncodingASCII); // TODO
-    assert!(base_url.is_null()); // TODO
-
-    // TODO: interpret percent escape sequences using encoding as well
-    let encoding = CFStringConvertEncodingToNSStringEncoding(env, encoding);
-    let length: NSUInteger = length.try_into().unwrap();
-
-    if length == 0 {
+    if url_bytes.is_null() || length <= 0 {
         return Ptr::null();
     }
+    let encoding = CFStringConvertEncodingToNSStringEncoding(env, encoding);
+    let length = length as NSUInteger;
 
     let string: id = msg_class![env; NSString alloc];
     let string: id = msg![env; string initWithBytes:url_bytes
                                              length:length
                                            encoding:encoding];
 
-    assert!(!to_rust_string(env, string).contains("://")); // TODO
-
-    // Assume file URL case here
+    if string.is_null() {
+        return Ptr::null();
+    }
+    let text = to_rust_string(env, string);
     let url: id = msg_class![env; NSURL alloc];
-    let res = msg![env; url initFileURLWithPath:string];
+    // Some legacy callers pass an unescaped POSIX path instead of a URL.
+    let res = if base_url.is_null() && !text.contains(':') {
+        msg![env; url initFileURLWithPath:string]
+    } else {
+        msg![env; url initWithString:string relativeToURL:base_url]
+    };
     release(env, string);
     res
 }
-
 fn CFURLCreateWithFileSystemPath(
     env: &mut Environment,
     allocator: CFAllocatorRef,
@@ -130,11 +130,27 @@ fn CFURLCreateWithString(
     base_url: CFURLRef,
 ) -> CFURLRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert!(base_url.is_null()); // TODO
     let url: id = msg_class![env; NSURL alloc];
-    msg![env; url initWithString:url_string]
+    msg![env; url initWithString:url_string relativeToURL:base_url]
 }
 
+fn CFURLGetString(env: &mut Environment, url: CFURLRef) -> CFStringRef {
+    msg![env; url relativeString]
+}
+
+fn CFURLGetBaseURL(env: &mut Environment, url: CFURLRef) -> CFURLRef {
+    msg![env; url baseURL]
+}
+
+fn CFURLCopyAbsoluteURL(env: &mut Environment, url: CFURLRef) -> CFURLRef {
+    let absolute: id = msg![env; url absoluteURL];
+    msg![env; absolute copy]
+}
+
+fn CFURLCopyScheme(env: &mut Environment, url: CFURLRef) -> CFStringRef {
+    let scheme: id = msg![env; url scheme];
+    msg![env; scheme copy]
+}
 pub fn CFURLCopyPathExtension(env: &mut Environment, url: CFURLRef) -> CFStringRef {
     let path = msg![env; url path];
     let ext = msg![env; path pathExtension];
@@ -200,6 +216,10 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFURLCreateWithBytes(_, _, _, _, _)),
     export_c_func!(CFURLCreateWithFileSystemPath(_, _, _, _)),
     export_c_func!(CFURLCreateWithString(_, _, _)),
+    export_c_func!(CFURLGetString(_)),
+    export_c_func!(CFURLGetBaseURL(_)),
+    export_c_func!(CFURLCopyAbsoluteURL(_)),
+    export_c_func!(CFURLCopyScheme(_)),
     export_c_func!(CFURLCopyPathExtension(_)),
     export_c_func!(CFURLCopyFileSystemPath(_, _)),
     export_c_func!(CFURLCreateCopyAppendingPathComponent(_, _, _, _)),

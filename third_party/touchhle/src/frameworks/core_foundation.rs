@@ -47,6 +47,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         cf_allocator::CONSTANTS,
         cf_binary_heap::CONSTANTS,
         cf_bundle::CONSTANTS,
+        cf_array::CONSTANTS,
         cf_dictionary::CONSTANTS,
         cf_locale::CONSTANTS,
         cf_number::CONSTANTS,

@@ -82,9 +82,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)initWithContentsOfURL:(id)url // NSURL*
                       error:(MutPtr<id>)out_error { // NSError**
-    let path: id = msg![env; url path];
-    let path_str = ns_string::to_rust_string(env, path);
-    log_dbg!("[(AVAudioPlayer*){:?} initWithContentsOfURL:{:?} {} outError:{:?}]", this, url, path_str, out_error);
+    log_dbg!("[(AVAudioPlayer*){:?} initWithContentsOfURL:{:?} outError:{:?}]", this, url, out_error);
 
     retain(env, url);
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).audio_file_url = url;
@@ -93,6 +91,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     let tmp_afi_ptr: MutPtr<AudioFileID> = env.mem.alloc(guest_size_of::<AudioFileID>()).cast();
     let status = AudioFileOpenURL(env, url, kAudioFileReadPermission, 0, tmp_afi_ptr) as NSInteger;
     if status == 0 {
+        // Some clients check the out parameter even after a successful open.
+        if !out_error.is_null() { env.mem.write(out_error, nil); }
         let audio_file_id = env.mem.read(tmp_afi_ptr);
         env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).audio_file_id = Some(audio_file_id);
     }
@@ -125,6 +125,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     match guest_audio_file_read_from_vec(env, data_vec) {
         Ok(audio_file_id) => {
+            if !out_error.is_null() { env.mem.write(out_error, nil); }
             assert!(env.objc.borrow::<AVAudioPlayerHostObject>(this).audio_file_id.is_none());
             env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).audio_file_id = Some(audio_file_id);
             this
