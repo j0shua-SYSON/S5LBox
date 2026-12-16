@@ -7,7 +7,7 @@
 
 use super::mutex::pthread_mutex_t;
 use crate::dyld::FunctionExports;
-use crate::libc::errno::{EINVAL, ETIMEDOUT};
+use crate::libc::errno::{EBUSY, EINVAL, ETIMEDOUT};
 use crate::libc::pthread::mutex::pthread_mutex_unlock;
 use crate::mem::{ConstPtr, MutPtr, Ptr, SafeRead};
 use crate::{export_c_func, Environment};
@@ -77,6 +77,7 @@ impl State {
     }
 }
 
+#[derive(Default)]
 pub struct CondHostObject {
     pub(crate) waiting: VecDeque<ThreadId>,
     pub(crate) waking: VecDeque<ThreadId>,
@@ -84,32 +85,45 @@ pub struct CondHostObject {
     pub(crate) timed_out: HashSet<ThreadId>,
 }
 
+impl CondHostObject {
+    fn busy(&self) -> bool {
+        !self.waiting.is_empty() || !self.waking.is_empty() || !self.timed_out.is_empty()
+    }
+}
+
 pub fn pthread_cond_init(
     env: &mut Environment,
     cond: MutPtr<pthread_cond_t>,
     attr: ConstPtr<pthread_condattr_t>,
 ) -> i32 {
-    assert!(attr.is_null());
+    if cond.is_null() || !attr.is_null() {
+        return EINVAL;
+    }
+    // Guest allocators can reuse an address without destroying an idle
+    // condition first. Never discard waiters still reacquiring their mutex.
+    if State::get(env)
+        .condition_variables
+        .get(&cond)
+        .is_some_and(CondHostObject::busy)
+    {
+        return EBUSY;
+    }
     let opaque = pthread_cond_t {
         magic: MAGIC_COND,
         _unused: [0; 6],
     };
     env.mem.write(cond, opaque);
 
-    assert!(!State::get(env).condition_variables.contains_key(&cond));
-    State::get_mut(env).condition_variables.insert(
-        cond,
-        CondHostObject {
-            waiting: VecDeque::new(),
-            waking: VecDeque::new(),
-            curr_mutex: None,
-            timed_out: Default::default(),
-        },
-    );
+    State::get_mut(env)
+        .condition_variables
+        .insert(cond, CondHostObject::default());
     0 // success
 }
 
 fn check_or_register_cond(env: &mut Environment, cond: MutPtr<pthread_cond_t>) -> Result<(), i32> {
+    if cond.is_null() {
+        return Err(EINVAL);
+    }
     let magic: u32 = env.mem.read(cond.cast());
     // This is a statically-initialized cond, we need to register it, and
     // change the magic number in the process.
@@ -118,9 +132,11 @@ fn check_or_register_cond(env: &mut Environment, cond: MutPtr<pthread_cond_t>) -
             "Detected statically-initialized cond at {:?}, registering.",
             cond
         );
-        pthread_cond_init(env, cond, Ptr::null());
-        Ok(())
-    } else if magic == MAGIC_COND {
+        match pthread_cond_init(env, cond, Ptr::null()) {
+            0 => Ok(()),
+            err => Err(err),
+        }
+    } else if magic == MAGIC_COND && State::get(env).condition_variables.contains_key(&cond) {
         Ok(())
     } else {
         Err(EINVAL)
@@ -274,11 +290,11 @@ pub fn pthread_cond_destroy(env: &mut Environment, cond: MutPtr<pthread_cond_t>)
             return e;
         }
     };
-    let old_object = State::get_mut(env)
-        .condition_variables
-        .remove(&cond)
-        .unwrap();
-    assert!(old_object.waiting.is_empty() && old_object.waking.is_empty());
+    if State::get(env).condition_variables[&cond].busy() {
+        return EBUSY;
+    }
+    State::get_mut(env).condition_variables.remove(&cond);
+    env.mem.write(cond.cast(), 0u32);
     0 // success
 }
 

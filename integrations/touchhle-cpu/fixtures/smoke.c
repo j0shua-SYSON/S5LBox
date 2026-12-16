@@ -154,7 +154,9 @@ static int worker_finished;
 
 static void *hold_wait_mutex(void *arg) {
     CHECK(pthread_mutex_lock(&wait_mutex) == 0);
+    CHECK(pthread_cond_destroy(&wait_cond) == EBUSY);
     if (arg) CHECK(pthread_cond_signal(&wait_cond) == 0);
+    CHECK(pthread_cond_init(&wait_cond, NULL) == EBUSY);
     usleep(80000); /* Keep the mutex past the waiter's 20 ms deadline. */
     worker_finished = 1;
     CHECK(pthread_mutex_unlock(&wait_mutex) == 0);
@@ -204,6 +206,11 @@ static void condition_smoke(void) {
             if (!created) CHECK(pthread_join(worker, NULL) == 0);
         }
     }
+    CHECK(pthread_cond_destroy(&wait_cond) == 0);
+    CHECK(pthread_cond_signal(&wait_cond) == EINVAL);
+    CHECK(pthread_cond_init(&wait_cond, NULL) == 0);
+    CHECK(pthread_cond_init(&wait_cond, NULL) == 0);
+    CHECK(pthread_cond_signal(&wait_cond) == 0);
     CHECK(pthread_cond_destroy(&wait_cond) == 0);
     CHECK(pthread_mutex_destroy(&wait_mutex) == 0);
 }
