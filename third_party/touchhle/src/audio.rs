@@ -17,7 +17,7 @@ pub mod openal;
 mod symphonia_formats;
 
 pub use ima4::decode_ima4;
-pub use symphonia_formats::{read_mp3, Mp3Decoder};
+pub use symphonia_formats::{read_packet_file, PacketDecoder};
 
 use crate::fs::{Fs, GuestPath};
 use std::io::Cursor;
@@ -31,6 +31,7 @@ pub enum AudioFileOpenError {
 #[derive(Debug)]
 pub enum AudioFormat {
     Mp3,
+    Aac,
     LinearPcm {
         is_float: bool,
         is_little_endian: bool,
@@ -50,10 +51,10 @@ pub struct AudioDescription {
     pub bits_per_channel: u32,
 }
 
-pub struct AudioFile(AudioFileInner);
+pub struct AudioFile(AudioFileInner, Option<[u8; 4]>);
 enum AudioFileInner {
     Wave(hound::WavReader<Cursor<Vec<u8>>>),
-    Mp3(symphonia_formats::Mp3File),
+    Encoded(symphonia_formats::PacketFile),
     Symphonia(symphonia_formats::SymphoniaDecodedToPcm),
 }
 
@@ -80,6 +81,15 @@ impl AudioFile {
     }
 
     pub fn read_from_vec(bytes: Vec<u8>) -> Result<Self, AudioFileOpenError> {
+        let container = match (bytes.get(..4), bytes.get(4..8), bytes.get(8..12)) {
+            (Some(b"caff"), _, _) => Some(*b"caff"),
+            (Some(b"RIFF"), _, Some(b"WAVE")) => Some(*b"WAVE"),
+            (Some(b"FORM"), _, Some(b"AIFF")) => Some(*b"AIFF"),
+            (Some(b"FORM"), _, Some(b"AIFC")) => Some(*b"AIFC"),
+            (_, Some(b"ftyp"), Some(b"M4A ")) => Some(*b"m4af"),
+            (_, Some(b"ftyp"), _) => Some(*b"mp4f"),
+            _ => None,
+        };
         // WavReader::new() consume the reader (in this case, a Cursor)
         // passed to it. This is a bit annoying considering we don't know
         // which is appropriate for the file. This is worked around here by
@@ -87,11 +97,16 @@ impl AudioFile {
         // format, then recreating the reader if that works.
         if hound::WavReader::new(Cursor::new(&bytes)).is_ok() {
             let reader = hound::WavReader::new(Cursor::new(bytes)).unwrap();
-            Ok(AudioFile(AudioFileInner::Wave(reader)))
-        } else if let Ok(mp3) = read_mp3(&bytes) {
-            Ok(AudioFile(AudioFileInner::Mp3(mp3)))
+            Ok(AudioFile(AudioFileInner::Wave(reader), container))
+        } else if let Ok(packets) = read_packet_file(&bytes) {
+            let kind = if packets.aac_config.is_some() {
+                container
+            } else {
+                Some(*b"MPG3")
+            };
+            Ok(AudioFile(AudioFileInner::Encoded(packets), kind))
         } else if let Ok(pcm) = symphonia_formats::decode_symphonia_to_pcm(Cursor::new(bytes)) {
-            Ok(AudioFile(AudioFileInner::Symphonia(pcm)))
+            Ok(AudioFile(AudioFileInner::Symphonia(pcm), container))
         } else {
             Err(AudioFileOpenError::FileDecodeError)
         }
@@ -99,9 +114,13 @@ impl AudioFile {
 
     pub fn audio_description(&self) -> AudioDescription {
         match self.0 {
-            AudioFileInner::Mp3(ref file) => AudioDescription {
+            AudioFileInner::Encoded(ref file) => AudioDescription {
                 sample_rate: file.sample_rate.into(),
-                format: AudioFormat::Mp3,
+                format: if file.aac_config.is_some() {
+                    AudioFormat::Aac
+                } else {
+                    AudioFormat::Mp3
+                },
                 bytes_per_packet: 0,
                 frames_per_packet: file.frames_per_packet,
                 channels_per_frame: file.channels,
@@ -165,9 +184,20 @@ impl AudioFile {
         ((bytes_per_packet / frames_per_packet) / channels_per_frame).into()
     }
 
+    pub fn container_type(&self) -> Option<[u8; 4]> {
+        self.1
+    }
+
+    pub fn magic_cookie(&self) -> Option<&[u8]> {
+        match &self.0 {
+            AudioFileInner::Encoded(file) => file.aac_config.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn byte_count(&self) -> u64 {
         match self.0 {
-            AudioFileInner::Mp3(ref file) => file.bytes.len() as u64,
+            AudioFileInner::Encoded(ref file) => file.bytes.len() as u64,
             AudioFileInner::Wave(ref wave_reader) => {
                 let sample_count = wave_reader.len(); // position-independent
                 u64::from(sample_count) * self.bytes_per_sample()
@@ -181,7 +211,7 @@ impl AudioFile {
 
     pub fn packet_count(&self) -> u64 {
         match self.0 {
-            AudioFileInner::Mp3(ref file) => file.packets.len() as u64,
+            AudioFileInner::Encoded(ref file) => file.packets.len() as u64,
             AudioFileInner::Wave(_)
             | AudioFileInner::Symphonia(symphonia_formats::SymphoniaDecodedToPcm { .. }) => {
                 // never variable-size
@@ -202,7 +232,7 @@ impl AudioFile {
 
     pub fn packet_size_upper_bound(&self) -> u32 {
         match &self.0 {
-            AudioFileInner::Mp3(file) => file
+            AudioFileInner::Encoded(file) => file
                 .packets
                 .iter()
                 .map(|p| p.len() as u32)
@@ -223,7 +253,7 @@ impl AudioFile {
         if start >= self.packet_count() || count == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        if let AudioFileInner::Mp3(file) = &self.0 {
+        if let AudioFileInner::Encoded(file) = &self.0 {
             let mut bytes = Vec::new();
             let mut ranges = Vec::new();
             for packet in file
@@ -255,12 +285,12 @@ impl AudioFile {
     }
 
     /// PCM conversion for APIs that explicitly consume decoded sample frames.
-    /// Audio File Services itself continues to expose encoded MP3 packets.
-    pub fn decoded_mp3(&self) -> Result<Option<Self>, ()> {
-        if let AudioFileInner::Mp3(file) = &self.0 {
-            let mut decoder = Mp3Decoder::new()?;
+    /// Audio File Services itself continues to expose compressed packets.
+    pub fn decoded_pcm(&self) -> Result<Option<Self>, ()> {
+        if let AudioFileInner::Encoded(file) = &self.0 {
+            let mut decoder = PacketDecoder::new(file.aac_config.as_deref())?;
             let pcm = decoder.decode(file.packets.iter().map(|p| &file.bytes[p.clone()]))?;
-            Ok(Some(Self(AudioFileInner::Symphonia(pcm))))
+            Ok(Some(Self(AudioFileInner::Symphonia(pcm), self.1)))
         } else {
             Ok(None)
         }
@@ -273,7 +303,7 @@ impl AudioFile {
             return Ok(0);
         }
         match self.0 {
-            AudioFileInner::Mp3(ref file) => {
+            AudioFileInner::Encoded(ref file) => {
                 let bytes = &file.bytes[offset as usize..];
                 let count = buffer.len().min(bytes.len());
                 buffer[..count].copy_from_slice(&bytes[..count]);
@@ -337,5 +367,51 @@ impl AudioFile {
             ..
         } = self.audio_description();
         self.packet_count() as f64 * frames_per_packet as f64 / sample_rate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aac_file_keeps_access_units_until_a_pcm_client_requests_samples() {
+        // Three silent stereo AAC-LC frames, as delivered by the container reader.
+        let data = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+        let mut file = AudioFile(
+            AudioFileInner::Encoded(symphonia_formats::PacketFile {
+                aac_config: Some(Box::new([0x12, 0x10])),
+                bytes: data.repeat(3),
+                packets: vec![0..6, 6..12, 12..18],
+                sample_rate: 44100,
+                channels: 2,
+                frames_per_packet: 1024,
+            }),
+            Some(*b"m4af"),
+        );
+        let format = file.audio_description();
+        assert!(matches!(format.format, AudioFormat::Aac));
+        assert_eq!(format.bytes_per_packet, 0);
+        assert_eq!(format.frames_per_packet, 1024);
+        assert_eq!(file.magic_cookie().unwrap(), &[0x12, 0x10]);
+        assert_eq!(file.packet_size_upper_bound(), 6);
+        assert_eq!(file.read_packets(0, 3, 5).unwrap(), (vec![], vec![]));
+        assert_eq!(
+            file.read_packets(1, 3, 11).unwrap(),
+            (data.to_vec(), vec![0..6])
+        );
+        assert_eq!(
+            file.read_packets(1, 3, 12).unwrap(),
+            (data.repeat(2), vec![0..6, 6..12])
+        );
+
+        let mut pcm = file.decoded_pcm().unwrap().unwrap();
+        assert_eq!(pcm.packet_count(), 3072);
+        assert_eq!(pcm.byte_count(), 3072 * 4);
+        assert_eq!(pcm.estimated_duration(), file.estimated_duration());
+        let mut bytes = [0xff; 128];
+        assert_eq!(pcm.read_bytes(0, &mut bytes).unwrap(), bytes.len());
+        assert_eq!(bytes, [0; 128]);
+        assert_eq!(file.packet_count(), 3);
     }
 }

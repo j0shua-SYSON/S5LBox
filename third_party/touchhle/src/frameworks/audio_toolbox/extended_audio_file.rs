@@ -206,7 +206,7 @@ fn ExtAudioFileSetProperty(
         .audio_files
         .get(&guest_audio_file)
         .unwrap();
-    let Ok(decoded) = other_host_object.audio_file.decoded_mp3() else {
+    let Ok(decoded) = other_host_object.audio_file.decoded_pcm() else {
         return -50;
     };
     let audio_desc = AudioStreamBasicDescription::from_audio_description(

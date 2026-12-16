@@ -41,6 +41,9 @@ extern OSStatus AudioQueuePause(AudioQueueRef);
 extern OSStatus AudioQueueReset(AudioQueueRef);
 extern OSStatus AudioQueueStop(AudioQueueRef,bool);
 extern OSStatus AudioQueueDispose(AudioQueueRef,bool);
+extern OSStatus AudioQueueSetProperty(AudioQueueRef,UInt32,const void *,UInt32);
+extern OSStatus AudioQueueGetPropertySize(AudioQueueRef,UInt32,UInt32 *);
+extern OSStatus AudioQueueGetProperty(AudioQueueRef,UInt32,void *,UInt32 *);
 extern OSStatus ExtAudioFileOpenURL(CFURLRef,ExtAudioFileRef *);
 extern OSStatus ExtAudioFileGetProperty(ExtAudioFileRef,UInt32,UInt32 *,void *);
 extern OSStatus ExtAudioFileSetProperty(ExtAudioFileRef,UInt32,UInt32,const void *);
@@ -281,6 +284,35 @@ int main(void) {
     CHECK(output.mBuffers[0].mDataByteSize==frames*2);
     CHECK(ExtAudioFileDispose(ext)==0);
     [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    // A stereo AAC-LC channel pair with zero spectral coefficients. Raw
+    // access units require packet descriptions and a decoder configuration.
+    static const unsigned char silent[] = {0x21,0x10,0x04,0x60,0x8c,0x1c};
+    static const unsigned char config[] = {0x12,0x10};
+    const UInt32 cookie = 0x61716d63;
+    AudioStreamBasicDescription aac = {44100,0x61616320,2,0,1024,0,2,0,0};
+    int initial = completions;
+    CHECK(AudioQueueNewOutput(&aac,completed,NULL,CFRunLoopGetCurrent(),kCFRunLoopCommonModes,0,&queue)==0);
+    CHECK(AudioQueueSetProperty(queue,cookie,config,1)!=0);
+    CHECK(AudioQueueSetProperty(queue,cookie,config,sizeof(config))==0);
+    size=0;
+    CHECK(AudioQueueGetPropertySize(queue,cookie,&size)==0 && size==sizeof(config));
+    unsigned char actual[2]={0};
+    CHECK(AudioQueueGetProperty(queue,cookie,actual,&size)==0 && !memcmp(actual,config,sizeof(config)));
+    for (int i=0;i<2;i++) {
+        CHECK(AudioQueueAllocateBufferWithPacketDescriptions(queue,24,4,&buffers[i])==0);
+        for (int p=0;p<4;p++) {
+            memcpy((unsigned char *)buffers[i]->mAudioData+p*sizeof(silent),silent,sizeof(silent));
+            buffers[i]->mPacketDescriptions[p]=(AudioStreamPacketDescription){p*sizeof(silent),0,sizeof(silent)};
+        }
+        buffers[i]->mAudioDataByteSize=24;
+        CHECK(AudioQueueEnqueueBuffer(queue,buffers[i],0,NULL)!=0);
+        buffers[i]->mPacketDescriptionCount=4;
+        CHECK(AudioQueueEnqueueBuffer(queue,buffers[i],0,NULL)==0);
+    }
+    CHECK(AudioQueueStart(queue,NULL)==0);
+    pump(0.55);
+    CHECK(completions==initial+2);
+    CHECK(AudioQueueDispose(queue,true)==0);
     printf("S5LBOX-HLE-AUDIO %s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     [pool drain]; return failures ? 1 : 0;
 }

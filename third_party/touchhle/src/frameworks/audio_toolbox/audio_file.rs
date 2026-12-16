@@ -10,7 +10,7 @@ use crate::audio; // Keep this module namespaced to avoid confusion
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::carbon_core::{eofErr, OSStatus};
 use crate::frameworks::core_audio_types::{
-    debug_fourcc, fourcc, AudioStreamBasicDescription, AudioStreamPacketDescription,
+    fourcc, AudioStreamBasicDescription, AudioStreamPacketDescription,
 };
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
 use crate::frameworks::foundation::ns_url::to_rust_path;
@@ -70,8 +70,8 @@ pub const kAudioFilePropertyDataFormat: AudioFilePropertyID = fourcc(b"dfmt");
 const kAudioFilePropertyAudioDataByteCount: AudioFilePropertyID = fourcc(b"bcnt");
 const kAudioFilePropertyAudioDataPacketCount: AudioFilePropertyID = fourcc(b"pcnt");
 pub const kAudioFilePropertyPacketSizeUpperBound: AudioFilePropertyID = fourcc(b"pkub");
+const kAudioFilePropertyMaximumPacketSize: AudioFilePropertyID = fourcc(b"psze");
 const kAudioFilePropertyMagicCookieData: AudioFilePropertyID = fourcc(b"mgic");
-const kAudioFilePropertyChannelLayout: AudioFilePropertyID = fourcc(b"cmap");
 const kAudioFilePropertyEstimatedDuration: AudioFilePropertyID = fourcc(b"edur");
 const kAudioFilePropertyPacketTableInfo: AudioFilePropertyID = fourcc(b"pnfo");
 
@@ -246,16 +246,21 @@ pub fn AudioFileOpenWithCallbacks(
     0 // success
 }
 
-pub(super) fn property_size(property_id: AudioFilePropertyID) -> GuestUSize {
+fn property_size(property_id: AudioFilePropertyID, file: &audio::AudioFile) -> GuestUSize {
     match property_id {
         kAudioFilePropertyFileFormat => guest_size_of::<u32>(),
         kAudioFilePropertyDataFormat => guest_size_of::<AudioStreamBasicDescription>(),
         kAudioFilePropertyAudioDataByteCount => guest_size_of::<u64>(),
         kAudioFilePropertyAudioDataPacketCount => guest_size_of::<u64>(),
-        kAudioFilePropertyPacketSizeUpperBound => guest_size_of::<u32>(),
+        kAudioFilePropertyPacketSizeUpperBound | kAudioFilePropertyMaximumPacketSize => {
+            guest_size_of::<u32>()
+        }
         kAudioFilePropertyEstimatedDuration => guest_size_of::<f64>(),
         kAudioFilePropertyPacketTableInfo => guest_size_of::<AudioFilePacketTableInfo>(),
-        _ => unimplemented!("Unimplemented property ID: {}", debug_fourcc(property_id)),
+        kAudioFilePropertyMagicCookieData => {
+            file.magic_cookie().map_or(0, |bytes| bytes.len() as u32)
+        }
+        _ => 0,
     }
 }
 
@@ -268,27 +273,24 @@ fn AudioFileGetPropertyInfo(
 ) -> OSStatus {
     return_if_null!(in_audio_file);
 
-    if in_property_id == kAudioFilePropertyMagicCookieData
-        || in_property_id == kAudioFilePropertyChannelLayout
-    {
-        // Our currently supported formats probably don't use these properties.
-        // Not sure if this is correct, but it skips some code we don't want to
-        // run in Touch & Go.
-        if !out_data_size.is_null() {
-            env.mem.write(out_data_size, 0);
-        }
-        if !is_writable.is_null() {
-            env.mem.write(is_writable, 0);
-        }
-        return kAudioFileUnsupportedPropertyError;
-    }
+    let Some(host) = State::get(&mut env.framework_state)
+        .audio_files
+        .get(&in_audio_file)
+    else {
+        return -50;
+    };
+    let size = property_size(in_property_id, &host.audio_file);
     if !out_data_size.is_null() {
-        env.mem.write(out_data_size, property_size(in_property_id));
+        env.mem.write(out_data_size, size);
     }
     if !is_writable.is_null() {
-        env.mem.write(is_writable, 0); // TODO: probably not always correct
+        env.mem.write(is_writable, 0);
     }
-    0 // success
+    if size == 0 {
+        kAudioFileUnsupportedPropertyError
+    } else {
+        0
+    }
 }
 
 pub fn AudioFileGetProperty(
@@ -300,23 +302,29 @@ pub fn AudioFileGetProperty(
 ) -> OSStatus {
     return_if_null!(in_audio_file);
 
-    let required_size = property_size(in_property_id);
-    if env.mem.read(io_data_size) != required_size {
-        log!(
-            "Warning: AudioFileGetProperty({}) failed, {} != {}",
-            debug_fourcc(in_property_id),
-            env.mem.read(io_data_size),
-            required_size
-        );
+    return_if_null!(io_data_size);
+    return_if_null!(out_property_data);
+    let Some(host_object) = State::get(&mut env.framework_state)
+        .audio_files
+        .get(&in_audio_file)
+    else {
+        return -50;
+    };
+    let required_size = property_size(in_property_id, &host_object.audio_file);
+    if required_size == 0 {
+        return kAudioFileUnsupportedPropertyError;
+    }
+    if env.mem.read(io_data_size) < required_size {
         return kAudioFileBadPropertySizeError;
     }
-
-    let host_object = State::get(&mut env.framework_state)
-        .audio_files
-        .get_mut(&in_audio_file)
-        .unwrap();
-
+    env.mem.write(io_data_size, required_size);
     match in_property_id {
+        kAudioFilePropertyMagicCookieData => {
+            let config = host_object.audio_file.magic_cookie().unwrap();
+            env.mem
+                .bytes_at_mut(out_property_data.cast(), required_size)
+                .copy_from_slice(config);
+        }
         kAudioFilePropertyFileFormat => {
             let bundle_id = env.bundle.bundle_identifier();
             if bundle_id.starts_with("com.ea.mirrorsedge.bv")
@@ -325,7 +333,10 @@ pub fn AudioFileGetProperty(
                 log!("Applying game-specific hack for Mirror's Edge: returning WAVE for kAudioFilePropertyFileFormat in AudioFileGetProperty()");
                 env.mem.write(out_property_data.cast(), fourcc(b"WAVE"));
             } else {
-                todo!()
+                let Some(kind) = host_object.audio_file.container_type() else {
+                    return kAudioFileUnsupportedPropertyError;
+                };
+                env.mem.write(out_property_data.cast(), fourcc(&kind));
             }
         }
         kAudioFilePropertyDataFormat => {
@@ -342,7 +353,7 @@ pub fn AudioFileGetProperty(
             let packet_count: u64 = host_object.audio_file.packet_count();
             env.mem.write(out_property_data.cast(), packet_count);
         }
-        kAudioFilePropertyPacketSizeUpperBound => {
+        kAudioFilePropertyPacketSizeUpperBound | kAudioFilePropertyMaximumPacketSize => {
             let packet_size_upper_bound: u32 = host_object.audio_file.packet_size_upper_bound();
             env.mem
                 .write(out_property_data.cast(), packet_size_upper_bound);
@@ -404,7 +415,7 @@ fn AudioFileReadPacketData(
     in_audio_file: AudioFileID,
     in_use_cache: bool,
     out_num_bytes: MutPtr<u32>,
-    out_packet_descriptions: MutVoidPtr, // unimplemented
+    out_packet_descriptions: MutVoidPtr,
     in_starting_packet: i64,
     io_num_packets: MutPtr<u32>,
     out_buffer: MutVoidPtr,
@@ -428,7 +439,7 @@ pub fn AudioFileReadPackets(
     in_audio_file: AudioFileID,
     in_use_cache: bool,
     out_num_bytes: MutPtr<u32>,
-    out_packet_descriptions: MutVoidPtr, // unimplemented
+    out_packet_descriptions: MutVoidPtr,
     in_starting_packet: i64,
     io_num_packets: MutPtr<u32>,
     out_buffer: MutVoidPtr,

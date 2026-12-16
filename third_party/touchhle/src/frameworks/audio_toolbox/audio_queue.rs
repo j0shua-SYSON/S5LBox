@@ -12,14 +12,14 @@ use crate::abi::{CallFromHost, GuestFunction};
 use crate::audio::openal as al;
 use crate::audio::openal::al_types::*;
 use crate::audio::openal::{OpenAL, OpenALManager};
-use crate::audio::{decode_ima4, read_mp3, Mp3Decoder};
+use crate::audio::{decode_ima4, read_packet_file, PacketDecoder};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::carbon_core::OSStatus;
 use crate::frameworks::core_audio_types::{
     debug_fourcc, fourcc, kAudioFormatAppleIMA4, kAudioFormatFlagIsBigEndian,
     kAudioFormatFlagIsFloat, kAudioFormatFlagIsPacked, kAudioFormatFlagIsSignedInteger,
-    kAudioFormatLinearPCM, kAudioFormatMPEGLayer3, AudioStreamBasicDescription,
-    AudioStreamPacketDescription, AudioTimeStamp,
+    kAudioFormatLinearPCM, kAudioFormatMPEG4AAC, kAudioFormatMPEGLayer3,
+    AudioStreamBasicDescription, AudioStreamPacketDescription, AudioTimeStamp,
 };
 use crate::frameworks::core_foundation::cf_run_loop::{
     kCFRunLoopCommonModes, CFRunLoopGetMain, CFRunLoopMode, CFRunLoopRef,
@@ -68,7 +68,8 @@ struct AudioQueueHostObject {
     /// queue, though the OpenAL queue may be shorter.
     buffer_queue: VecDeque<AudioQueueBufferRef>,
     packet_ranges: HashMap<AudioQueueBufferRef, Vec<std::ops::Range<usize>>>,
-    mp3_decoder: Option<Mp3Decoder>,
+    packet_decoder: Option<PacketDecoder>,
+    magic_cookie: Vec<u8>,
     is_running: AudioQueueIsRunning,
     /// After asynchronous disposal, drain existing audio without guest callbacks.
     is_disposing: bool,
@@ -105,8 +106,8 @@ pub struct AudioQueueBuffer {
     pub audio_data_byte_size: u32,
     user_data: MutVoidPtr,
     packet_description_capacity: u32,
-    packet_descriptions: MutPtr<AudioStreamPacketDescription>,
-    packet_description_count: u32,
+    pub(crate) packet_descriptions: MutPtr<AudioStreamPacketDescription>,
+    pub(crate) packet_description_count: u32,
 }
 unsafe impl SafeRead for AudioQueueBuffer {}
 
@@ -121,6 +122,7 @@ pub const kAudioQueueParam_Volume: AudioQueueParameterID = 1;
 type AudioQueueParameterValue = f32;
 
 pub type AudioQueuePropertyID = u32;
+const kAudioQueueProperty_MagicCookie: AudioQueuePropertyID = fourcc(b"aqmc");
 pub const kAudioQueueProperty_IsRunning: AudioQueuePropertyID = fourcc(b"aqrn");
 
 /// (*void)(void *in_user_data, AudioQueueRef in_aq, AudioQueuePropertyID in_id)
@@ -172,11 +174,14 @@ pub fn AudioQueueNewOutput(
         buffers: Vec::new(),
         buffer_queue: VecDeque::new(),
         packet_ranges: HashMap::new(),
-        mp3_decoder: if format.format_id == kAudioFormatMPEGLayer3 {
-            Some(Mp3Decoder::new().unwrap())
-        } else {
-            None
+        packet_decoder: match format.format_id {
+            kAudioFormatMPEGLayer3 => PacketDecoder::new(None).ok(),
+            kAudioFormatMPEG4AAC => {
+                PacketDecoder::aac_lc(format.sample_rate, format.channels_per_frame).ok()
+            }
+            _ => None,
         },
+        magic_cookie: Vec::new(),
         is_running: AudioQueueIsRunning::Stopped,
         is_disposing: false,
         al_source: None,
@@ -266,7 +271,7 @@ pub fn AudioQueueSetParameter(
     0 // success
 }
 
-fn AudioQueueAllocateBufferWithPacketDescriptions(
+pub(crate) fn AudioQueueAllocateBufferWithPacketDescriptions(
     env: &mut Environment,
     in_aq: AudioQueueRef,
     in_buffer_byte_size: GuestUSize,
@@ -370,7 +375,10 @@ pub fn AudioQueueEnqueueBuffer(
     if buffer.audio_data_byte_size > buffer.audio_data_bytes_capacity {
         return kAudioQueueErr_InvalidBuffer;
     }
-    if host_object.format.format_id == kAudioFormatMPEGLayer3 {
+    if matches!(
+        host_object.format.format_id,
+        kAudioFormatMPEGLayer3 | kAudioFormatMPEG4AAC
+    ) {
         let (count, descriptions) = if !in_packet_descs.is_null() {
             (
                 in_num_packet_descs,
@@ -382,6 +390,12 @@ pub fn AudioQueueEnqueueBuffer(
             }
             (buffer.packet_description_count, buffer.packet_descriptions)
         };
+        // AAC access units have no self-synchronizing frame header.
+        if host_object.packet_decoder.is_none()
+            || (host_object.format.format_id == kAudioFormatMPEG4AAC && count == 0)
+        {
+            return kAudioQueueErr_InvalidBuffer;
+        }
         let mut ranges = Vec::new();
         if count != 0 {
             if descriptions.is_null() || count > buffer.audio_data_byte_size {
@@ -469,10 +483,11 @@ fn AudioQueueRemovePropertyListener(
     0 // success
 }
 
-fn property_size(property_id: AudioQueuePropertyID) -> GuestUSize {
+fn property_size(queue: &AudioQueueHostObject, property_id: AudioQueuePropertyID) -> GuestUSize {
     match property_id {
         kAudioQueueProperty_IsRunning => guest_size_of::<u32>(),
-        _ => unimplemented!("Unimplemented property ID: {}", debug_fourcc(property_id)),
+        kAudioQueueProperty_MagicCookie => queue.magic_cookie.len() as u32,
+        _ => 0,
     }
 }
 
@@ -482,10 +497,20 @@ fn AudioQueueGetPropertySize(
     in_property_id: AudioQueuePropertyID,
     out_data_size: MutPtr<u32>,
 ) -> OSStatus {
-    return_if_null!(in_aq);
-
-    env.mem.write(out_data_size, property_size(in_property_id));
-    0 // success
+    return_if_null!(out_data_size);
+    let Some(queue) = State::get(&mut env.framework_state)
+        .audio_queues
+        .get(&in_aq)
+    else {
+        return -50;
+    };
+    let size = property_size(queue, in_property_id);
+    env.mem.write(out_data_size, size);
+    if size != 0 {
+        0
+    } else {
+        kAudioQueueErr_InvalidDevice
+    }
 }
 
 fn AudioQueueGetProperty(
@@ -495,52 +520,73 @@ fn AudioQueueGetProperty(
     out_property_data: MutVoidPtr,
     io_data_size: MutPtr<u32>,
 ) -> OSStatus {
-    return_if_null!(in_aq);
-
-    let required_size = property_size(in_property_id);
-    if env.mem.read(io_data_size) != required_size {
-        log!("Warning: AudioQueueGetProperty() failed");
+    return_if_null!(out_property_data);
+    return_if_null!(io_data_size);
+    let Some(queue) = State::get(&mut env.framework_state)
+        .audio_queues
+        .get(&in_aq)
+    else {
+        return -50;
+    };
+    let required_size = property_size(queue, in_property_id);
+    if required_size == 0 {
+        return kAudioQueueErr_InvalidDevice;
+    }
+    if env.mem.read(io_data_size) < required_size {
         return kAudioQueueErr_InvalidPropertySize;
     }
-
-    let host_object = State::get(&mut env.framework_state)
-        .audio_queues
-        .get_mut(&in_aq)
-        .unwrap();
-
+    env.mem.write(io_data_size, required_size);
     match in_property_id {
         kAudioQueueProperty_IsRunning => {
-            let is_running: u32 = match host_object.is_running {
-                AudioQueueIsRunning::Running => 1,
-                AudioQueueIsRunning::Stopping => 1,
-                AudioQueueIsRunning::Stopped => 0,
-            };
+            let is_running = u32::from(queue.is_running != AudioQueueIsRunning::Stopped);
             env.mem.write(out_property_data.cast(), is_running);
         }
-        _ => unreachable!(),
+        kAudioQueueProperty_MagicCookie => {
+            env.mem
+                .bytes_at_mut(out_property_data.cast(), required_size)
+                .copy_from_slice(&queue.magic_cookie);
+        }
+        _ => return kAudioQueueErr_InvalidDevice,
     }
+    0
+}
 
-    0 // success
+pub(crate) fn set_magic_cookie(env: &mut Environment, aq: AudioQueueRef, data: &[u8]) -> OSStatus {
+    let Some(queue) = State::get(&mut env.framework_state)
+        .audio_queues
+        .get_mut(&aq)
+    else {
+        return -50;
+    };
+    if queue.format.format_id != kAudioFormatMPEG4AAC || !queue.buffer_queue.is_empty() {
+        return kAudioQueueErr_InvalidDevice;
+    }
+    let Ok(decoder) = PacketDecoder::new(Some(data)) else {
+        return -50;
+    };
+    queue.magic_cookie = data.to_vec();
+    queue.packet_decoder = Some(decoder);
+    0
 }
 
 fn AudioQueueSetProperty(
-    _env: &mut Environment,
+    env: &mut Environment,
     in_aq: AudioQueueRef,
     in_property_id: AudioQueuePropertyID,
     in_property_data: ConstVoidPtr,
-    io_data_size: MutPtr<u32>,
+    in_data_size: u32,
 ) -> OSStatus {
-    log!(
-        "TODO: AudioQueueSetProperty({:?}, {}, {:?}, {:?}) -> kAudioQueueErr_InvalidDevice",
-        in_aq,
-        debug_fourcc(in_property_id),
-        in_property_data,
-        io_data_size
-    );
-
-    // Error value shouldn't matter that much,
-    // this one is closest to a notion of "unsupported"
-    kAudioQueueErr_InvalidDevice
+    if in_property_id != kAudioQueueProperty_MagicCookie {
+        return kAudioQueueErr_InvalidDevice;
+    }
+    if in_property_data.is_null() || !(2..=65536).contains(&in_data_size) {
+        return kAudioQueueErr_InvalidPropertySize;
+    }
+    let bytes = env
+        .mem
+        .bytes_at(in_property_data.cast(), in_data_size)
+        .to_owned();
+    set_magic_cookie(env, in_aq, &bytes)
 }
 
 pub fn log_if_broken_audio_format(format: &AudioStreamBasicDescription) {
@@ -569,7 +615,9 @@ pub fn is_supported_audio_format(format: &AudioStreamBasicDescription) -> bool {
         ..
     } = format;
     match format_id {
-        kAudioFormatMPEGLayer3 => channels_per_frame == 1 || channels_per_frame == 2,
+        kAudioFormatMPEGLayer3 | kAudioFormatMPEG4AAC => {
+            channels_per_frame == 1 || channels_per_frame == 2
+        }
         kAudioFormatAppleIMA4 => (channels_per_frame == 1) || (channels_per_frame == 2),
         kAudioFormatLinearPCM => {
             // TODO: support more PCM formats
@@ -598,8 +646,8 @@ pub fn decode_buffer(
 
     match format.format_id {
         kAudioFormatMPEGLayer3 => {
-            let file = read_mp3(data_slice).expect("Invalid MP3 audio buffer");
-            let pcm = Mp3Decoder::new()
+            let file = read_packet_file(data_slice).expect("Invalid MP3 audio buffer");
+            let pcm = PacketDecoder::new(None)
                 .unwrap()
                 .decode(file.packets.iter().map(|p| &file.bytes[p.clone()]))
                 .expect("MP3 decode failed");
@@ -791,14 +839,15 @@ fn prime_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) -> Result<(), 
             in_aq
         );
 
-        let (al_format, al_frequency, data) = if let Some(decoder) = &mut host_object.mp3_decoder {
+        let (al_format, al_frequency, data) = if let Some(decoder) = &mut host_object.packet_decoder
+        {
             let bytes = env.mem.bytes_at(
                 next_buffer.audio_data.cast(),
                 next_buffer.audio_data_byte_size,
             );
             let ranges = &host_object.packet_ranges[&next_buffer_ref];
             let pcm = if ranges.is_empty() {
-                let file = read_mp3(bytes)?;
+                let file = read_packet_file(bytes)?;
                 decoder.decode(file.packets.iter().map(|p| &file.bytes[p.clone()]))?
             } else {
                 decoder.decode(ranges.iter().map(|p| &bytes[p.clone()]))?
@@ -1164,7 +1213,7 @@ fn AudioQueueReset(env: &mut Environment, in_aq: AudioQueueRef) -> OSStatus {
 
     host_object.buffer_queue.clear();
     host_object.packet_ranges.clear();
-    if let Some(decoder) = &mut host_object.mp3_decoder {
+    if let Some(decoder) = &mut host_object.packet_decoder {
         decoder.reset();
     }
 

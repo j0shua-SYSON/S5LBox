@@ -107,10 +107,18 @@ impl AudioStreamBasicDescription {
         } = desc;
 
         match format {
-            AudioFormat::Mp3 => AudioStreamBasicDescription {
+            AudioFormat::Mp3 | AudioFormat::Aac => AudioStreamBasicDescription {
                 sample_rate,
-                format_id: kAudioFormatMPEGLayer3,
-                format_flags: 0,
+                format_id: if matches!(format, AudioFormat::Aac) {
+                    kAudioFormatMPEG4AAC
+                } else {
+                    kAudioFormatMPEGLayer3
+                },
+                format_flags: if matches!(format, AudioFormat::Aac) {
+                    2
+                } else {
+                    0
+                },
                 bytes_per_packet: 0,
                 frames_per_packet,
                 bytes_per_frame: 0,
@@ -145,6 +153,7 @@ impl AudioStreamBasicDescription {
     }
 }
 
+pub const kAudioFormatMPEG4AAC: AudioFormatID = fourcc(b"aac ");
 pub const kAudioFormatMPEGLayer3: AudioFormatID = fourcc(b".mp3");
 
 #[derive(Clone, Copy)]

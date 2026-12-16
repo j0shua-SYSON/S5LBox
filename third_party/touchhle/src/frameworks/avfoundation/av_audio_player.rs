@@ -14,12 +14,13 @@ use crate::frameworks::audio_toolbox::audio_file::{
     AudioFileGetProperty, AudioFileID, AudioFileOpenURL, AudioFileReadPackets,
 };
 use crate::frameworks::audio_toolbox::audio_queue::{
-    kAudioQueueParam_Volume, AudioQueueAllocateBuffer, AudioQueueBufferRef, AudioQueueDispose,
+    kAudioQueueParam_Volume, set_magic_cookie, AudioQueueAllocateBuffer,
+    AudioQueueAllocateBufferWithPacketDescriptions, AudioQueueBufferRef, AudioQueueDispose,
     AudioQueueEnqueueBuffer, AudioQueueGetParameter, AudioQueueNewOutput, AudioQueueOutputCallback,
     AudioQueuePause, AudioQueueRef, AudioQueueSetParameter, AudioQueueStart, AudioQueueStop,
 };
 use crate::frameworks::carbon_core::eofErr;
-use crate::frameworks::core_audio_types::AudioStreamBasicDescription;
+use crate::frameworks::core_audio_types::{kAudioFormatMPEG4AAC, AudioStreamBasicDescription};
 use crate::frameworks::core_foundation::cf_run_loop::kCFRunLoopCommonModes;
 use crate::frameworks::foundation::ns_error::NSOSStatusErrorDomain;
 use crate::frameworks::foundation::{ns_string, NSInteger, NSTimeInterval, NSUInteger};
@@ -206,6 +207,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     );
     assert_eq!(status, 0);
     let aq_ref = env.mem.read(aq_ref_ptr);
+    if let Some(config) = audio_file::State::get(&mut env.framework_state)
+        .audio_files[&audio_file_id].audio_file.magic_cookie().map(<[u8]>::to_vec) {
+        // Keep AAC packet boundaries intact until the queue decodes them.
+        let _ = set_magic_cookie(env, aq_ref, &config);
+    }
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).audio_queue = Some(aq_ref);
 
     // Reapply the previously set current time and volume in case
@@ -233,7 +239,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).is_playing = true;
     for i in 0..kNumberBuffers {
-        let status = AudioQueueAllocateBuffer(env, aq_ref, buffer_byte_size, buffers + i as u32);
+        let status = if audio_desc.format_id == kAudioFormatMPEG4AAC {
+            AudioQueueAllocateBufferWithPacketDescriptions(env, aq_ref, buffer_byte_size, num_packets_to_read, buffers + i as u32)
+        } else {
+            AudioQueueAllocateBuffer(env, aq_ref, buffer_byte_size, buffers + i as u32)
+        };
         assert_eq!(status, 0);
 
         _touchHLE_AVAudioPlayerOutputBufferHelper(env, this.cast(), aq_ref, env.mem.read(buffers + i as u32));
@@ -431,7 +441,7 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
         audio_file_id.unwrap(),
         false,
         num_bytes_ptr,
-        Ptr::null(),
+        audio_queue_buffer.packet_descriptions.cast(),
         current_packet,
         num_packets_ptr,
         audio_queue_buffer.audio_data,
@@ -444,6 +454,9 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
     if num_packets > 0 {
         assert!(status == 0 || status == eofErr);
         audio_queue_buffer.audio_data_byte_size = num_bytes;
+        if !audio_queue_buffer.packet_descriptions.is_null() {
+            audio_queue_buffer.packet_description_count = num_packets;
+        }
         env.mem.write(in_buf, audio_queue_buffer);
         let status = AudioQueueEnqueueBuffer(env, aq, in_buf, 0, Ptr::null());
         assert_eq!(status, 0);

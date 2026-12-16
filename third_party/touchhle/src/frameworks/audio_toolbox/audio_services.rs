@@ -91,6 +91,11 @@ fn AudioServicesCreateSystemSoundID(
         return kAudioServicesSystemSoundUnspecifiedError;
     };
 
+    if let Ok(Some(decoded)) = audio_file.decoded_pcm() {
+        audio_file = decoded;
+    } else if audio_file.magic_cookie().is_some() {
+        return -50;
+    }
     let mut data = vec![0; audio_file.byte_count().try_into().unwrap()];
     let format =
         AudioStreamBasicDescription::from_audio_description(audio_file.audio_description());

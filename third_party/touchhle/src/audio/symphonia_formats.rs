@@ -3,7 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-//! Encoded MP3 packet access and decoding of miscellaneous audio formats.
+//! Encoded MP3 and AAC packet access and decoding of miscellaneous audio formats.
 //!
 //! This should be the only module in touchHLE that makes use of [symphonia].
 //! For AAC, Only the LC profile and MPEG-4 container format are supported (see
@@ -20,9 +20,11 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{Duration, Timestamp};
 
-/// Encoded MPEG Layer III frames, without container tags. Keep packet boundaries
+/// Encoded frames, without tags or container headers. Keep packet boundaries
 /// intact: exposing decoded PCM here changes how clients size their buffers.
-pub struct Mp3File {
+pub struct PacketFile {
+    /// AAC AudioSpecificConfig from the container. MP3 is self-describing.
+    pub aac_config: Option<Box<[u8]>>,
     pub bytes: Vec<u8>,
     pub packets: Vec<std::ops::Range<usize>>,
     pub sample_rate: u32,
@@ -30,7 +32,7 @@ pub struct Mp3File {
     pub frames_per_packet: u32,
 }
 
-pub fn read_mp3(bytes: &[u8]) -> Result<Mp3File, ()> {
+pub fn read_packet_file(bytes: &[u8]) -> Result<PacketFile, ()> {
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut reader = symphonia::default::get_probe()
         .probe(
@@ -48,11 +50,23 @@ pub fn read_mp3(bytes: &[u8]) -> Result<Mp3File, ()> {
                 .codec_params
                 .as_ref()
                 .and_then(|p| p.audio())
-                .is_some_and(|p| p.codec == CODEC_ID_MP3)
+                .is_some_and(|p| matches!(p.codec, CODEC_ID_MP3 | CODEC_ID_AAC))
         })
         .ok_or(())?;
     let params = track.codec_params.as_ref().unwrap().audio().unwrap();
-    let mut file = Mp3File {
+    let aac_config = if params.codec == CODEC_ID_AAC {
+        let config = params.extra_data.as_ref().ok_or(())?;
+        // The AAC-LC decoder supports 1024-sample frames and mono/stereo.
+        // Let the existing full decoder handle other profiles and layouts.
+        if config.len() < 2 || config[0] >> 3 != 2 || config[1] & 4 != 0 {
+            return Err(());
+        }
+        Some(config.clone())
+    } else {
+        None
+    };
+    let mut file = PacketFile {
+        aac_config,
         bytes: Vec::new(),
         packets: Vec::new(),
         sample_rate: params.sample_rate.ok_or(())?,
@@ -64,9 +78,20 @@ pub fn read_mp3(bytes: &[u8]) -> Result<Mp3File, ()> {
         if packet.track_id != track_id {
             continue;
         }
-        // MPEG-1 Layer III has 1152 samples/frame; MPEG-2 and 2.5 have 576.
-        let version = (packet.data.get(1).ok_or(())? >> 3) & 3;
-        let frames = if version == 3 { 1152 } else { 576 };
+        if packet.data.is_empty() {
+            return Err(());
+        }
+        let frames = if file.aac_config.is_some() {
+            1024
+        } else {
+            // MPEG-1 Layer III has 1152 samples/frame. MPEG-2 and 2.5 have 576.
+            let version = (packet.data.get(1).ok_or(())? >> 3) & 3;
+            if version == 3 {
+                1152
+            } else {
+                576
+            }
+        };
         if file.frames_per_packet != 0 && file.frames_per_packet != frames {
             return Err(());
         }
@@ -75,23 +100,47 @@ pub fn read_mp3(bytes: &[u8]) -> Result<Mp3File, ()> {
         file.bytes.extend_from_slice(&packet.data);
         file.packets.push(start..file.bytes.len());
     }
-    if file.packets.is_empty() {
+    if file.packets.is_empty() || !(1..=2).contains(&file.channels) || file.sample_rate == 0 {
         return Err(());
     }
     Ok(file)
 }
 
-/// One decoder per queue preserves the MP3 bit reservoir across buffer boundaries.
-pub struct Mp3Decoder(Box<dyn AudioDecoder>);
-impl Mp3Decoder {
-    pub fn new() -> Result<Self, ()> {
+/// A decoder lives for the queue's lifetime to preserve inter-frame state.
+pub struct PacketDecoder(Box<dyn AudioDecoder>);
+impl PacketDecoder {
+    pub fn new(aac_config: Option<&[u8]>) -> Result<Self, ()> {
         let mut params = AudioCodecParameters::new();
-        params.for_codec(CODEC_ID_MP3);
+        if let Some(config) = aac_config {
+            params
+                .for_codec(CODEC_ID_AAC)
+                .with_extra_data(config.into());
+        } else {
+            params.for_codec(CODEC_ID_MP3);
+        }
         symphonia::default::get_codecs()
             .make_audio_decoder(&params, &Default::default())
             .map(Self)
             .map_err(|_| ())
     }
+    /// AAC-LC streams without an explicit cookie can be configured from the ASBD.
+    pub fn aac_lc(sample_rate: f64, channels: u32) -> Result<Self, ()> {
+        let rates = [
+            96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+        ];
+        let index = rates
+            .iter()
+            .position(|&r| f64::from(r) == sample_rate)
+            .ok_or(())?;
+        if !matches!(channels, 1 | 2) {
+            return Err(());
+        }
+        // Object type 2, sampling frequency index, channel configuration.
+        let config =
+            ((2u16 << 11) | ((index as u16) << 7) | ((channels as u16) << 3)).to_be_bytes();
+        Self::new(Some(&config))
+    }
+
     pub fn reset(&mut self) {
         self.0.reset();
     }
