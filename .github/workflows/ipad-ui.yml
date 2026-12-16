@@ -55,6 +55,9 @@ jobs:
           xcrun simctl boot "$simulator" || true
           xcrun simctl bootstatus "$simulator" -b
           xcrun simctl install "$simulator" "$PWD/../work/ipad-build/Build/Products/Debug-iphonesimulator/S5LBox.app"
+          # Keep layout and picker tests independent of the simulator's system
+          # permission alert, whose accessibility frames can be invalid.
+          xcrun simctl privacy "$simulator" grant microphone com.j0shua.S5LBox
           container=$(xcrun simctl get_app_container "$simulator" com.j0shua.S5LBox data)
           python3 - "$container" <<'PY'
           import pathlib, plistlib, sys, zipfile
