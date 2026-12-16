@@ -136,9 +136,17 @@ impl CGAffineTransform {
         Matrix::<3>::translate_2d(x, y).try_into().unwrap()
     }
     pub fn concat(self, other: Self) -> Self {
-        Matrix::<3>::multiply(&self.into(), &other.into())
-            .try_into()
-            .unwrap()
+        // Compose just the six affine coefficients. Multiplying a full
+        // homogeneous matrix also computes 0 * infinity in the fixed column
+        // when a guest view has a transient, non-finite frame.
+        Self {
+            a: self.a * other.a + self.b * other.c,
+            b: self.a * other.b + self.b * other.d,
+            c: self.c * other.a + self.d * other.c,
+            d: self.c * other.b + self.d * other.d,
+            tx: self.tx * other.a + self.ty * other.c + other.tx,
+            ty: self.tx * other.b + self.ty * other.d + other.ty,
+        }
     }
     pub fn rotate(self, angle: CGFloat) -> Self {
         Self::make_rotation(angle).concat(self)
@@ -327,3 +335,26 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGSizeApplyAffineTransform(_, _)),
     export_c_func!(CGRectApplyAffineTransform(_, _)),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concat_applies_the_left_transform_first() {
+        let shift = CGAffineTransform::make_translation(3.0, 4.0);
+        let scale = CGAffineTransform::make_scale(2.0, -3.0);
+        let result = shift.concat(scale);
+        assert_eq!((result.tx, result.ty), (6.0, -12.0));
+        let reverse = scale.concat(shift);
+        assert_eq!((reverse.tx, reverse.ty), (3.0, 4.0));
+    }
+
+    #[test]
+    fn non_finite_displacement_does_not_invalidate_linear_coefficients() {
+        let shift = CGAffineTransform::make_translation(f32::INFINITY, 0.0);
+        let result = shift.concat(CGAffineTransformIdentity);
+        assert_eq!((result.a, result.d), (1.0, 1.0));
+        assert!(!result.tx.is_finite());
+    }
+}

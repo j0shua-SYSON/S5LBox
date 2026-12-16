@@ -172,25 +172,18 @@ fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSound
             al_source, playing, ..
         }) = state.sounds.get_mut(&sys_sound_id)
         {
-            *playing = true;
+            // A very short sound can already be stopped by the time this
+            // thread runs again. Leave completion delivery to the run loop.
             unsafe {
-                let al_source = *al_source;
-                context.SourcePlay(al_source);
-                assert!(context.GetError() == 0);
-                let mut al_state: i32 = 0;
-                context.GetSourcei(al_source, al::AL_SOURCE_STATE, &mut al_state as *mut i32);
-                assert!(context.GetError() == 0);
-                assert!(
-                    al_state == al::AL_PLAYING,
-                    "Expected AL_PLAYING after SourcePlay, got {:#x}",
-                    al_state
-                );
+                context.SourcePlay(*al_source);
+                let error = context.GetError();
+                *playing = error == 0;
+                if error != 0 {
+                    log!("AudioServicesPlaySystemSound: OpenAL error {error:#x}");
+                }
             }
         } else {
-            panic!(
-                "Incorrect/unsupported system sound {:x} played!",
-                sys_sound_id
-            );
+            log_dbg!("Ignoring unknown system sound {sys_sound_id:#x}");
         }
     }
     // TODO: implement other system sounds

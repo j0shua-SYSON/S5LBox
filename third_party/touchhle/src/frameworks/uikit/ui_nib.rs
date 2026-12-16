@@ -275,7 +275,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = env.objc.borrow(this);
 
     let selector = to_rust_string(env, label);
-    let action = env.objc.lookup_selector(&selector).unwrap();
+    // Interface Builder can be the only place an action is referenced.
+    // Resolve the method on the target when the control sends its action.
+    let action = env.objc.register_host_selector(selector.into_owned(), &mut env.mem);
 
     let source_class: Class = msg![env; source class];
     let bar_item_class: Class = msg_class![env; UIBarButtonItem class];

@@ -625,6 +625,16 @@ unsafe fn composite_render_layer(
     let local_transform =
         Matrix::translate_3d(offset[0], offset[1], 0.0).multiply(&host_obj.transform);
     let cumulative_transform = local_transform.multiply(&parent_transform);
+    // A view can briefly have non-finite geometry during layout. Skip only
+    // that subtree for this frame, before clip conversion or GPU submission.
+    if !cumulative_transform
+        .columns()
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+    {
+        return;
+    }
     if !skip_transition {
         if let Some(transition) = &host_obj.transition {
             let bounds_clip = transition_clip(
