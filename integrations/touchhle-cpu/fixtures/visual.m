@@ -543,6 +543,8 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (id)CGColor;
 @end
 @interface UIView : NSObject
+- (void)setClipsToBounds:(BOOL)clips;
+- (BOOL)clipsToBounds;
 - (id)initWithFrame:(CGRect)rect;
 - (void)setFrame:(CGRect)rect;
 - (CGRect)frame;
@@ -566,7 +568,14 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (id)hitTest:(CGPoint)point withEvent:(id)event;
 - (void)touchesBegan:(id)touches withEvent:(id)event;
 @end
+@interface UIScrollView : UIView
+- (CGSize)contentSize;
+- (CGPoint)contentOffset;
+- (void)setContentOffset:(CGPoint)offset;
+@end
 @interface CALayer : NSObject
+- (BOOL)masksToBounds;
+- (void)setMasksToBounds:(BOOL)mask;
 - (void)setFrame:(CGRect)frame;
 - (void)setContentsScale:(float)scale;
 - (float)contentsScale;
@@ -909,6 +918,7 @@ static unsigned redraw_smoke(void) {
 - (void)makeKeyAndVisible;
 @end
 @interface UILabel : UIView
+- (int)textAlignment;
 - (id)text;
 - (void)setText:(id)text;
 - (void)setTextColor:(id)color;
@@ -935,6 +945,7 @@ static unsigned redraw_smoke(void) {
 - (int)compareObject:(id)left toObject:(id)right;
 @end
 @interface UITableViewCell : UIView
+- (UILabel *)detailTextLabel;
 - (id)initWithStyle:(int)style reuseIdentifier:(id)identifier;
 - (id)textLabel;
 - (id)contentView;
@@ -984,6 +995,15 @@ static unsigned cell_background_smoke(void) {
     [cell release];
     failures += [back retainCount]!=1 || [selected retainCount]!=1 || [back superview]!=0;
     [back release]; [selected release];
+    for (int style=1;style<=2;style++) {
+        UITableViewCell *value=[[UITableViewCell alloc] initWithStyle:style reuseIdentifier:0];
+        [value layoutSubviews];
+        UILabel *title=[value textLabel],*detail=[value detailTextLabel];
+        failures += [title textAlignment]!=(style==1?0:2) || [detail textAlignment]!=(style==1?2:0);
+        failures += [title frame].origin.x+[title frame].size.width>=[detail frame].origin.x;
+        failures += [detail frame].size.width<=[title frame].size.width;
+        [value release];
+    }
     printf("S5LBOX-HLE-CELL-BACKGROUND %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
@@ -2522,8 +2542,90 @@ static unsigned binary_heap_smoke(void) {
 - (void)setEndPoint:(CGPoint)p;
 @end
 
+@interface NSURLRequest : NSObject
++ (id)requestWithURL:(id)url;
+@end
+@interface UIWebView : UIView
+- (void)setDelegate:(id)delegate;
+- (BOOL)isLoading;
+- (void)stopLoading;
+- (void)loadHTMLString:(id)html baseURL:(id)base;
+- (void)loadRequest:(id)request;
+- (id)request;
+- (UIScrollView *)scrollView;
+@end
+@interface DocumentProbe : NSObject {
+    @public unsigned started,finished,failed,errors;
+    BOOL cancel;
+}
+@end
+@implementation DocumentProbe
+- (void)webViewDidStartLoad:(UIWebView *)view {
+    started++;
+    errors += ![view isLoading];
+    if (cancel) [view stopLoading];
+}
+- (void)webViewDidFinishLoad:(UIWebView *)view {
+    finished++;
+    errors += [view isLoading];
+}
+- (void)webView:(UIWebView *)view didFailLoadWithError:(id)error {
+    failed++;
+    errors += [view isLoading] || !error;
+}
+@end
+static unsigned document_smoke(void) {
+    unsigned failures=0;
+    UIWebView *web=[[UIWebView alloc] initWithFrame:(CGRect){{0,0},{240,60}}];
+    DocumentProbe *probe=[[DocumentProbe alloc] init];
+    [web setDelegate:probe];
+    [web loadHTMLString:@"<h1>Results</h1><table><tr><th>Task</th><th>Score</th></tr>"
+         "<tr><td>Read &amp; write</td><td>32</td></tr><tr><td>Copy</td><td>64</td></tr></table>"
+         "<p>One long line to check the result of changing the viewport width.</p>" baseURL:0];
+    UIScrollView *scroll=[web scrollView];
+    failures += !scroll || [scroll superview]!=web || ![scroll clipsToBounds];
+    float tall=[scroll contentSize].height;
+    failures += tall<=100 || [scroll contentSize].width!=240;
+    [[scroll layer] displayIfNeeded];
+    [scroll setContentOffset:(CGPoint){0,37}];
+    [[scroll layer] displayIfNeeded];
+    failures += [scroll bounds].origin.y!=37;
+    [web setFrame:(CGRect){{0,0},{120,60}}];
+    failures += [scroll contentSize].width!=120 || [scroll contentSize].height<=tall;
+    probe->cancel=1;
+    [web loadHTMLString:@"cancel" baseURL:0];
+    failures += probe->finished!=1 || [web isLoading] || [scroll contentOffset].y!=37;
+    probe->cancel=0;
+    id path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"document-fixture.html"];
+    NSFileManager *fm=[NSFileManager defaultManager];
+    const char body[]="<p>Local file</p>";
+    NSData *data=[NSData dataWithBytes:body length:sizeof(body)-1];
+    failures += ![fm createFileAtPath:path contents:data attributes:0];
+    id request=[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path]];
+    [web loadRequest:request];
+    failures += [web request]!=request || [scroll contentOffset].y!=0 || [scroll contentSize].height>=tall;
+    failures += ![fm removeItemAtPath:path error:0];
+    [web loadRequest:request];
+    [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.invalid/"]]];
+    failures += probe->started!=5 || probe->finished!=2 || probe->failed!=2 || probe->errors;
+    printf("S5LBOX-HLE-DOCUMENT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    [web setDelegate:0];
+    [web release];
+    [probe release];
+    return failures;
+}
 static unsigned gradient_smoke(void) {
     unsigned failures=0;
+    UIView *view=[[UIView alloc] initWithFrame:(CGRect){{0,0},{64,64}}];
+    failures += [view clipsToBounds] || [[view layer] masksToBounds];
+    [view setClipsToBounds:1];
+    failures += ![[view layer] masksToBounds];
+    [[view layer] setMasksToBounds:0];
+    failures += [view clipsToBounds];
+    [view release];
+    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:(CGRect){{0,0},{320,80}}];
+    failures += ![scroll clipsToBounds];
+    [scroll release];
     CAGradientLayer *layer=[[CAGradientLayer alloc] init];
     [layer setFrame:(CGRect){{0,0},{4,8}}];
     id red=[[UIColor colorWithRed:1 green:0 blue:0 alpha:1] CGColor];
@@ -2597,7 +2699,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke();
+    unsigned failures=object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

@@ -45,6 +45,7 @@ pub(super) struct RenderLayer {
     transform: Matrix<4>,
     hidden: bool,
     opaque: bool,
+    masks_to_bounds: bool,
     opacity: f32,
     background_color: Option<CGColorHostObject>,
     corner_radius: CGFloat,
@@ -580,6 +581,7 @@ fn prepare_render_layer(
         transform: host_obj.superlayer_to_layer_transform().into(),
         hidden: host_obj.hidden,
         opaque: host_obj.opaque,
+        masks_to_bounds: host_obj.masks_to_bounds,
         opacity: host_obj.opacity,
         background_color: host_obj.background_color,
         corner_radius: host_obj.corner_radius,
@@ -828,6 +830,14 @@ unsafe fn composite_render_layer(
         );
     }
 
+    let clip = if host_obj.masks_to_bounds {
+        transition_clip(bounds, cumulative_transform, scale, fb_height, clip)
+    } else {
+        clip
+    };
+    if clip.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {
+        return;
+    }
     for child in &host_obj.children {
         composite_render_layer(
             gles,

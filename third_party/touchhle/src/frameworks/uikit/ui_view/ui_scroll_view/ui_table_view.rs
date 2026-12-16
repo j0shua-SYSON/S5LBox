@@ -562,8 +562,19 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     let font: id = msg_class![env; UIFont systemFontOfSize:14.0f32];
     () = msg![env; detail setFont:font];
-    let gray: id = msg_class![env; UIColor grayColor];
-    () = msg![env; detail setTextColor:gray];
+    if style == 1 || style == 2 {
+        // Value1 uses a right-aligned value. Value2 puts the blue field
+        // label on the left and leaves more space for the primary value.
+        let white: id = msg_class![env; UIColor whiteColor];
+        () = msg![env; this setBackgroundColor:white];
+        let value: id = msg_class![env; UIColor colorWithRed:0.15f32 green:0.25f32 blue:0.43f32 alpha:1.0f32];
+        let right = if style == 1 { detail } else { text };
+        () = msg![env; right setTextAlignment:2i32];
+        () = msg![env; right setTextColor:value];
+    } else {
+        let gray: id = msg_class![env; UIColor darkGrayColor];
+        () = msg![env; detail setTextColor:gray];
+    }
     let c = env.objc.borrow_mut::<Cell>(this);
     c.identifier = identifier; c.style = style; c.content = content; c.text = text;
     c.detail = detail; c.image = image; c.selection = selection; c.separator = separator; c.selection_style = 1;
@@ -644,10 +655,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     let x = if edge > 0.0 { edge + 16.0 } else { 10.0 };
     let mut frame = CGRect { origin: CGPoint { x, y: 0.0 }, size: CGSize { width: (bounds.size.width-x-10.0).max(0.0), height: bounds.size.height } };
     if style == 3 { frame.size.height *= 0.55; }
-    else if style == 1 || style == 2 { frame.size.width *= 0.45; }
+    else if style == 1 || style == 2 { frame.size.width = (frame.size.width * 0.36).floor(); }
     () = msg![env; text setFrame:frame];
     if style == 3 { frame.origin.y = frame.size.height; frame.size.height = bounds.size.height-frame.origin.y; }
-    else { frame.origin.x += frame.size.width; frame.size.width = bounds.size.width-frame.origin.x-10.0; }
+    else {
+        frame.origin.x += frame.size.width + 6.0;
+        frame.size.width = (bounds.size.width - frame.origin.x - 10.0).max(0.0);
+    }
     () = msg![env; detail setFrame:frame];
     () = msg![env; detail setHidden:(style == 0)];
 }

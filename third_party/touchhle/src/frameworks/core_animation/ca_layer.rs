@@ -47,6 +47,7 @@ pub(super) struct CALayerHostObject {
     pub(super) affine_transform: CGAffineTransform,
     pub(super) hidden: bool,
     pub(super) opaque: bool,
+    pub(super) masks_to_bounds: bool,
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
@@ -118,6 +119,7 @@ impl Default for CALayerHostObject {
             affine_transform: CGAffineTransformIdentity,
             hidden: false,
             opaque: false,
+            masks_to_bounds: false,
             opacity: 1.0,
             background_color: None,
             corner_radius: 0.0,
@@ -392,6 +394,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setOpaque:(bool)opaque {
     env.objc.borrow_mut::<CALayerHostObject>(this).opaque = opaque;
+}
+
+- (bool)masksToBounds {
+    env.objc.borrow::<CALayerHostObject>(this).masks_to_bounds
+}
+- (())setMasksToBounds:(bool)mask {
+    env.objc.borrow_mut::<CALayerHostObject>(this).masks_to_bounds = mask;
 }
 
 - (f32)opacity {
