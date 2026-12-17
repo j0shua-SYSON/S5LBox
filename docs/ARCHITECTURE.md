@@ -273,18 +273,21 @@ CNID, extents, dates, Finder metadata, and resource fork remain untouched. A
 separate marker records this migration because disk capacity and executable
 privileges are independent version axes.
 
-Fresh guest plans seed two period-compatible APT sources as exact root:root
-`0644` files: Saurik's flat archive in `saurik.list` and BigBoss's `stable main`
-distribution in the installer-owned `s5lbox-bigboss.list`. Both paths and byte
-strings participate in the plan digest. Older committed guests receive only the
-missing installer-owned BigBoss file through the same unpublished-clone and
-atomic-replacement machinery used by storage and Cydia-permission maintenance.
+Fresh stock jailbreaks configure four sources in guest Cydia. Saurik, iOS 3
+Party and InvoxiPlayGames use flat archives. BigBoss uses `stable main`.
+Each source has its own root-owned `0644` file in `/etc/apt/sources.list.d`.
+The installer uses the same list of paths and contents to build the disk and
+compute the plan digest. InvoxiPlayGames uses its regular archive and is
+added only on fresh installs. Existing guests keep their source selections.
+The guest uses HTTP for compatibility with its legacy APT client. Adding a
+source does not grant it trusted status or install any of its packages.
+
+The BigBoss migration adds a missing `s5lbox-bigboss.list` to older guests.
+It edits a private disk clone and replaces the live disk atomically, just
+as the storage and Cydia permission repairs do.
 The migration explicitly creates or reuses the two APT parent directories,
 refuses a non-directory parent or unexpected existing file, and publishes an
-independent recovery marker. It never rewrites arbitrary user APT files. Both
-sources use HTTP because the pinned iPhone OS 3-era APT stack cannot negotiate
-the available modern HTTPS endpoints; host PPP/NAT remains the transport
-boundary.
+independent recovery marker. It never rewrites arbitrary user APT files.
 
 That APT build also hard-codes one `/etc/apt/trusted.gpg`; it does not scan the
 modern `trusted.gpg.d` directory. Rootfs plan identity version 5 therefore

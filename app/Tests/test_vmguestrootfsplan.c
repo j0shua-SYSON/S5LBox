@@ -265,6 +265,40 @@ static const rootfs_work_entry_t *find_entry(
     return NULL;
 }
 
+static void check_cydia_sources(const vm_guest_rootfs_plan_t *plan) {
+    static const char directory[] = "/private/etc/apt/sources.list.d/";
+    static const struct {
+        const char *path;
+        const char *line;
+    } expected[] = {
+        { "/private/etc/apt/sources.list.d/saurik.list",
+          "deb http://apt.saurik.com/cydia/ ./\n" },
+        { "/private/etc/apt/sources.list.d/s5lbox-bigboss.list",
+          "deb http://apt.thebigboss.org/repofiles/cydia/ stable main\n" },
+        { "/private/etc/apt/sources.list.d/s5lbox-ios3-party.list",
+          "deb http://ios3.party/ ./\n" },
+        { "/private/etc/apt/sources.list.d/s5lbox-invoxiplaygames.list",
+          "deb http://cydia.invoxiplaygames.uk/ ./\n" }
+    };
+    size_t count = 0u;
+    const rootfs_work_entry_t *entries = vm_guest_rootfs_plan_entries(plan);
+    for (size_t i = 0u; i < vm_guest_rootfs_plan_entry_count(plan); i++)
+        if (strncmp(entries[i].path, directory, sizeof directory - 1u) == 0)
+            count++;
+    CHECK(count == sizeof expected / sizeof expected[0],
+          "unexpected number of Cydia source files: %zu", count);
+    for (size_t i = 0u; i < sizeof expected / sizeof expected[0]; i++) {
+        const rootfs_work_entry_t *source = find_entry(plan, expected[i].path);
+        CHECK(source && source->kind == ROOTFS_WORK_ENTRY_FILE &&
+              source->permissions == 0644u && source->owner_id == 0u &&
+              source->group_id == 0u &&
+              source->existing_policy == ROOTFS_WORK_EXISTING_REFUSE &&
+              source->content_size == strlen(expected[i].line) &&
+              memcmp(source->content, expected[i].line, source->content_size) == 0,
+              "incorrect Cydia source or metadata for %s", expected[i].path);
+    }
+}
+
 static const char *appsync_script_output;
 
 static void test_optional_appsync_plan(void) {
@@ -289,6 +323,8 @@ static void test_optional_appsync_plan(void) {
     vm_guest_rootfs_plan_t *on = vm_guest_rootfs_plan_open(inputs, 3u, &status, detail, sizeof detail);
     CHECK(off && on, "optional AppSync fixture refused: %s", detail);
     if (off && on) {
+        check_cydia_sources(off);
+        check_cydia_sources(on);
         const rootfs_work_entry_t *script = find_entry(on, VM_GUEST_ROOTFS_INSTALL_SCRIPT);
         const rootfs_work_entry_t *base_script = find_entry(off, VM_GUEST_ROOTFS_INSTALL_SCRIPT);
         const char *text = script ? (const char *)script->content : "";
@@ -384,22 +420,10 @@ static void test_complete_synthetic_plan(void) {
         find_entry(plan, "/private/etc/apt/sources.list.d");
     const rootfs_work_entry_t *apt_compat_directory =
         find_entry(plan, VM_GUEST_ROOTFS_APT_COMPAT_DIRECTORY);
-    const rootfs_work_entry_t *cydia_source =
-        find_entry(plan, VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH);
-    const rootfs_work_entry_t *bigboss_source =
-        find_entry(plan, VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH);
-    const rootfs_work_entry_t *ios3_party_source =
-        find_entry(plan, VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH);
     const rootfs_work_entry_t *apt_compat =
         find_entry(plan, VM_GUEST_ROOTFS_APT_COMPAT_PATH);
     const rootfs_work_entry_t *trusted_keyring =
         find_entry(plan, VM_GUEST_ROOTFS_TRUSTED_KEYRING_PATH);
-    static const char EXPECTED_CYDIA_SOURCE[] =
-        VM_GUEST_ROOTFS_SAURIK_SOURCE_LINE;
-    static const char EXPECTED_BIGBOSS_SOURCE[] =
-        VM_GUEST_ROOTFS_BIGBOSS_SOURCE_LINE;
-    static const char EXPECTED_IOS3_PARTY_SOURCE[] =
-        VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE;
     static const char EXPECTED_APT_COMPAT[] =
         VM_GUEST_ROOTFS_APT_COMPAT_CONTENT;
     CHECK(apt_directory && source_directory && apt_compat_directory &&
@@ -416,36 +440,7 @@ static void test_complete_synthetic_plan(void) {
           apt_compat_directory->existing_policy ==
               ROOTFS_WORK_EXISTING_REUSE_DIRECTORY,
           "the official source parent directories are absent or unsafe");
-    CHECK(cydia_source && cydia_source->kind == ROOTFS_WORK_ENTRY_FILE &&
-          cydia_source->permissions == 0644u &&
-          cydia_source->owner_id == 0u && cydia_source->group_id == 0u &&
-          cydia_source->existing_policy == ROOTFS_WORK_EXISTING_REFUSE &&
-          cydia_source->content_size == sizeof EXPECTED_CYDIA_SOURCE - 1u &&
-          memcmp(cydia_source->content, EXPECTED_CYDIA_SOURCE,
-                 sizeof EXPECTED_CYDIA_SOURCE - 1u) == 0,
-          "the official period-compatible Cydia source is not exact root:root 0644 data");
-    CHECK(bigboss_source &&
-          bigboss_source->kind == ROOTFS_WORK_ENTRY_FILE &&
-          bigboss_source->permissions == 0644u &&
-          bigboss_source->owner_id == 0u &&
-          bigboss_source->group_id == 0u &&
-          bigboss_source->existing_policy == ROOTFS_WORK_EXISTING_REFUSE &&
-          bigboss_source->content_size ==
-              sizeof EXPECTED_BIGBOSS_SOURCE - 1u &&
-          memcmp(bigboss_source->content, EXPECTED_BIGBOSS_SOURCE,
-                 sizeof EXPECTED_BIGBOSS_SOURCE - 1u) == 0,
-          "the BigBoss distribution source is not exact root:root 0644 data");
-    CHECK(ios3_party_source &&
-          ios3_party_source->kind == ROOTFS_WORK_ENTRY_FILE &&
-          ios3_party_source->permissions == 0644u &&
-          ios3_party_source->owner_id == 0u &&
-          ios3_party_source->group_id == 0u &&
-          ios3_party_source->existing_policy == ROOTFS_WORK_EXISTING_REFUSE &&
-          ios3_party_source->content_size ==
-              sizeof EXPECTED_IOS3_PARTY_SOURCE - 1u &&
-          memcmp(ios3_party_source->content, EXPECTED_IOS3_PARTY_SOURCE,
-                 sizeof EXPECTED_IOS3_PARTY_SOURCE - 1u) == 0,
-          "the iOS 3 repository source is not exact root:root 0644 data");
+    check_cydia_sources(plan);
     CHECK(apt_compat && apt_compat->kind == ROOTFS_WORK_ENTRY_FILE &&
           apt_compat->permissions == 0644u &&
           apt_compat->owner_id == 0u && apt_compat->group_id == 0u &&
@@ -660,10 +655,10 @@ static void test_complete_synthetic_plan(void) {
     CHECK(vm_guest_rootfs_plan_manifest_sha256(plan, digest),
           "plan manifest identity was not produced");
     static const uint8_t EXPECTED[VM_GUEST_PACKAGE_SHA256_SIZE] = {
-        0x44u, 0xb0u, 0x87u, 0x0du, 0x63u, 0x86u, 0x16u, 0x0au,
-        0xb2u, 0x06u, 0xd8u, 0xcdu, 0xf9u, 0x2du, 0x69u, 0xe3u,
-        0x57u, 0x11u, 0x3du, 0x4fu, 0x6fu, 0x02u, 0x15u, 0xa0u,
-        0xfeu, 0xe0u, 0x8du, 0x0au, 0xc7u, 0x86u, 0xefu, 0x34u
+        0x0au, 0xf7u, 0x0du, 0x31u, 0x4du, 0x7cu, 0x13u, 0xb4u,
+        0xd9u, 0x17u, 0x85u, 0x78u, 0xbcu, 0xaeu, 0x2bu, 0xe0u,
+        0x65u, 0xefu, 0x08u, 0xa8u, 0xafu, 0x95u, 0xdfu, 0xa9u,
+        0x64u, 0x8eu, 0x8au, 0x09u, 0xa6u, 0xa0u, 0x8fu, 0xfcu
     };
     CHECK(memcmp(digest, EXPECTED, sizeof digest) == 0,
           "synthetic plan identity changed");
@@ -777,6 +772,7 @@ static void test_real_packages_when_supplied(void) {
           "real package plan refused: %s / %s",
           vm_guest_rootfs_status_text(status), detail);
     if (!plan) return;
+    check_cydia_sources(plan);
     vm_guest_rootfs_stats_t stats;
     vm_guest_rootfs_plan_get_stats(plan, &stats);
     CHECK(stats.packages == 30u && stats.foundation_packages == 14u,
