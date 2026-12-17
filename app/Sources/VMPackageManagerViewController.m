@@ -457,6 +457,10 @@ static UIImage *Tile(NSString *symbol) {
         screen.navigationItem.rightBarButtonItem=button;
         NSMutableDictionary *hero=[[self packageRow:p] mutableCopy]; hero[@"action"]=@""; hero[@"hero"]=@YES;
         hero[@"detail"]=[NSString stringWithFormat:@"%@\n%@",p[@"Version"] ?: @"",old ? [@"Installed: " stringByAppendingString:old[@"Version"]] : @"Not installed"];
+        if (_busy && !_operation) {
+            hero[@"detail"]=@"Checking dependencies…";
+            hero[@"spinner"]=@YES;
+        }
         [hero removeObjectForKey:@"package"];
         [sections addObject:Section(nil,@[hero],nil)];
         if (protected || older) [sections addObject:Section(nil,@[Row(@"Managed in Cydia",older ? @"Downgrades must be performed in the guest's package manager." : @"Core and held packages cannot be changed here.",@"lock",nil)],nil)];
@@ -589,7 +593,6 @@ static UIImage *Tile(NSString *symbol) {
 }
 - (void)report:(NSString *)message {
     dispatch_async(dispatch_get_main_queue(),^{
-        self->_message=message;
         VMPackageScreen *op=self->_operation;
         if (op && op==self.activeNavigation.topViewController) {
             NSString *text=[(op.log ?: @"") stringByAppendingFormat:@"\n%@",message];
@@ -600,7 +603,10 @@ static UIImage *Tile(NSString *symbol) {
                 else if ([message containsString:@"Running guest dpkg"]) { op.operationState=op.removing ? @"Removing package" : @"Installing packages"; op.operationDetail=@"Your guest is applying the changes."; }
             }
             [self render:op];
-        } else [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
+        } else {
+            self->_message=message;
+            [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
+        }
     });
 }
 - (void)acceptInstalled:(NSArray *)records status:(NSData *)status {
@@ -723,7 +729,8 @@ static UIImage *Tile(NSString *symbol) {
 - (void)plan:(NSDictionary *)package removing:(BOOL)removing {
     if (_busy || _connecting || !_status || !package) return;
     _operation=nil;
-    [self setWorking:YES]; [self report:@"Checking dependencies…"];
+    [self setWorking:YES];
+    [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
     dispatch_async(_queue,^{
         NSError *error=nil; NSArray *plan=nil;
         BOOL connected=[self readInstalled:&error];
@@ -734,6 +741,7 @@ static UIImage *Tile(NSString *symbol) {
         NSData *status=self->_status;
         dispatch_async(dispatch_get_main_queue(),^{
             [self setWorking:NO];
+            self->_message=connected ? @"Installed list is current." : @"Connection interrupted. Trying again…";
             if (!connected) {
                 self->_status=nil;
                 self->_finishReady=NO;
@@ -812,9 +820,17 @@ static UIImage *Tile(NSString *symbol) {
             }
             [self setWorking:NO]; op.outcome=error ? -1 : 1;
             op.navigationItem.hidesBackButton=YES;
-            op.operationState=error ? @"Needs attention" : removing ? @"Removal complete" : @"Installation complete";
-            op.operationDetail=error.localizedDescription ?: (finish ?
-                [NSString stringWithFormat:@"Verified in your guest. %@ is required.",FinishTitle(finish)] : @"Verified in your guest. No restart was requested.");
+            if (!sentToGuest && self->_repository.canceled) {
+                op.operationState=@"Download canceled";
+                op.operationDetail=@"Nothing was installed. You can try again.";
+            } else if (sentToGuest && !result && self->_bridge.canceled) {
+                op.operationState=@"Stopped waiting";
+                op.operationDetail=@"The guest may still be working. Check Installed before trying again.";
+            } else {
+                op.operationState=error ? @"Needs attention" : removing ? @"Removal complete" : @"Installation complete";
+                op.operationDetail=error.localizedDescription ?: (finish ?
+                    [NSString stringWithFormat:@"Verified in your guest. %@ is required.",FinishTitle(finish)] : @"Verified in your guest. No restart was requested.");
+            }
             [self report:op.operationDetail]; [self renderAll];
         });
     });
@@ -860,7 +876,7 @@ static UIImage *Tile(NSString *symbol) {
     if (!_busy) return;
     _bridge.canceled=YES; _repository.canceled=YES;
     if (_operation) {
-        [self report:@"Stopping the host wait. If dpkg started, it keeps running inside the guest. Refresh Installed before retrying."];
+        [self report:@"Stopping…"];
     } else {
         _message=@"Canceling refresh…";
         [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
