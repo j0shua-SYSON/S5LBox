@@ -189,12 +189,40 @@ int main(void) { @autoreleasepool {
     CHECK(![c planInstall:conflict error:&error]);
     c.packages=@[Pkg(@"circlea",@"1",@"circleb"),Pkg(@"circleb",@"1",@"circlea")];
     CHECK(![c planInstall:c.packages[0] error:&error]);
+    CHECK([error.localizedDescription containsString:@"dependency loop"]);
+    CHECK([error.localizedDescription containsString:@"circlea"]);
+    // An impossible firmware requirement takes priority over a cycle, even
+    // when the cycle is in Pre-Depends and Cydia is already installed.
+    c.installed=@[firmware, Installed(Pkg(@"cydia",@"1",@""))];
+    NSMutableDictionary *limited=[Pkg(@"sample",@"1",@"firmware (>= 5.0)") mutableCopy];
+    limited[@"Pre-Depends"]=@"circlea";
+    CHECK(![c planInstall:limited error:&error]);
+    CHECK([error.localizedDescription containsString:@"5.0 or later"]);
+    CHECK([error.localizedDescription containsString:@"3.1.3"]);
+    CHECK(![error.localizedDescription containsString:@"Cydia"]);
+    CHECK(![c planInstall:Pkg(@"sample",@"1",@"circlea, firmware (<< 3.1.3)") error:&error]);
+    CHECK([error.localizedDescription containsString:@"earlier than 3.1.3"]);
+    CHECK([c planInstall:Pkg(@"sample",@"1",@"firmware (>= 5.0) | cydia") error:&error].count==1);
+    CHECK([c planInstall:Pkg(@"sample",@"1",@"firmware (= 3.1.3)") error:&error].count==1);
     CHECK(![c planInstall:Pkg(@"newapp",@"1",@"support:any") error:&error]);
     CHECK(![c planInstall:Pkg(@"dpkg",@"9",@"") error:&error]);
     NSDictionary *low=Pkg(@"support",@"1",@""), *high=Pkg(@"support",@"2",@"");
     c.packages=@[low,high];
     CHECK(![c planInstall:Pkg(@"newapp",@"1",@"support (>= 2), support (<< 2)") error:&error]);
     CHECK([c planInstall:Pkg(@"newapp",@"1",@"support (>= 2)") error:&error].count==2);
+    // A cached candidate list can serve different constraints. Replacing
+    // the catalog invalidates both hits and misses, including virtual names.
+    NSDictionary *anyVersion=Pkg(@"newapp",@"1",@"support");
+    CHECK([[c planInstall:anyVersion error:&error].firstObject isEqual:high]);
+    CHECK([[c planInstall:Pkg(@"newapp",@"1",@"support (<< 2)") error:&error].firstObject isEqual:low]);
+    NSDictionary *usesAlias=Pkg(@"newapp",@"1",@"alias");
+    CHECK(![c planInstall:usesAlias error:&error]);
+    provider[@"Provides"]=@"virtual, alias";
+    c.packages=@[low,provider];
+    CHECK([[c planInstall:anyVersion error:&error].firstObject isEqual:low]);
+    CHECK([[c planInstall:usesAlias error:&error].firstObject isEqual:provider]);
+    CHECK(![c planInstall:Pkg(@"newapp",@"1",@"alias (>= 1)") error:&error]);
+    c.packages=@[low,high];
     // A dependency upgrade must not break an already-installed reverse dependency.
     c.installed=@[Installed(low),Installed(Pkg(@"existing",@"1",@"support (<< 2)"))];
     CHECK(![c planInstall:Pkg(@"newapp",@"1",@"support (>= 2)") error:&error]);
