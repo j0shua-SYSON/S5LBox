@@ -61,6 +61,7 @@ static UIImage *Tile(NSString *symbol) {
 - (void)render:(VMPackageScreen *)screen;
 - (void)select:(NSDictionary *)row screen:(VMPackageScreen *)screen;
 - (void)refresh;
+- (void)refreshSources:(NSArray *)updates readGuest:(BOOL)readGuest;
 - (void)connectGuest;
 - (void)scheduleGuestConnection;
 - (void)closePackages;
@@ -158,6 +159,9 @@ static UIImage *Tile(NSString *symbol) {
 
 @implementation VMPackageManagerViewController {
     VMPackageCatalog *_catalog;
+    VMPackageSourceSession *_sourceSession;
+    NSArray *_sortedPackages;
+    NSDictionary *_installedByID;
     VMPackageRepository *_repository;
     VMPackageBridge *_bridge;
     NSMutableArray<NSDictionary *> *_sources;
@@ -166,7 +170,7 @@ static UIImage *Tile(NSString *symbol) {
     NSString *_message;
     NSError *_lastConnectionError;
     BOOL _busy, _idleWasDisabled, _holdsIdleTimer;
-    BOOL _connecting, _needsSetup, _closed, _loadedSources;
+    BOOL _connecting, _needsSetup, _closed, _refreshingSources;
     BOOL _connectionTimedOut, _finishingSetup;
     NSTimeInterval _connectionDeadline;
     NSString *_instanceID;
@@ -176,7 +180,8 @@ static UIImage *Tile(NSString *symbol) {
     UIBackgroundTaskIdentifier _background;
     __weak VMPackageScreen *_operation;
 }
-- (instancetype)initWithTransport:(VMUSBTransport *)transport instanceID:(NSString *)identifier {
+- (instancetype)initWithTransport:(VMUSBTransport *)transport instanceID:(NSString *)identifier
+                    sourceSession:(VMPackageSourceSession *)sourceSession {
     self=[super init]; if (!self) return nil;
     _finishingSetup=[VMPackageBridge awaitingFirstConnectionForInstance:identifier];
     _catalog=[VMPackageCatalog new]; _repository=[VMPackageRepository new];
@@ -185,11 +190,8 @@ static UIImage *Tile(NSString *symbol) {
     _queue=dispatch_queue_create("com.j0shua.S5LBox.packages",DISPATCH_QUEUE_SERIAL);
     _background=UIBackgroundTaskInvalid;
     _sources=[[VMPackageRepository sourcesForDefaults:NSUserDefaults.standardUserDefaults] mutableCopy];
-    NSArray *cached=[NSArray arrayWithContentsOfURL:[[VMPackageRepository directory] URLByAppendingPathComponent:@"catalog.plist"]];
-    NSMutableArray *active=[NSMutableArray array];
-    for (NSDictionary *p in cached) for (NSDictionary *source in _sources)
-        if ([p[@"_base"] isEqual:source[@"base"]]) { [active addObject:p]; break; }
-    _catalog.packages=active;
+    _sourceSession=sourceSession;
+    _catalog.packages=[_sourceSession packagesForSources:_sources];
     _message=@"Refresh sources to get started.";
     // On iOS 15 UITabBarController may load its view from super's init.
     // Build only after the worker queue, bridge and catalog actually exist.
@@ -273,8 +275,11 @@ static UIImage *Tile(NSString *symbol) {
                 self->_connectionTimedOut=NO;
                 self->_lastConnectionError=nil;
                 self->_message=@"Connected to your guest.";
-                [self renderAll];
-                if (!self->_loadedSources) [self refresh];
+                // A new sheet or a USB reconnect needs a fresh installed list.
+                // The guest boot, not the sheet, owns the automatic index load.
+                if ([self->_sourceSession takeInitialRefresh] && self->_sources.count)
+                    [self refreshSources:self->_sources readGuest:NO];
+                else [self renderAll];
             } else {
                 self->_status=nil;
                 self->_lastConnectionError=error;
@@ -306,16 +311,20 @@ static UIImage *Tile(NSString *symbol) {
     return items;
 }
 - (NSDictionary *)installed:(NSString *)name {
-    for (NSDictionary *p in _catalog.installed) if (Installed(p) && [p[@"Package"] isEqual:name]) return p;
-    return nil;
+    return _installedByID[name];
 }
 - (NSArray *)packagesFor:(VMPackageScreen *)screen {
-    NSArray *items=[screen.kind isEqual:@"installed"] ? [self installedPackages] : _catalog.packages;
+    BOOL installed=[screen.kind isEqual:@"installed"];
     NSMutableArray *result=[NSMutableArray array]; NSMutableSet *seen=[NSMutableSet set];
-    NSArray *sorted=[items sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b) {
-        NSComparisonResult n=[Name(a) localizedCaseInsensitiveCompare:Name(b)];
-        return n ?: -VMPackageVersionCompare(a[@"Version"],b[@"Version"]);
-    }];
+    NSArray *sorted=installed ? nil : _sortedPackages;
+    if (!sorted) {
+        NSArray *items=installed ? [self installedPackages] : _catalog.packages;
+        sorted=[items sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b) {
+            NSComparisonResult n=[Name(a) localizedCaseInsensitiveCompare:Name(b)];
+            return n ?: -VMPackageVersionCompare(a[@"Version"],b[@"Version"]);
+        }];
+        if (!installed) _sortedPackages=sorted;
+    }
     for (NSDictionary *p in sorted) {
         if (screen.context[@"source"] && ![p[@"_base"] isEqual:screen.context[@"source"]]) continue;
         if (screen.context[@"category"] && ![(p[@"Section"] ?: @"Other") isEqual:screen.context[@"category"]]) continue;
@@ -353,7 +362,7 @@ static UIImage *Tile(NSString *symbol) {
         if (!_busy) [screen.refreshControl endRefreshing];
     }
     if ([kind isEqual:@"home"]) {
-        NSMutableDictionary *status=[Row(_busy ? @"Refreshing packages" : _status ? @"Connected" : _needsSetup ? @"Welcome to Packages" : _connectionTimedOut ? @"Couldn’t connect" : @"Connecting to iPhone OS",
+        NSMutableDictionary *status=[Row(_refreshingSources ? @"Refreshing sources" : _status ? @"Connected" : _needsSetup ? @"Welcome to Packages" : _connectionTimedOut ? @"Couldn’t connect" : @"Connecting to iPhone OS",
             _message,_status ? @"checkmark.circle" : @"shippingbox",_status && !_busy ? @"refresh" : nil) mutableCopy];
         status[@"spinner"]=@(_busy || (!_needsSetup && !_status && !_connectionTimedOut));
         if (!_status) {
@@ -401,7 +410,8 @@ static UIImage *Tile(NSString *symbol) {
             if ([source[@"index"] isEqual:[VMPackageRepository bigBossSource][@"index"]]) hasBigBoss = YES;
         if (!hasBigBoss) [sections addObject:Section(@"More sources",@[Row(@"BigBoss",@"Legacy HTTP repository",@"globe",@"bigboss")],
             @"Only add sources you trust. Repository signatures are not verified; HTTP sources can be altered in transit.")];
-        [sections addObject:Section(nil,@[Row(_busy ? @"Refreshing sources" : @"Last refresh",_message,nil,nil)],nil)];
+        [sections addObject:Section(nil,@[Row(_refreshingSources ? @"Refreshing sources" : @"Last refresh",
+            _refreshingSources ? _message : (_sourceSession.refreshMessage ?: @"Not refreshed this session."),nil,nil)],nil)];
     } else if ([kind isEqual:@"categories"]) {
         NSMutableDictionary *counts=[NSMutableDictionary dictionary]; NSMutableSet *seen=[NSMutableSet set];
         for (NSDictionary *p in _catalog.packages) {
@@ -435,7 +445,8 @@ static UIImage *Tile(NSString *symbol) {
         BOOL older=old && VMPackageVersionCompare(p[@"Version"],old[@"Version"])<0;
         NSString *action=available ? old && [old[@"Version"] isEqual:p[@"Version"]] ? @"Installed" : newer ? @"Update" : @"Install" : @"Remove";
         UIBarButtonItem *button=[[UIBarButtonItem alloc] initWithTitle:action style:UIBarButtonItemStyleDone target:self action:@selector(packageAction)];
-        button.enabled=!_busy && !_connecting && _status && !protected && !older && ![action isEqual:@"Installed"];
+        button.enabled=!_busy && !_connecting && _status && !protected && !older && ![action isEqual:@"Installed"] &&
+            (available ? [_catalog.packages containsObject:p] : old!=nil);
         screen.navigationItem.rightBarButtonItem=button;
         NSMutableDictionary *hero=[[self packageRow:p] mutableCopy]; hero[@"action"]=@""; hero[@"hero"]=@YES;
         hero[@"detail"]=[NSString stringWithFormat:@"%@\n%@",p[@"Version"] ?: @"",old ? [@"Installed: " stringByAppendingString:old[@"Version"]] : @"Not installed"];
@@ -485,8 +496,16 @@ static UIImage *Tile(NSString *symbol) {
     // remains browsable offline; package mutations still require live status.
     for (NSUInteger i=1;i<self.viewControllers.count;i++)
         self.viewControllers[i].tabBarItem.enabled=!_busy && (_status || _catalog.packages.count);
-    for (UINavigationController *nav in self.viewControllers) for (VMPackageScreen *screen in nav.viewControllers) [self render:screen];
-    NSArray *updates=[self packagesFor:(VMPackageScreen *)[(UINavigationController *)self.viewControllers[2] viewControllers].firstObject];
+    // Offscreen lists update in viewWillAppear. Rebuilding every search result
+    // for a connection or download progress event also loses scroll position.
+    [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
+    NSMutableSet *updates=[NSMutableSet set];
+    for (NSDictionary *p in _catalog.packages) {
+        NSDictionary *old=[self installed:p[@"Package"]];
+        if (old && ![VMPackageCatalog protectedPackage:old] &&
+            VMPackageVersionCompare(p[@"Version"],old[@"Version"])>0)
+            [updates addObject:p[@"Package"]];
+    }
     self.viewControllers[2].tabBarItem.badgeValue=updates.count ? [NSString stringWithFormat:@"%lu",(unsigned long)updates.count] : nil;
 }
 - (void)push:(VMPackageScreen *)screen { [self.activeNavigation pushViewController:screen animated:YES]; }
@@ -564,7 +583,7 @@ static UIImage *Tile(NSString *symbol) {
     dispatch_async(dispatch_get_main_queue(),^{
         self->_message=message;
         VMPackageScreen *op=self->_operation;
-        if (op) {
+        if (op && op==self.activeNavigation.topViewController) {
             NSString *text=[(op.log ?: @"") stringByAppendingFormat:@"\n%@",message];
             op.log=text.length>32768 ? [text substringFromIndex:text.length-32768] : text;
             if (!op.outcome) {
@@ -573,8 +592,15 @@ static UIImage *Tile(NSString *symbol) {
                 else if ([message containsString:@"Running guest dpkg"]) { op.operationState=op.removing ? @"Removing package" : @"Installing packages"; op.operationDetail=@"Your guest is applying the changes."; }
             }
             [self render:op];
-        } else [self renderAll];
+        } else [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
     });
+}
+- (void)acceptInstalled:(NSArray *)records status:(NSData *)status {
+    _status=status;
+    _catalog.installed=records;
+    NSMutableDictionary *byID=[NSMutableDictionary dictionary];
+    for (NSDictionary *p in records) if (Installed(p)) byID[p[@"Package"]]=p;
+    _installedByID=[byID copy];
 }
 - (BOOL)readInstalled:(NSError **)error {
     NSData *status=[_bridge status:error]; if (!status) return NO;
@@ -583,7 +609,8 @@ static UIImage *Tile(NSString *symbol) {
     __block BOOL accepted=NO;
     dispatch_sync(dispatch_get_main_queue(),^{
         if (self->_closed || self->_bridge.canceled) return;
-        self->_status=status; self->_catalog.installed=records; self->_finishAction=finish; self->_finishReady=ready;
+        [self acceptInstalled:records status:status];
+        self->_finishAction=finish; self->_finishReady=ready;
         // Only an accepted live status read proves the package service is
         // reachable. It does not claim all Cydia first-boot jobs have finished.
         [VMPackageBridge noteSuccessfulConnectionForInstance:self->_instanceID];
@@ -599,21 +626,38 @@ static UIImage *Tile(NSString *symbol) {
         _lastConnectionError=nil;
         [self connectGuest]; return;
     }
-    if (!_queue || _busy) return; _operation=nil; [self setWorking:YES]; [self report:@"Loading repositories…"];
-    _loadedSources=YES;
+    // Refresh Installed checks dpkg only, even after an interrupted operation.
+    [self refreshSources:self.selectedIndex==3 ? nil : _sources readGuest:YES];
+}
+- (void)refreshSources:(NSArray *)updates readGuest:(BOOL)readGuest {
+    if (!_queue || _closed || _busy || _connecting) return;
+    _operation=nil; [self setWorking:YES];
     NSArray *sources=[_sources copy];
+    NSArray *requested=[updates copy];
+    NSArray *previous=_catalog.packages;
+    _refreshingSources=requested.count>0;
+    _message=_refreshingSources ? @"Loading repositories…" : readGuest ? @"Checking installed packages…" : @"Updating sources…";
+    [self renderAll];
     dispatch_async(_queue,^{
         NSError *guestError=nil,*repoError=nil;
-        NSArray *packages=[self->_repository refresh:sources error:&repoError];
-        if (packages) dispatch_sync(dispatch_get_main_queue(),^{ self->_catalog.packages=packages; });
-        [self report:@"Connecting to your guest…"];
-        BOOL guest=[self readInstalled:&guestError];
+        NSArray *packages=requested ? [self->_repository refresh:sources updating:requested
+            previous:previous error:&repoError] : nil;
+        BOOL guest=!readGuest || [self readInstalled:&guestError];
         dispatch_async(dispatch_get_main_queue(),^{
+            self->_refreshingSources=NO;
             [self setWorking:NO];
             if (self->_closed) return;
+            if (packages) {
+                [self->_sourceSession acceptPackages:packages forSources:sources];
+                self->_catalog.packages=[self->_sourceSession packagesForSources:sources];
+                self->_sortedPackages=nil;
+            }
+            if (requested) self->_sourceSession.refreshMessage=repoError.localizedDescription ?:
+                [NSString stringWithFormat:@"%lu package versions.",(unsigned long)self->_catalog.packages.count];
             if (!guest) self->_status=nil;
             if (!guest && self->_bridge.canceled) self->_connectionTimedOut=YES;
-            self->_message=guestError.localizedDescription ?: repoError.localizedDescription ?: (guest ? [NSString stringWithFormat:@"%lu package versions. Installed list is current.",(unsigned long)self->_catalog.packages.count] : @"Connection interrupted. Try again.");
+            self->_message=guestError.localizedDescription ?: repoError.localizedDescription ?:
+                (!guest ? @"Connection interrupted. Try again." : requested ? self->_sourceSession.refreshMessage : @"Installed list is current.");
             if (guestError && repoError) self->_message=[NSString stringWithFormat:@"%@\nSources: %@",guestError.localizedDescription,repoError.localizedDescription];
             [self renderAll];
             if (!guest && !self->_bridge.canceled) [self scheduleGuestConnection];
@@ -642,7 +686,8 @@ static UIImage *Tile(NSString *symbol) {
         NSString *index=source[@"index"];
         for (NSDictionary *old in self->_sources) if ([old[@"index"] isEqual:index]) return;
         [self->_sources addObject:source];
-        [NSUserDefaults.standardUserDefaults setObject:self->_sources forKey:@"PackageManagerSources-v1"]; [self refresh];
+        [NSUserDefaults.standardUserDefaults setObject:self->_sources forKey:@"PackageManagerSources-v1"];
+        [self refreshSources:@[source] readGuest:NO];
     }]];
     [self.activeNavigation.topViewController presentViewController:alert animated:YES completion:nil];
 }
@@ -651,7 +696,10 @@ static UIImage *Tile(NSString *symbol) {
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Remove source" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
         [self->_sources removeObject:source]; [NSUserDefaults.standardUserDefaults setObject:self->_sources forKey:@"PackageManagerSources-v1"];
-        self->_catalog.packages=@[]; [self.activeNavigation popToRootViewControllerAnimated:YES]; [self refresh];
+        self->_catalog.packages=[self->_sourceSession packagesForSources:self->_sources];
+        self->_sortedPackages=nil;
+        [self.activeNavigation popToRootViewControllerAnimated:YES];
+        [self refreshSources:@[] readGuest:NO];
     }]]; [self.activeNavigation.topViewController presentViewController:alert animated:YES completion:nil];
 }
 - (void)packageAction {
@@ -659,16 +707,25 @@ static UIImage *Tile(NSString *symbol) {
     [self plan:screen.context removing:screen.context[@"Filename"]==nil];
 }
 - (void)plan:(NSDictionary *)package removing:(BOOL)removing {
-    if (_busy || _connecting || !_status || !package) return; [self setWorking:YES]; [self report:@"Checking dependencies…"];
+    if (_busy || _connecting || !_status || !package) return;
+    _operation=nil;
+    [self setWorking:YES]; [self report:@"Checking dependencies…"];
     dispatch_async(_queue,^{
         NSError *error=nil; NSArray *plan=nil;
-        if ([self readInstalled:&error]) {
+        BOOL connected=[self readInstalled:&error];
+        if (connected) {
             if (removing) { if ([self->_catalog canRemove:package error:&error]) plan=@[package]; }
             else plan=[self->_catalog planInstall:package error:&error];
         }
         NSData *status=self->_status;
         dispatch_async(dispatch_get_main_queue(),^{
-            [self setWorking:NO]; [self renderAll];
+            [self setWorking:NO];
+            if (!connected) {
+                self->_status=nil;
+                self->_finishReady=NO;
+                [self scheduleGuestConnection];
+            }
+            [self renderAll];
             if (!plan) { [self alert:@"Cannot apply these changes" message:error.localizedDescription ?: @"Unable to plan changes."]; return; }
             if (!plan.count) { [self alert:@"Already installed" message:@"This version is already installed in your guest."]; return; }
             VMPackageScreen *review=[self screen:@"review" title:@"Confirm changes" context:nil];
@@ -679,11 +736,26 @@ static UIImage *Tile(NSString *symbol) {
 - (void)confirmChanges {
     if (_busy) return;
     VMPackageScreen *review=(VMPackageScreen *)self.activeNavigation.topViewController;
+    if (![review.kind isEqual:@"review"] || !review.changes.count) return;
+    BOOL current=[_status isEqual:review.status];
+    if (!review.removing) for (NSDictionary *p in review.changes)
+        if (![_catalog.packages containsObject:p]) { current=NO; break; }
+    if (!current) {
+        [self alert:@"Packages changed" message:@"Go back and review the changes again."];
+        return;
+    }
     VMPackageScreen *op=[self screen:@"operation" title:@"" context:nil];
     op.changes=review.changes; op.removing=review.removing;
     op.operationState=op.removing ? @"Preparing removal" : @"Preparing installation";
     op.operationDetail=@"Connecting to your guest…"; op.log=@"Keep S5LBox open. Do not run Cydia at the same time.\n";
-    _operation=op; [self push:op]; [self setWorking:YES];
+    // A reviewed status snapshot is single-use. Done returns to the package
+    // that initiated the operation, including inside search and source lists.
+    NSMutableArray *stack=[self.activeNavigation.viewControllers mutableCopy];
+    [stack removeLastObject];
+    [stack addObject:op];
+    _operation=op;
+    [self.activeNavigation setViewControllers:stack animated:YES];
+    [self setWorking:YES];
     NSArray *plan=review.changes; NSData *status=review.status; BOOL removing=review.removing;
     dispatch_async(_queue,^{
         NSError *error=nil; NSData *result=nil; NSMutableArray *archives=[NSMutableArray array];
@@ -693,15 +765,20 @@ static UIImage *Tile(NSString *symbol) {
         for (NSDictionary *old in self->_catalog.installed) for (NSDictionary *p in plan)
             if ([old[@"Package"] isEqual:p[@"Package"]]) { [affected addObject:old]; break; }
         self->_bridge.respringAfterChanges=[VMPackageCatalog requiresRespring:affected];
+        BOOL sentToGuest=removing;
         if (removing) result=[self->_bridge remove:plan[0][@"Package"] status:status error:&error];
         else {
             for (NSDictionary *p in plan) {
                 @autoreleasepool { NSURL *url=[self->_repository download:p error:&error]; if (!url) break; [archives addObject:url]; }
             }
-            if (archives.count==plan.count) result=[self->_bridge install:archives status:status error:&error];
+            if (archives.count==plan.count && !self->_repository.canceled) {
+                sentToGuest=YES;
+                result=[self->_bridge install:archives status:status error:&error];
+            }
         }
         NSArray *installed=result ? [VMPackageCatalog parse:result error:&error] : nil;
-        if (!result && !error) error=VMPackageError(@"No completion was received from the guest. Refresh Installed before retrying.");
+        if (!result && !error) error=VMPackageError(sentToGuest ?
+            @"No completion was received from the guest. Refresh Installed before retrying." : @"Download canceled.");
         if (installed) for (NSDictionary *wanted in plan) {
             BOOL found=NO;
             for (NSDictionary *p in installed) if ([p[@"Package"] isEqual:wanted[@"Package"]] && Installed(p) &&
@@ -712,10 +789,15 @@ static UIImage *Tile(NSString *symbol) {
         NSUInteger finish=self->_bridge.finishAction;
         BOOL ready=!error && self->_bridge.finishReady && installed && Configured(installed);
         dispatch_async(dispatch_get_main_queue(),^{
-            self->_finishAction=finish; self->_finishReady=ready;
-            if (installed) { self->_catalog.installed=installed; self->_status=result; }
-            else if (error) { self->_status=nil; self->_connectionTimedOut=YES; }
+            // A failed download never touched dpkg. Only an uncertain guest
+            // operation invalidates live status, and neither discards sources.
+            if (sentToGuest) {
+                self->_finishAction=finish; self->_finishReady=ready;
+                if (installed) [self acceptInstalled:installed status:result];
+                else self->_status=nil;
+            }
             [self setWorking:NO]; op.outcome=error ? -1 : 1;
+            op.navigationItem.hidesBackButton=YES;
             op.operationState=error ? @"Needs attention" : removing ? @"Removal complete" : @"Installation complete";
             op.operationDetail=error.localizedDescription ?: (finish ?
                 [NSString stringWithFormat:@"Verified in your guest. %@ is required.",FinishTitle(finish)] : @"Verified in your guest. No restart was requested.");
@@ -748,7 +830,17 @@ static UIImage *Tile(NSString *symbol) {
     });
 }
 - (void)finishOperation {
-    if (_busy) return; _operation=nil; [self.activeNavigation popToRootViewControllerAnimated:YES]; [self renderAll];
+    if (_busy) return;
+    UINavigationController *nav=self.activeNavigation;
+    VMPackageScreen *op=(VMPackageScreen *)nav.topViewController;
+    if (![op.kind isEqual:@"operation"] || !op.outcome) return;
+    _operation=nil;
+    NSUInteger count=nav.viewControllers.count;
+    if (op.removing && op.outcome>0 && count>=3)
+        [nav popToViewController:nav.viewControllers[count-3] animated:YES];
+    else [nav popViewControllerAnimated:YES];
+    if (!_status) [self connectGuest];
+    else [self renderAll];
 }
 - (void)cancel {
     _bridge.canceled=YES; _repository.canceled=YES;

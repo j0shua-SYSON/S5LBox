@@ -281,6 +281,16 @@ compute the plan digest. InvoxiPlayGames uses its regular archive and is
 added only on fresh installs. Existing guests keep their source selections.
 The guest uses HTTP for compatibility with its legacy APT client. Adding a
 source does not grant it trusted status or install any of its packages.
+When first boot resumes after an interruption, the installer checks for a
+nonempty package list for each enabled default before it skips the network.
+If any list is missing, it attempts one bounded refresh and can still build
+the cache from the available lists when a repository is offline.
+
+The host Packages browser keeps repository records for one guest boot.
+Opening it again reads the guest's installed packages over USB and reuses
+the source catalog. A cable reconnect preserves the catalog. Starting a
+new engine or rebooting the guest resets the automatic refresh. Manual
+refresh remains available, and adding a source fetches only its index.
 
 The BigBoss migration adds a missing `s5lbox-bigboss.list` to older guests.
 It edits a private disk clone and replaces the live disk atomically, just

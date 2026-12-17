@@ -13,10 +13,12 @@ static NSDictionary *Installed(NSDictionary *p) { NSMutableDictionary *v=[p muta
 static NSURL *repositoryDirectory;
 @interface RepositoryFixture : VMPackageRepository
 @property(nonatomic, copy) NSDictionary<NSString *, NSData *> *responses;
+@property(nonatomic, strong) NSMutableArray<NSString *> *requests;
 @end
 @implementation RepositoryFixture
 + (NSURL *)directory { return repositoryDirectory; }
 - (NSData *)fetch:(NSURL *)url limit:(NSUInteger)limit error:(NSError **)error {
+    [self.requests addObject:url.absoluteString];
     NSData *data = self.responses[url.absoluteString];
     if (!data || data.length > limit) {
         if (error) *error = VMPackageError(@"Fixture source unavailable.");
@@ -91,6 +93,44 @@ static void TestSources(void) {
     error = nil;
     records = [repo refresh:@[bigboss,custom] error:&error];
     CHECK(records.count == 2 && error != nil); // retain failed BigBoss; update the healthy source
+    NSArray *both = @[bigboss,custom];
+    VMPackageSourceSession *boot = [VMPackageSourceSession new];
+    CHECK([boot takeInitialRefresh]);
+    [boot acceptPackages:records forSources:both];
+    NSArray *first = [boot packagesForSources:both];
+    CHECK(first.count == 2);
+    CHECK(![boot takeInitialRefresh]); // reopen or USB reconnect
+    CHECK([boot packagesForSources:[both copy]] == first);
+    CHECK([[VMPackageSourceSession new] takeInitialRefresh]); // separate boot or machine
+
+    // A new source must not redownload BigBoss. Removing a source is local.
+    repo.requests = [NSMutableArray array];
+    error = nil;
+    NSArray *merged = [repo refresh:both updating:@[custom] previous:first error:&error];
+    CHECK(!error && merged.count == 2 && repo.requests.count > 0);
+    for (NSString *url in repo.requests) CHECK([url hasPrefix:custom[@"index"]]);
+    [repo.requests removeAllObjects];
+    NSArray *kept = [repo refresh:@[custom] updating:@[] previous:merged error:&error];
+    CHECK(kept.count == 1 && !repo.requests.count);
+    CHECK([[boot packagesForSources:@[custom]] isEqual:kept]);
+    CHECK([boot packagesForSources:both].count == 1); // no resurrection after removal
+
+    // A failed or canceled refresh retains the in-memory results. A manual
+    // refresh can still replace them without granting a second automatic one.
+    repo.canceled = YES;
+    error = nil;
+    [boot acceptPackages:[repo refresh:both updating:both previous:kept error:&error] forSources:both];
+    CHECK(error && [[boot packagesForSources:both] isEqual:kept]);
+    CHECK(![boot takeInitialRefresh]);
+    repo.canceled = NO;
+    repo.responses = @{index:legacy};
+    error = nil;
+    merged = [repo refresh:both updating:both previous:kept error:&error];
+    CHECK(error && merged.count == 2);
+    [boot acceptPackages:merged forSources:both];
+    CHECK([boot packagesForSources:both].count == 2 && ![boot takeInitialRefresh]);
+    CHECK([boot packagesForSources:@[]].count == 0);
+    repo.responses = @{@"https://example.org/Packages":[@"Package: custom-package\nVersion: 2\nArchitecture: all\n\n" dataUsingEncoding:NSUTF8StringEncoding]};
     records = [repo refresh:@[custom] error:&error];
     CHECK(records.count == 1 && [records.firstObject[@"Package"] isEqual:@"custom-package"]);
     repo.canceled = YES;

@@ -1094,7 +1094,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
 - (void)openRuntimePackages {
     if (![self runtimeCanControlGuest] || [_engine isPaused] || self.presentedViewController) return;
     VMPackageManagerViewController *packages = [[VMPackageManagerViewController alloc]
-        initWithTransport:_engine.usbTransport instanceID:self.instanceID];
+        initWithTransport:_engine.usbTransport instanceID:self.instanceID
+        sourceSession:_engine.packageSources];
     packages.modalPresentationStyle = UIModalPresentationFullScreen;
     __weak EmulatorViewController *weakSelf = self;
     __weak VMPackageManagerViewController *weakPackages = packages;

@@ -11,6 +11,7 @@
 #import "VMGuest.h"
 #import "VMTouchMap.h"
 @class VMUSBTransport;
+@class VMPackageSourceSession;
 
 /* The iPhone 3G's physical inputs, in the order the control bar shows them.
  * The ringer is a sliding switch rather than a button on the real device; it is
@@ -112,6 +113,8 @@ typedef void (^VMEngineStopCompletion)(void);
 - (BOOL)isStarting;
 /* Service clients run off-main; this transport never accesses the guest disk. */
 - (VMUSBTransport *)usbTransport;
+/* A kernel restart replaces the catalog session. USB reconnects keep it. */
+@property (atomic, strong, readonly) VMPackageSourceSession *packageSources;
 
 /* Stop after this many retired instructions, 0 for no limit. Checked between
  * chunks on the emulator thread, so a change takes effect within a few tens of

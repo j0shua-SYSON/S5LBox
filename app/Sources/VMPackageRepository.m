@@ -5,6 +5,33 @@
 #include <bzlib.h>
 #include <zlib.h>
 
+@implementation VMPackageSourceSession {
+    BOOL _initialRefreshTaken;
+    NSArray *_sources, *_packages;
+}
+- (BOOL)takeInitialRefresh {
+    if (_initialRefreshTaken) return NO;
+    _initialRefreshTaken=YES;
+    return YES;
+}
+- (NSArray *)packagesForSources:(NSArray *)sources {
+    if ([_sources isEqual:sources]) return _packages;
+    NSArray *cached=_packages ?: [NSArray arrayWithContentsOfURL:
+        [[VMPackageRepository directory] URLByAppendingPathComponent:@"catalog.plist"]];
+    NSSet *active=[NSSet setWithArray:[sources valueForKey:@"base"]];
+    NSMutableArray *packages=[NSMutableArray array];
+    for (NSDictionary *p in cached)
+        if ([active containsObject:p[@"_base"]]) [packages addObject:p];
+    [self acceptPackages:packages forSources:sources];
+    return _packages;
+}
+- (void)acceptPackages:(NSArray *)packages forSources:(NSArray *)sources {
+    if (!packages) return; // Canceled or failed refresh. Keep the last usable catalog.
+    _sources=[sources copy];
+    _packages=[packages copy];
+}
+@end
+
 @implementation VMPackageRepository {
     NSMutableData *_received;
     NSUInteger _limit;
@@ -157,10 +184,21 @@
     return ok ? out : nil;
 }
 - (NSArray<NSDictionary *> *)refresh:(NSArray<NSDictionary *> *)sources error:(NSError **)error {
+    NSArray *previous = [NSArray arrayWithContentsOfURL:[[self.class directory] URLByAppendingPathComponent:@"catalog.plist"]];
+    return [self refresh:sources updating:sources previous:previous error:error];
+}
+- (NSArray<NSDictionary *> *)refresh:(NSArray<NSDictionary *> *)sources
+                           updating:(NSArray<NSDictionary *> *)updates
+                           previous:(NSArray<NSDictionary *> *)previous
+                              error:(NSError **)error {
     NSMutableArray *all = [NSMutableArray array];
     NSMutableArray *warnings = [NSMutableArray array];
-    NSArray *previous = [NSArray arrayWithContentsOfURL:[[self.class directory] URLByAppendingPathComponent:@"catalog.plist"]];
     for (NSDictionary *source in sources) {
+        if (![updates containsObject:source]) {
+            for (NSDictionary *p in previous)
+                if ([p[@"_base"] isEqual:source[@"base"]]) [all addObject:p];
+            continue;
+        }
         _allowHTTP=[source[@"allowHTTP"] boolValue];
         if (self.progress) self.progress([NSString stringWithFormat:@"Loading %@",source[@"name"]]);
         NSData *data = nil; NSError *failure = nil;
@@ -192,6 +230,7 @@
             [all addObject:p];
         }
     }
+    if (self.canceled) { if (error) *error = VMPackageError(@"Canceled."); return nil; }
     // Atomic replacement, with each failed source retaining its previous index.
     NSData *cache = [NSPropertyListSerialization dataWithPropertyList:all format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
     if (!cache || ![cache writeToURL:[[self.class directory] URLByAppendingPathComponent:@"catalog.plist"] options:NSDataWritingAtomic error:error]) return nil;

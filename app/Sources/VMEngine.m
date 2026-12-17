@@ -43,6 +43,7 @@
 #import "VMFirmwareStore.h"
 #import "VMSettings.h"
 #import "VMUSBTransport.h"
+#import "VMPackageRepository.h"
 #import "VMUSBClockSync.h"
 #import "VMUSBRecovery.h"
 #include "usb_host.h"
@@ -133,6 +134,7 @@ static uint64_t vm_now_ns(void) {
 
 // Declared up front so every call below is checked against a prototype.
 @interface VMEngine ()
+@property (atomic, strong, readwrite) VMPackageSourceSession *packageSources;
 - (void)threadMain:(id)unused;
 - (void)startupMain:(id)unused;
 - (BOOL)prepareMachine;
@@ -902,6 +904,7 @@ static double vm_engine_now_seconds(void) {
 
     _usbHostActive = _machine.usbotg.enabled != 0;
     _usbBootGeneration = vm_firmware_boot_restart_count(_firmwareBoot);
+    self.packageSources = [VMPackageSourceSession new];
     vm_usb_recovery_reset(&_usbRecovery);
     if (_usbHostActive) [_usbTransport beginSession];
     else [_usbTransport endSession:@"This boot has no virtual USB controller. Enable USB OTG, shut down, and start the machine again."];
@@ -2122,6 +2125,7 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
                     // host's usbmux sequences or open service channels. Use
                     // the actual reboot boundary, not just USB register state.
                     _usbBootGeneration = generation;
+                    self.packageSources = [VMPackageSourceSession new];
                     vm_usb_recovery_reset(&_usbRecovery);
                     [_usbTransport beginSession];
                     if (_usbMux) {
