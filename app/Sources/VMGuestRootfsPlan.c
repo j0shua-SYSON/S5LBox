@@ -22,12 +22,17 @@
 static const struct {
     const char *path;
     const char *line;
+    const char *packages;
 } CYDIA_SOURCES[] = {
-    { VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH, VM_GUEST_ROOTFS_SAURIK_SOURCE_LINE },
-    { VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH, VM_GUEST_ROOTFS_BIGBOSS_SOURCE_LINE },
-    { VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH, VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE },
+    { VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH, VM_GUEST_ROOTFS_SAURIK_SOURCE_LINE,
+      "apt.saurik.com_cydia_._Packages" },
+    { VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH, VM_GUEST_ROOTFS_BIGBOSS_SOURCE_LINE,
+      "apt.thebigboss.org_repofiles_cydia_dists_stable_main_binary-iphoneos-arm_Packages" },
+    { VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH, VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE,
+      "ios3.party_._Packages" },
     { VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_PATH,
-      VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_LINE }
+      VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_LINE,
+      "cydia.invoxiplaygames.uk_._Packages" }
 };
 #define CYDIA_SOURCE_COUNT (sizeof CYDIA_SOURCES / sizeof CYDIA_SOURCES[0])
 
@@ -466,6 +471,23 @@ static bool plan_script_package(vm_guest_rootfs_plan_t *plan,
            plan_script_append(plan, "\" || exit 1\n");
 }
 
+/* An interrupted update can leave valid caches for just the smallest repos.
+ * Only skip the first-boot refresh when each enabled default has an index.
+ * After the bounded attempt, publish whatever is usable, even offline. */
+static bool plan_script_retained_lists(vm_guest_rootfs_plan_t *plan) {
+    if (!plan_script_append(plan, "retained_lists_complete() {\n"))
+        return false;
+    for (size_t i = 0u; i < CYDIA_SOURCE_COUNT; i++) {
+        if (!plan_script_append(plan, "    [ ! -s ") ||
+            !plan_script_append(plan, CYDIA_SOURCES[i].path) ||
+            !plan_script_append(plan, " ] || [ -s /private/var/lib/apt/lists/") ||
+            !plan_script_append(plan, CYDIA_SOURCES[i].packages) ||
+            !plan_script_append(plan, " ] || return 1\n"))
+            return false;
+    }
+    return plan_script_append(plan, "    return 0\n}\n");
+}
+
 static bool plan_script_apt_cache_tool(
     vm_guest_rootfs_plan_t *plan,
     const vm_guest_package_t *package) {
@@ -572,9 +594,12 @@ static bool plan_script_apt_cache_tool(
                "    kill -TERM \"$watchdog_pid\" >/dev/null 2>&1 || true\n"
                "    wait \"$watchdog_pid\" >/dev/null 2>&1 || true\n"
                "    return \"$apt_status\"\n"
-               "}\n"
+               "}\n") &&
+           plan_script_retained_lists(plan) &&
+           plan_script_append(
+               plan,
                "cache_ready=0\n"
-               "if generate_caches; then\n"
+               "if retained_lists_complete && generate_caches; then\n"
                "    if publish_caches; then\n"
                "        cache_ready=1\n"
                "        echo 'retained repository lists produced valid Cydia caches'\n"

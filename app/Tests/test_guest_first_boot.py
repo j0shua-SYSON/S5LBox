@@ -55,6 +55,47 @@ mock_sleep() {
 '''
 
 
+def test_retained_sources(root, bash, script):
+    # Exercise the emitted first-boot decision with actual list files. Only
+    # the external tools and network are stubbed. An offline refresh fails.
+    sources = root / "private/etc/apt/sources.list.d"
+    lists = root / "private/var/lib/apt/lists"
+    sources.mkdir(parents=True)
+    lists.mkdir(parents=True)
+    names = {
+        "saurik.list": "apt.saurik.com_cydia_._Packages",
+        "s5lbox-ios3-party.list": "ios3.party_._Packages",
+        "s5lbox-bigboss.list":
+            "apt.thebigboss.org_repofiles_cydia_dists_stable_main_binary-iphoneos-arm_Packages",
+        "s5lbox-invoxiplaygames.list": "cydia.invoxiplaygames.uk_._Packages",
+    }
+    for source, index in names.items():
+        (sources / source).write_text("enabled")
+        (lists / index).write_text("packages")
+    start = script.index("retained_lists_complete()")
+    end = script.index("if [ \"$cache_ready\"", start)
+    decision = script[start:end].replace("/private/", "./private/")
+    (root / "indexes.sh").write_text(
+        "generate_caches() { return 0; }\n"
+        "publish_caches() { echo publish; }\n"
+        "run_apt_update() { echo refresh; return 1; }\n" + decision, newline="\n")
+
+    def events():
+        output = subprocess.check_output([bash, "indexes.sh"], cwd=root, timeout=10, text=True)
+        return [line for line in output.splitlines() if line in ("publish", "refresh")]
+
+    assert events() == ["publish"]
+    for source, index in names.items():
+        (lists / index).write_bytes(b"")
+        assert events() == ["refresh", "publish"], source
+        (lists / index).unlink()
+        assert events() == ["refresh", "publish"], source
+        (sources / source).unlink()
+        assert events() == ["publish"], source
+        (sources / source).write_text("enabled")
+        (lists / index).write_text("packages")
+
+
 def main():
     executable, bash, build_dir = sys.argv[1:]
     # Explicit build-local staging: never use the system temporary directory.
@@ -65,6 +106,7 @@ def main():
                        check=True, capture_output=True)
         script = emitted.read_text()
         assert "appsync_archive" not in script, "opt-out must not stage or install AppSync"
+        test_retained_sources(root, bash, script)
         subprocess.run([executable, "--write-appsync-script", str(emitted)],
                        check=True, capture_output=True)
         script = emitted.read_text()
