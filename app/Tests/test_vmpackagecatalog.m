@@ -124,6 +124,18 @@ static void TestSources(void) {
     CHECK(![boot takeInitialRefresh]);
     repo.canceled = NO;
     repo.responses = @{index:legacy};
+    // Stop partway through a manual refresh, after one source succeeded.
+    // Neither the session nor the catalog on disk should publish partial data.
+    __weak RepositoryFixture *weakRepo=repo;
+    __block NSUInteger started=0;
+    repo.progress=^(__unused NSString *message) { if (++started==2) weakRepo.canceled=YES; };
+    error = nil;
+    [boot acceptPackages:[repo refresh:both updating:both previous:kept error:&error] forSources:both];
+    CHECK(started==2 && error && [[boot packagesForSources:both] isEqual:kept]);
+    CHECK([[NSArray arrayWithContentsOfURL:[repositoryDirectory URLByAppendingPathComponent:@"catalog.plist"]] isEqual:kept]);
+    CHECK(![boot takeInitialRefresh]);
+    repo.progress=nil;
+    repo.canceled=NO;
     error = nil;
     merged = [repo refresh:both updating:both previous:kept error:&error];
     CHECK(error && merged.count == 2);

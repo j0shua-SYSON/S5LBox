@@ -354,16 +354,23 @@ static UIImage *Tile(NSString *symbol) {
     if (!screen.isViewLoaded) return;
     NSString *kind=screen.kind; NSMutableArray *sections=[NSMutableArray array];
     if ([@[@"home",@"sources",@"changes",@"installed",@"search"] containsObject:kind]) {
-        UIBarButtonItem *refresh=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(refresh)];
-        UIBarButtonItem *cancel=[[UIBarButtonItem alloc] initWithTitle:@"Cancel" style:UIBarButtonItemStylePlain target:self action:@selector(cancel)];
-        screen.navigationItem.rightBarButtonItems=_busy ? @[cancel] : [kind isEqual:@"sources"] ?
-            @[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addSource)],refresh] : @[refresh];
+        // Progress can arrive between touch down and touch up. Keep the same
+        // Cancel button in the navigation bar for the entire refresh.
+        UIBarButtonItem *current=screen.navigationItem.rightBarButtonItem;
+        if (_busy && current.action!=@selector(cancel)) {
+            screen.navigationItem.rightBarButtonItems=@[[[UIBarButtonItem alloc] initWithTitle:@"Cancel"
+                style:UIBarButtonItemStylePlain target:self action:@selector(cancel)]];
+        } else if (!_busy && (!current || current.action==@selector(cancel))) {
+            UIBarButtonItem *refresh=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(refresh)];
+            screen.navigationItem.rightBarButtonItems=[kind isEqual:@"sources"] ?
+                @[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addSource)],refresh] : @[refresh];
+        }
         screen.navigationItem.leftBarButtonItem.enabled=!_busy;
         if (!_busy) [screen.refreshControl endRefreshing];
     }
     if ([kind isEqual:@"home"]) {
         NSMutableDictionary *status=[Row(_refreshingSources ? @"Refreshing sources" : _status ? @"Connected" : _needsSetup ? @"Welcome to Packages" : _connectionTimedOut ? @"Couldn’t connect" : @"Connecting to iPhone OS",
-            _message,_status ? @"checkmark.circle" : @"shippingbox",_status && !_busy ? @"refresh" : nil) mutableCopy];
+            _message,_status ? @"checkmark.circle" : @"shippingbox",nil) mutableCopy];
         status[@"spinner"]=@(_busy || (!_needsSetup && !_status && !_connectionTimedOut));
         if (!_status) {
             // Make boot/setup progress visible before browsing, not below the
@@ -486,7 +493,8 @@ static UIImage *Tile(NSString *symbol) {
         [sections addObject:Section(screen.removing ? @"Removal" : @"Installation",rows,nil)];
         [sections addObject:Section(nil,@[Row(screen.detailsVisible ? @"Hide details" : @"Show details",@"Download and guest installer output",@"text.alignleft",@"details")],nil)];
         if (screen.detailsVisible) { NSMutableDictionary *log=[Row(screen.log ?: @"Waiting for output…",nil,nil,nil) mutableCopy]; log[@"log"]=@YES; [sections addObject:Section(nil,@[log],nil)]; }
-        screen.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:screen.outcome ? @"Done" : @"Stop waiting" style:UIBarButtonItemStyleDone target:self action:screen.outcome ? @selector(finishOperation) : @selector(cancel)];
+        if (!screen.navigationItem.rightBarButtonItem || screen.outcome)
+            screen.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:screen.outcome ? @"Done" : @"Stop waiting" style:UIBarButtonItemStyleDone target:self action:screen.outcome ? @selector(finishOperation) : @selector(cancel)];
     }
     screen.sections=sections; [screen.tableView reloadData];
 }
@@ -642,7 +650,7 @@ static UIImage *Tile(NSString *symbol) {
         NSError *guestError=nil,*repoError=nil;
         NSArray *packages=requested ? [self->_repository refresh:sources updating:requested
             previous:previous error:&repoError] : nil;
-        BOOL guest=!readGuest || [self readInstalled:&guestError];
+        BOOL guest=!readGuest || (!self->_bridge.canceled && [self readInstalled:&guestError]);
         dispatch_async(dispatch_get_main_queue(),^{
             self->_refreshingSources=NO;
             [self setWorking:NO];
@@ -654,13 +662,19 @@ static UIImage *Tile(NSString *symbol) {
             }
             if (requested) self->_sourceSession.refreshMessage=repoError.localizedDescription ?:
                 [NSString stringWithFormat:@"%lu package versions.",(unsigned long)self->_catalog.packages.count];
+            // A refresh is read-only. Canceling it tells us nothing about
+            // the connection and the next install still checks live status.
+            if (self->_bridge.canceled) {
+                self->_message=packages && requested.count ? @"Sources updated. Installed check canceled." : @"Refresh canceled.";
+                [self renderAll];
+                return;
+            }
             if (!guest) self->_status=nil;
-            if (!guest && self->_bridge.canceled) self->_connectionTimedOut=YES;
             self->_message=guestError.localizedDescription ?: repoError.localizedDescription ?:
                 (!guest ? @"Connection interrupted. Try again." : requested ? self->_sourceSession.refreshMessage : @"Installed list is current.");
             if (guestError && repoError) self->_message=[NSString stringWithFormat:@"%@\nSources: %@",guestError.localizedDescription,repoError.localizedDescription];
             [self renderAll];
-            if (!guest && !self->_bridge.canceled) [self scheduleGuestConnection];
+            if (!guest) [self scheduleGuestConnection];
         });
     });
 }
@@ -843,7 +857,13 @@ static UIImage *Tile(NSString *symbol) {
     else [self renderAll];
 }
 - (void)cancel {
+    if (!_busy) return;
     _bridge.canceled=YES; _repository.canceled=YES;
-    [self report:@"Stopping the host wait. If dpkg started, it keeps running inside the guest. Refresh Installed before retrying."];
+    if (_operation) {
+        [self report:@"Stopping the host wait. If dpkg started, it keeps running inside the guest. Refresh Installed before retrying."];
+    } else {
+        _message=@"Canceling refresh…";
+        [self render:(VMPackageScreen *)self.activeNavigation.topViewController];
+    }
 }
 @end

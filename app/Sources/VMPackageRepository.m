@@ -233,6 +233,8 @@
     if (self.canceled) { if (error) *error = VMPackageError(@"Canceled."); return nil; }
     // Atomic replacement, with each failed source retaining its previous index.
     NSData *cache = [NSPropertyListSerialization dataWithPropertyList:all format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
+    // Serializing a large source can take longer than the network transfer.
+    if (self.canceled) { if (error) *error = VMPackageError(@"Canceled."); return nil; }
     if (!cache || ![cache writeToURL:[[self.class directory] URLByAppendingPathComponent:@"catalog.plist"] options:NSDataWritingAtomic error:error]) return nil;
     if (warnings.count && error) *error = VMPackageError([warnings componentsJoinedByString:@"\n"]);
     return all;
