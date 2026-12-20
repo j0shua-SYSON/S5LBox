@@ -1837,7 +1837,7 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
     vm_spin_t spin;
     memset(&spin, 0, sizeof spin);
     vm_guest_shutdown_t shutdown = {0};
-    BOOL shutdownPrepared = NO, canceledStartup = NO;
+    BOOL shutdownPrepared = NO, shutdownReleased = NO, canceledStartup = NO;
     uint64_t shutdownGeneration = 0;
     vm_audio_buffer_t *audioBuffer = _audio.buffer;
     _machine.i2s[0].frame = vm_audio_guest_frame;
@@ -2025,6 +2025,7 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
                         break;
                     }
                     [self beginCheckpointInputQuiesce_emulatorThread];
+                    shutdownReleased = NO;
                     shutdownGeneration = vm_firmware_boot_restart_count(_firmwareBoot);
                     vm_guest_shutdown_init(&shutdown, &_machine, nowMS);
                     shutdownPrepared = YES;
@@ -2062,8 +2063,13 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
             /* The only place ordinary UI input reaches the machine, and it is
              * on this thread, between chunks, with nothing executing. During a
              * checkpoint the quiesce state machine above owns input instead. */
-            if (!checkpoint) {
-                if (_usbHostActive && !shutdownRequested &&
+            if (!checkpoint && shutdownRequested) {
+                /* Release a held key or contact if the guest accepts it.
+                 * A stuck touch IRQ must never gate the power request. */
+                if (!shutdownReleased)
+                    shutdownReleased = [self checkpointInputIsQuiescent_emulatorThread];
+            } else if (!checkpoint) {
+                if (_usbHostActive &&
                     s5l8900_hibernation_ready(&_machine) &&
                     [_usbTransport hasServiceActivity]) {
                     // Use the existing debounced Home wake, not Power (which

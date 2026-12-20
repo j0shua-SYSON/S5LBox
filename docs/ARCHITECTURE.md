@@ -320,10 +320,11 @@ timeout leaves the machine open. Force Power Off requires a separate action.
 
 The compact ARM engine keeps executing unrelated code while the switch is
 armed. It hands the entire 1 KiB instruction window containing each target
-back to the interpreter, including on branches and window refills. Once XNU
-enters its final halt path, an idle CPU advances to each device event without
-making the host thread sleep for the same interval. Interactive pacing is
-restored when the request ends.
+back to the interpreter, including on branches and window refills. From
+delivery of the shutdown signal through the kernel's final sync, an idle CPU
+advances to each device event without making the host thread sleep for the
+same interval. This preserves guest service deadlines. Interactive pacing
+is restored when the request ends.
 
 A fresh boot can be canceled while the disk is still untouched. The block
 adapter records the first attempted write, including a partial or failed one.

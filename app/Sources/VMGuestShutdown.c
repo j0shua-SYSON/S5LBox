@@ -202,16 +202,17 @@ vm_shutdown_action_t vm_guest_shutdown_step(vm_guest_shutdown_t *s,
         } else if ((m->cpu.cpsr & ARM_CPSR_MODE_MASK) == ARM_MODE_USR &&
                    !arm_switch(s)) s->state = VM_SHUTDOWN_UNAVAILABLE;
     }
-    if (s->state == VM_SHUTDOWN_HALTING && s->armed) {
-        release_switch(s);
-        /* Userspace has finished. During the kernel's final sync and device
-         * shutdown let the idle CPU advance to its next hardware interrupt
-         * without also sleeping the host thread. Keep every guest deadline. */
-        if (m->wfi_host_sleep) {
-            s->previous_sleep = m->wfi_host_sleep;
-            s->previous_sleep_context = m->wfi_host_sleep_ctx;
-            s5l8900_set_wfi_host_pacing(m, NULL, NULL);
-        }
-    } else if (s->state > VM_SHUTDOWN_HALTING) vm_guest_shutdown_detach(s);
+    /* As soon as launchd is notified, a service may spend its full exit
+     * timeout waiting for a timer. Use normal unpaced WFI for that wait
+     * too. The CPU still runs every instruction, and the board advances
+     * only to the next hardware event while the CPU is idle. */
+    if ((s->state == VM_SHUTDOWN_NOTIFIED || s->state == VM_SHUTDOWN_HALTING) &&
+        !s->previous_sleep && m->wfi_host_sleep) {
+        s->previous_sleep = m->wfi_host_sleep;
+        s->previous_sleep_context = m->wfi_host_sleep_ctx;
+        s5l8900_set_wfi_host_pacing(m, NULL, NULL);
+    }
+    if (s->state == VM_SHUTDOWN_HALTING) release_switch(s);
+    else if (s->state > VM_SHUTDOWN_HALTING) vm_guest_shutdown_detach(s);
     return s->state;
 }

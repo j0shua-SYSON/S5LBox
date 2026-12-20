@@ -52,6 +52,16 @@ static void test_boundaries(s5l8900_t *m) {
           "background time expired the request");
     CHECK(vm_guest_shutdown_step(&s, 70100) == VM_SHUTDOWN_TIMEOUT &&
           s5l_pcf50635_in_hibernation(&m->pmu), "timeout forced power off");
+    m->pmu.regs[PCF50635_OOCSHDWN] = 0;
+    CHECK(s5l8900_set_wfi_host_pacing(m, sleep_host, m), "idle pacing failed");
+    vm_guest_shutdown_init(&s, m, 12);
+    s.state = VM_SHUTDOWN_NOTIFIED;
+    CHECK(vm_guest_shutdown_step(&s, 100) == VM_SHUTDOWN_NOTIFIED &&
+          !m->wfi_host_sleep, "service exit still waits on host sleep");
+    CHECK(vm_guest_shutdown_step(&s, 30012) == VM_SHUTDOWN_TIMEOUT &&
+          m->wfi_host_sleep == sleep_host && m->wfi_host_sleep_ctx == m &&
+          !s5l_pcf50635_in_standby(&m->pmu), "timeout lost interactive pacing");
+    s5l8900_set_wfi_host_pacing(m, NULL, NULL);
     vm_guest_shutdown_init(&s, m, 100);
     CHECK(vm_guest_shutdown_step(&s, 99) == VM_SHUTDOWN_TIMEOUT,
           "backward clock allowed a request");
@@ -108,7 +118,8 @@ static void test_private_board(s5l8900_t *m, const char *path) {
           "accepted a non-init process");
     set_word(m, 0x300008u, 1);
     vm_guest_shutdown_init(&s, m, 120);
-    CHECK(vm_guest_shutdown_step(&s, 125) == VM_SHUTDOWN_WAITING && s.armed,
+    CHECK(vm_guest_shutdown_step(&s, 125) == VM_SHUTDOWN_WAITING && s.armed &&
+          m->wfi_host_sleep == sleep_host,
           "verified guest did not arm the power switch");
     if (!s.armed) return;
     uint32_t *r = m->cpu.r;
@@ -131,6 +142,8 @@ static void test_private_board(s5l8900_t *m, const char *path) {
     CHECK(m->pre_step_hook(m->pre_step_ctx) && r[0] == 0xc0300000u &&
           r[1] == 15 && r[15] == 0xc0127278u && s.state == VM_SHUTDOWN_NOTIFIED,
           "service manager was not notified");
+    CHECK(vm_guest_shutdown_step(&s, 600) == VM_SHUTDOWN_NOTIFIED &&
+          !m->wfi_host_sleep && s.armed, "missed service exit timer window");
     r[15] = 0xc0125cd8u;
     r[0] = 1;
     r[1] = 0;
