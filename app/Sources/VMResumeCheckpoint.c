@@ -337,7 +337,9 @@ bool vm_resume_checkpoint_save_cancellable(const s5l8900_t *machine,
         return false;
     }
 
-    snapshot_status_t saved = snapshot_save_cancellable(machine, state_partial, cancel, ctx);
+    snapshot_status_t saved = s5l_pcf50635_in_standby(&machine->pmu)
+        ? snapshot_save_poweroff(machine, state_partial, cancel, ctx)
+        : snapshot_save_cancellable(machine, state_partial, cancel, ctx);
     if (saved != SNAP_OK) {
         (void)remove(state_partial);
         (void)remove(bridge_partial);

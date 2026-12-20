@@ -26,6 +26,8 @@ typedef struct {
     uint32_t previous_targets[S5L_PRE_STEP_TARGET_MAX];
     unsigned previous_count;
     uint64_t previous_matches, previous_handled;
+    s5l_wfi_host_sleep_fn previous_sleep;
+    void *previous_sleep_context;
 } vm_guest_shutdown_t;
 
 void vm_guest_shutdown_init(vm_guest_shutdown_t *s, s5l8900_t *machine,

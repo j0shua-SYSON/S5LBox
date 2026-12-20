@@ -269,6 +269,7 @@ typedef struct {
     snapshot_status_t err;
     snapshot_cancel_fn cancel;
     void *cancel_ctx;
+    bool unpowered_ram;
 } sn_io_t;
 
 static bool sn_reading(const sn_io_t *io) {
@@ -1289,7 +1290,9 @@ static void snap_ram(sn_io_t *io, s5l8900_t *m) {
                                 ? m->ram_size - off : SNAP_PAGE);
         uint8_t *page = m->ram + off;
         uint8_t  cls = 0;
-        if (!sn_reading(io)) {
+        /* After full power loss, class zero for every page is the ordinary
+         * on-disk representation of empty RAM. Do not scan discarded pages. */
+        if (!sn_reading(io) && !io->unpowered_ram) {
             uint8_t first = page[0];
             cls = 1;
             for (size_t i = 1; i < len; i++)
@@ -1335,9 +1338,10 @@ static void snap_stubs(sn_io_t *io, s5l8900_t *m) {
 typedef void (*snap_fn_t)(sn_io_t *, s5l8900_t *);
 
 static uint64_t snap_measure(snap_fn_t fn, s5l8900_t *m,
-                             snapshot_cancel_fn cancel, void *ctx) {
+                             snapshot_cancel_fn cancel, void *ctx, bool unpowered_ram) {
     sn_io_t c = {0};
     c.mode = SN_COUNT;
+    c.unpowered_ram = unpowered_ram;
     c.cancel = cancel; c.cancel_ctx = ctx;
     fn(&c, m);
     return c.pos;
@@ -1346,7 +1350,8 @@ static uint64_t snap_measure(snap_fn_t fn, s5l8900_t *m,
 static void snap_section(sn_io_t *io, uint32_t tag, snap_fn_t fn, s5l8900_t *m) {
     if (io->err != SNAP_OK) return;
     uint32_t t = tag, zero = 0;
-    uint64_t len = sn_reading(io) ? 0 : snap_measure(fn, m, io->cancel, io->cancel_ctx);
+    uint64_t len = sn_reading(io) ? 0 : snap_measure(
+        fn, m, io->cancel, io->cancel_ctx, io->unpowered_ram);
 
     if (io->mode == SN_COUNT) { io->pos += 16 + len; return; }
 
@@ -1408,16 +1413,18 @@ static void snap_header(sn_io_t *io, uint64_t *payload_len) {
 
 static snapshot_status_t snap_write(const s5l8900_t *cm, FILE *f,
                                     uint8_t *buf, size_t cap, size_t *written,
-                                    snapshot_cancel_fn cancel, void *ctx) {
+                                    snapshot_cancel_fn cancel, void *ctx,
+                                    bool unpowered_ram) {
     /* Casting away const is safe and confined: the visitors take a mutable
      * pointer because the SAME code loads, and in SN_SAVE/SN_COUNT mode not
      * one of them assigns through it. */
     s5l8900_t *m = (s5l8900_t *)(uintptr_t)cm;
 
-    uint64_t payload_len = snap_measure(snap_payload, m, cancel, ctx);
+    uint64_t payload_len = snap_measure(snap_payload, m, cancel, ctx, unpowered_ram);
 
     sn_io_t io = {0};
     io.mode = SN_SAVE; io.f = f; io.buf = buf; io.cap = cap;
+    io.unpowered_ram = unpowered_ram;
     io.cancel = cancel; io.cancel_ctx = ctx;
     io.hash = FNV64_OFFSET;
 
@@ -1523,20 +1530,32 @@ snapshot_status_t snapshot_save(const s5l8900_t *m, const char *path) {
     return snapshot_save_cancellable(m, path, NULL, NULL);
 }
 
-snapshot_status_t snapshot_save_cancellable(const s5l8900_t *m, const char *path,
-                                            snapshot_cancel_fn cancel, void *ctx) {
+static snapshot_status_t snap_save_file(const s5l8900_t *m, const char *path,
+                                        snapshot_cancel_fn cancel, void *ctx,
+                                        bool unpowered_ram) {
     if (!m || !path) return SNAP_ERR_IO;
     if (!snap_machine_valid(m)) return SNAP_ERR_CORRUPT;
+    if (unpowered_ram && !s5l_pcf50635_in_standby(&m->pmu)) return SNAP_ERR_CORRUPT;
     char *tmp = snapshot_temp_path(path, m);
     if (!tmp) return SNAP_ERR_NOMEM;
     FILE *f = fopen(tmp, "wb");
     if (!f) { free(tmp); return SNAP_ERR_IO; }
-    snapshot_status_t st = snap_write(m, f, NULL, 0, NULL, cancel, ctx);
+    snapshot_status_t st = snap_write(m, f, NULL, 0, NULL, cancel, ctx, unpowered_ram);
     if (fclose(f) != 0 && st == SNAP_OK) st = SNAP_ERR_IO;
     if (st == SNAP_OK && !snapshot_replace_file(tmp, path)) st = SNAP_ERR_IO;
     if (st != SNAP_OK) remove(tmp);
     free(tmp);
     return st;
+}
+
+snapshot_status_t snapshot_save_cancellable(const s5l8900_t *m, const char *path,
+                                            snapshot_cancel_fn cancel, void *ctx) {
+    return snap_save_file(m, path, cancel, ctx, false);
+}
+
+snapshot_status_t snapshot_save_poweroff(const s5l8900_t *m, const char *path,
+                                         snapshot_cancel_fn cancel, void *ctx) {
+    return snap_save_file(m, path, cancel, ctx, true);
 }
 
 snapshot_status_t snapshot_save_mem(const s5l8900_t *m,
@@ -1546,13 +1565,13 @@ snapshot_status_t snapshot_save_mem(const s5l8900_t *m,
     if (!m) return SNAP_ERR_IO;
     if (!snap_machine_valid(m)) return SNAP_ERR_CORRUPT;
     s5l8900_t *mm = (s5l8900_t *)(uintptr_t)m;
-    uint64_t payload_len = snap_measure(snap_payload, mm, NULL, NULL);
+    uint64_t payload_len = snap_measure(snap_payload, mm, NULL, NULL, false);
     uint64_t total = SNAP_HEADER_LEN + payload_len + 8u;
     if (total > (uint64_t)(size_t)-1) return SNAP_ERR_NOMEM;
     uint8_t *buf = malloc((size_t)total);
     if (!buf) return SNAP_ERR_NOMEM;
     size_t written = 0;
-    snapshot_status_t st = snap_write(m, NULL, buf, (size_t)total, &written, NULL, NULL);
+    snapshot_status_t st = snap_write(m, NULL, buf, (size_t)total, &written, NULL, NULL, false);
     if (st != SNAP_OK || written != (size_t)total) {
         free(buf);
         return st == SNAP_OK ? SNAP_ERR_CORRUPT : st;

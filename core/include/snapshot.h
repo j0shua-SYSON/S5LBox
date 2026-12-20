@@ -222,6 +222,12 @@ typedef bool (*snapshot_cancel_fn)(void *ctx);
 snapshot_status_t snapshot_save_cancellable(const s5l8900_t *m, const char *path,
                                             snapshot_cancel_fn cancel, void *ctx);
 
+/* Save a cold-boot record only after the PMU has entered GO_STANDBY.
+ * Same format, geometry and device state, with unpowered RAM encoded as
+ * zero pages. Never use this to save a resumable or hibernating machine. */
+snapshot_status_t snapshot_save_poweroff(const s5l8900_t *m, const char *path,
+                                         snapshot_cancel_fn cancel, void *ctx);
+
 /*
  * Restore `m` from `path`. `m` must already be a live machine built by
  * s5l8900_init() with the SAME ram_base/ram_size and the same set of stub

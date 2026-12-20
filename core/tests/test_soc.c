@@ -7314,6 +7314,60 @@ static void test_signed_static_a64_thumb_read_oracle(void) {
     s5l8900_free(&reference);
 }
 
+/* The power switch installs a small number of kernel targets. Verify both
+ * direct and interpreter-assisted crossings, with a hook inside the second
+ * window, and prove that the first window still runs natively. */
+static void test_compact_pre_step_crossings(void) {
+    if (!s5l8900_static_a64_available()) return;
+    for (unsigned i = 0; i < 6u; ++i) {
+        const bool thumb = i % 3u == 2u, indirect = i % 3u == 1u;
+        const uint32_t target = thumb ? 0x402u : 0x404u;
+        s5l8900_t m = {0};
+        bool ok = s5l8900_init(&m, 0u, 1u << 20);
+        CHECK(ok, "compact hook machine init failed");
+        if (!ok) return;
+        /* ADD r0,#1 and B 0x400 (or MOV pc,r3) then ADD r2,#1,
+         * ADD r1,#1 (the replacement target), and a self branch. */
+        const uint32_t first[] = {0xe2800001u, indirect ? 0xe1a0f003u : 0xea0000bdu};
+        const uint32_t second[] = {0xe2822001u, 0xe2811001u, 0xeafffffeu};
+        const uint16_t tfirst[] = {0x3001u, 0xe17du};
+        const uint16_t tsecond[] = {0x3201u, 0x3101u, 0xe7feu};
+        if (thumb) {
+            s5l8900_load(&m, 0x100u, tfirst, sizeof tfirst);
+            s5l8900_load(&m, 0x400u, tsecond, sizeof tsecond);
+        } else {
+            s5l8900_load(&m, 0x100u, first, sizeof first);
+            s5l8900_load(&m, 0x400u, second, sizeof second);
+        }
+        m.cpu.cpsr = (i < 3u ? ARM_MODE_USR : ARM_MODE_SVC) |
+            ARM_CPSR_I | ARM_CPSR_F | (thumb ? ARM_CPSR_T : 0u);
+        m.cpu.r[3] = 0x400u;
+        m.cpu.r[15] = 0x100u;
+        arm_status_t status = ARM_OK;
+        CHECK(s5l8900_run(&m, 1u, &status) == 1u && status == ARM_OK,
+              "could not populate first instruction window");
+        m.cpu.r[15] = 0x100u;
+        active_clock_probe_t clock = {.succeeds = true};
+        pre_step_fixture_t hook = {.machine = &m, .handle = true,
+            .next_pc = thumb ? 0x404u : 0x408u, .result = 7u};
+        CHECK(s5l8900_set_active_host_clock(&m, active_clock_probe_now, &clock) &&
+              s5l8900_static_a64_set_enabled(&m, true) &&
+              s5l8900_static_a64_set_compact_raw(&m, true) &&
+              s5l8900_static_a64_set_compact_raw_privileged(&m, true) &&
+              s5l8900_static_a64_set_compact_raw_window_refill(&m, true) &&
+              s5l8900_static_a64_set_compact_raw_privileged_window_refill(&m, true) &&
+              s5l8900_set_pre_step_hook(&m, pre_step_fixture_call, &hook, &target, 1u),
+              "compact hook policy refused");
+        CHECK(s5l8900_run(&m, 8u, &status) == 8u && status == ARM_OK &&
+              hook.calls == 1u && m.cpu.r[0] == hook.result &&
+              m.cpu.r[1] == 0u && m.cpu.r[2] == 1u && m.cpu.r[15] == hook.next_pc,
+              "compact crossing missed the hook in case %u", i);
+        CHECK(s5l8900_static_a64_retired(&m) > 0u,
+              "compact hook disabled unrelated windows in case %u", i);
+        s5l8900_free(&m);
+    }
+}
+
 /* A stationary active clock isolates zero-time resident boundaries. The
  * literal interpreter still refreshes devices after every privileged step. */
 static void test_compact_active_window_boundaries(void) {
@@ -7820,6 +7874,7 @@ int main(void) {
     test_signed_static_a64_thumb_oracle();
     test_signed_static_a64_thumb_read_oracle();
     test_compact_event_regions();
+    test_compact_pre_step_crossings();
     test_compact_active_window_boundaries();
     test_compact_pc_sampling_excludes_fallback_tracing();
     test_compact_pc_sampling_records_guest_cursor();

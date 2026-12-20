@@ -318,6 +318,13 @@ selects halt at the normal reboot call so the engine can observe PMU standby.
 It never synthesizes touches or waits for SpringBoard. An unknown kernel or a
 timeout leaves the machine open. Force Power Off requires a separate action.
 
+The compact ARM engine keeps executing unrelated code while the switch is
+armed. It hands the entire 1 KiB instruction window containing each target
+back to the interpreter, including on branches and window refills. Once XNU
+enters its final halt path, an idle CPU advances to each device event without
+making the host thread sleep for the same interval. Interactive pacing is
+restored when the request ends.
+
 A fresh boot can be canceled while the disk is still untouched. The block
 adapter records the first attempted write, including a partial or failed one.
 Only a healthy, unwritten cold start is eligible. A restored checkpoint may
@@ -335,6 +342,11 @@ two billion additional instructions (about 4.85 guest seconds). Forcing a stale
 host Power release also left PMU `INT2=0x01`, GPIO line 85 disabled, and the CLCD
 frame counter frozen. That experiment improved interrupt fidelity; it did not
 produce a defensible wake path.
+
+After PMU standby, automatic saves record the board and its disk sidecar with
+unpowered RAM encoded as ordinary zero pages. The same format and checksum
+checks apply to older full-RAM records. Running and hibernating sessions keep
+all RAM bytes, as do explicit full snapshots.
 
 Firmware restore therefore loads and validates the snapshot and external-media
 sidecar long enough to identify `GO_STANDBY`, then destroys the powered-off

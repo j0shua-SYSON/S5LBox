@@ -11,6 +11,7 @@ static unsigned checks, failures;
 #define CHECK(c, msg) do { checks++; if (!(c)) { failures++; puts(msg); } } while (0)
 
 static bool other_hook(void *ctx) { (void)ctx; return false; }
+static bool sleep_host(void *ctx, uint64_t ns) { (void)ns; return ctx != NULL; }
 
 static void set_word(s5l8900_t *m, unsigned offset, uint32_t word) {
     for (unsigned i = 0; i < 4; ++i) m->ram[offset + i] = (uint8_t)(word >> (8u * i));
@@ -96,6 +97,7 @@ static void test_private_board(s5l8900_t *m, const char *path) {
     CHECK(loaded, "could not load local kernel text");
     if (!loaded) return;
     map_board(m);
+    CHECK(s5l8900_set_wfi_host_pacing(m, sleep_host, m), "cannot enable idle pacing");
     vm_guest_shutdown_t s;
     m->cpu.cpsr = ARM_MODE_USR;
     m->pre_step_matches = 73;
@@ -142,12 +144,15 @@ static void test_private_board(s5l8900_t *m, const char *path) {
     CHECK(!m->pre_step_hook(m->pre_step_ctx) && r[1] == 8 &&
           r[15] == 0xc0125cd8u, "normal kernel shutdown was skipped");
     CHECK(vm_guest_shutdown_step(&s, 700) == VM_SHUTDOWN_HALTING &&
-          !s.armed && m->pre_step_hook == other_hook && m->pre_step_ctx == m &&
+          !s.armed && !m->wfi_host_sleep &&
+          m->pre_step_hook == other_hook && m->pre_step_ctx == m &&
           s5l8900_pre_step_target(m, 0x1000u) &&
           m->pre_step_matches == 73 && m->pre_step_handled == 15,
           "shutdown reported success early or lost prior policy");
     m->pmu.regs[PCF50635_OOCSHDWN] = PCF50635_OOCSHDWN_GO_STANDBY;
     CHECK(vm_guest_shutdown_step(&s, 810) == VM_SHUTDOWN_COMPLETE, "no PMU completion");
+    CHECK(m->wfi_host_sleep == sleep_host && m->wfi_host_sleep_ctx == m,
+          "shutdown lost host pacing policy");
     m->pmu.regs[PCF50635_OOCSHDWN] = 0;
     m->cpu.cpsr = ARM_MODE_USR;
     vm_guest_shutdown_init(&s, m, 1000);

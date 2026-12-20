@@ -193,13 +193,38 @@ int main(void) {
     CHECK(restored.cpu.r[0] == 0x2468ace0u,
           "replacement left the first checkpoint installed");
 
+    CHECK(snapshot_save_poweroff(&source, state, NULL, NULL) == SNAP_ERR_CORRUPT,
+          "a running guest qualified for RAM discard");
     source.pmu.written[PCF50635_OOCSHDWN] = 1u;
+    source.pmu.regs[PCF50635_OOCSHDWN] = PCF50635_OOCSHDWN_GO_HIBERNATE;
+    CHECK(snapshot_save_poweroff(&source, state, NULL, NULL) == SNAP_ERR_CORRUPT,
+          "hibernation qualified for RAM discard");
+    CHECK(vm_resume_checkpoint_save(&source, &sidecar, FIXTURE_DIR,
+                                    detail, sizeof detail) &&
+          snapshot_load(&restored, state) == SNAP_OK &&
+          s5l_pcf50635_in_hibernation(&restored.pmu) &&
+          restored.ram[17] == 0xa5u, "hibernation did not retain RAM");
+
+    for (size_t i = 0; i < TEST_RAM_SIZE; ++i) source.ram[i] = (uint8_t)i;
     source.pmu.regs[PCF50635_OOCSHDWN] =
         PCF50635_OOCSHDWN_GO_STANDBY;
+    CHECK(snapshot_save(&source, state) == SNAP_OK &&
+          snapshot_load(&restored, state) == SNAP_OK &&
+          memcmp(source.ram, restored.ram, TEST_RAM_SIZE) == 0,
+          "an explicit full snapshot lost RAM at standby");
+    uint64_t full_bytes = file_bytes(state);
     CHECK(vm_resume_checkpoint_save(&source, &sidecar, FIXTURE_DIR,
                                     detail, sizeof detail),
           "powered-off save failed: %s", detail);
     uint64_t powered_state_bytes = file_bytes(state);
+    CHECK(powered_state_bytes + TEST_RAM_SIZE == full_bytes,
+          "powered-off save retained RAM pages");
+    CHECK(snapshot_load(&restored, state) == SNAP_OK &&
+          s5l_pcf50635_in_standby(&restored.pmu) &&
+          restored.cpu.cycles == source.cpu.cycles &&
+          !restored.ram[17] && !restored.ram[TEST_RAM_SIZE - 1] &&
+          source.ram[17] == 17u && source.ram[TEST_RAM_SIZE - 1] == 255u,
+          "standby record altered the live machine or lost device state");
     uint64_t powered_bridge_bytes = file_bytes(bridge);
     uint64_t powered_marker_bytes = file_bytes(marker);
     CHECK(vm_resume_checkpoint_probe_state(

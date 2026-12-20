@@ -1874,6 +1874,16 @@ typedef struct {
     void *retirement_opaque;
 } compact_raw_fallback_context_t;
 
+/* Branches inside a resident 1 KiB instruction window never return to the
+ * machine loop. Exclude the whole window of every hook, including targets
+ * behind the current PC. Check every refill before it can execute anything. */
+static bool compact_window_has_hook(const s5l8900_t *m, uint32_t block) {
+    if (!m->pre_step_hook) return false;
+    for (unsigned i = 0; i < m->pre_step_target_count; ++i)
+        if ((m->pre_step_target[i] & ~UINT32_C(0x3ff)) == block) return true;
+    return false;
+}
+
 static a64_compact_raw_fallback_result_t compact_raw_fallback(
         void *opaque, a64_compact_raw_code_window_t *next_window,
         const a64_compact_raw_data_miss_t *data_miss) {
@@ -1896,6 +1906,9 @@ static a64_compact_raw_fallback_result_t compact_raw_fallback(
         return A64_COMPACT_RAW_FALLBACK_NO_RETIRE;
     cpu = &context->machine->cpu;
     step_block = cpu->r[15] & ~UINT32_C(0x3ff);
+    if (step_block != context->fetch_block &&
+        compact_window_has_hook(context->machine, step_block))
+        return A64_COMPACT_RAW_FALLBACK_NO_RETIRE;
     thumb = (cpu->cpsr & ARM_CPSR_T) != 0u;
     priv = (cpu->cpsr & ARM_CPSR_MODE_MASK) != ARM_MODE_USR;
     width = thumb ? 2u : 4u;
@@ -2041,6 +2054,9 @@ static a64_compact_raw_fallback_result_t compact_raw_fallback(
         return (a64_compact_raw_fallback_result_t)result;
 
     next_block = cpu->r[15] & ~UINT32_C(0x3ff);
+    if (next_block != context->fetch_block &&
+        compact_window_has_hook(context->machine, next_block))
+        return A64_COMPACT_RAW_FALLBACK_RETIRE_STOP;
     crossed = step_block != context->fetch_block ||
               next_block != context->fetch_block;
     if (crossed) context->state->compact_raw_window_crossings++;
@@ -2098,10 +2114,7 @@ static unsigned try_compact_raw(
     if (boundary_retired) *boundary_retired = 0u;
     memset(&state->compact_pending, 0, sizeof state->compact_pending);
     state->compact_raw_attempts++;
-    /* A branch can reach any address in the live 1 KiB window, so a sparse
-     * pre-step target list is not enough: any installed host hook disables
-     * this path until a target-aware in-loop guard exists. */
-    if (!budget || m->pre_step_hook ||
+    if (!budget || compact_window_has_hook(m, cpu->r[15] & ~UINT32_C(0x3ff)) ||
         cpu->arch != ARM_ARCH_V6_ARM1176 ||
         !arm_mode_is_valid(cpu->cpsr) || cpu->abort_pending ||
         (cpu->cpsr & ARM_CPSR_E) != 0u ||
@@ -2156,10 +2169,12 @@ static unsigned try_compact_raw(
         .ram_map = state->compact_ram_map_enabled ? state->compact_ram_map : NULL,
         .ram_map_stats = &map_stats,
     };
+    /* While a hook is armed all crossings must go through the checked C
+     * callback. Suppress native window reuse, direct refills and bulk paths. */
     if (!a64_compact_raw_run_code_window_resident_options(
             cpu, cpu->fetch_host, fetch_block, UINT32_C(0x400), budget,
             compact_raw_fallback, &fallback_context,
-            &options, &window_cache_hits, &bulk_stats, &tlb_stats,
+            m->pre_step_hook ? NULL : &options, &window_cache_hits, &bulk_stats, &tlb_stats,
             &completed,
             &native_completed, &fallback_completed)) {
         state->compact_raw_refusals.runner++;

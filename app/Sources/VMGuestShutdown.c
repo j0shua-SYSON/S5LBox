@@ -144,7 +144,7 @@ void vm_guest_shutdown_resume(vm_guest_shutdown_t *s, uint64_t paused_ms) {
     s->started_ms += paused_ms;
 }
 
-void vm_guest_shutdown_detach(vm_guest_shutdown_t *s) {
+static void release_switch(vm_guest_shutdown_t *s) {
     s5l8900_t *m = s->machine;
     if (s->armed && m->pre_step_hook == power_event && m->pre_step_ctx == s) {
         s5l8900_set_pre_step_hook(m, s->previous_hook, s->previous_context,
@@ -153,6 +153,14 @@ void vm_guest_shutdown_detach(vm_guest_shutdown_t *s) {
         m->pre_step_handled = s->previous_handled;
     }
     s->armed = false;
+}
+
+void vm_guest_shutdown_detach(vm_guest_shutdown_t *s) {
+    release_switch(s);
+    if (s->previous_sleep && !s->machine->wfi_host_sleep)
+        s5l8900_set_wfi_host_pacing(s->machine, s->previous_sleep,
+                                    s->previous_sleep_context);
+    s->previous_sleep = NULL;
 }
 
 static bool arm_switch(vm_guest_shutdown_t *s) {
@@ -194,6 +202,16 @@ vm_shutdown_action_t vm_guest_shutdown_step(vm_guest_shutdown_t *s,
         } else if ((m->cpu.cpsr & ARM_CPSR_MODE_MASK) == ARM_MODE_USR &&
                    !arm_switch(s)) s->state = VM_SHUTDOWN_UNAVAILABLE;
     }
-    if (s->state >= VM_SHUTDOWN_HALTING) vm_guest_shutdown_detach(s);
+    if (s->state == VM_SHUTDOWN_HALTING && s->armed) {
+        release_switch(s);
+        /* Userspace has finished. During the kernel's final sync and device
+         * shutdown let the idle CPU advance to its next hardware interrupt
+         * without also sleeping the host thread. Keep every guest deadline. */
+        if (m->wfi_host_sleep) {
+            s->previous_sleep = m->wfi_host_sleep;
+            s->previous_sleep_context = m->wfi_host_sleep_ctx;
+            s5l8900_set_wfi_host_pacing(m, NULL, NULL);
+        }
+    } else if (s->state > VM_SHUTDOWN_HALTING) vm_guest_shutdown_detach(s);
     return s->state;
 }
