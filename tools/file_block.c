@@ -87,6 +87,7 @@ struct file_block_session {
     int last_system_error;
     bool active;
     bool sticky_error;
+    bool write_attempted;
     file_block_identity_t initial_identity;
     uint8_t *read_cache_data;
     file_block_read_cache_entry_t
@@ -721,6 +722,7 @@ static vm_block_io_status_t file_write_at(void *context,
     /* Invalidate before the first possible backing-store mutation.  A short
      * or failed host write can only make this conservative; it can never let
      * a later read observe bytes cached before a committed partial write. */
+    session->write_attempted = true;
     read_cache_invalidate_range(session, offset, requested);
 #ifdef _WIN32
     {
@@ -1096,6 +1098,11 @@ file_block_status_t file_block_destroy(file_block_t **adapter_address) {
 bool file_block_is_open(const file_block_t *adapter) {
     return adapter && adapter->current && adapter->current->active &&
            adapter->current->descriptor >= 0;
+}
+
+bool file_block_is_unwritten(const file_block_t *adapter) {
+    return file_block_is_open(adapter) && !adapter->current->sticky_error &&
+           !adapter->current->write_attempted;
 }
 
 int file_block_last_system_error(const file_block_t *adapter) {

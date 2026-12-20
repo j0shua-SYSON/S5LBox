@@ -569,11 +569,12 @@ add_test(NAME app_resume_checkpoint COMMAND test_vmresumecheckpoint)
 set_tests_properties(app_resume_checkpoint PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# Graceful shutdown requires recognized guest UI followed by real PMU power-off.
+# Graceful shutdown uses the power switch and requires real PMU power-off.
 add_executable(test_vmguestshutdown
     ../app/Tests/test_vmguestshutdown.c
     ../app/Sources/VMGuestShutdown.c)
-target_include_directories(test_vmguestshutdown PRIVATE ../app/Sources)
+target_include_directories(test_vmguestshutdown PRIVATE ../app/Sources ../tools)
+target_link_libraries(test_vmguestshutdown PRIVATE emucore host_sha256)
 set_target_properties(test_vmguestshutdown PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
 if(MSVC)

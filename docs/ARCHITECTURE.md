@@ -310,6 +310,20 @@ The dynamic maintenance owner scan includes this journal before firmware opens
 the shared live image. Signature checks remain enabled; the separate one-shot
 guest helper removes only failed BigBoss index caches after publication.
 
+Shut down and Restart share a virtual power switch for the two supported 7E18
+kernels. The engine verifies the live kernel mappings and code fingerprints,
+waits for user mode and delivers a deferred request to signal PID 1. This
+lets launchd stop services before XNU syncs and unmounts the disk. The switch
+selects halt at the normal reboot call so the engine can observe PMU standby.
+It never synthesizes touches or waits for SpringBoard. An unknown kernel or a
+timeout leaves the machine open. Force Power Off requires a separate action.
+
+A fresh boot can be canceled while the disk is still untouched. The block
+adapter records the first attempted write, including a partial or failed one.
+Only a healthy, unwritten cold start is eligible. A restored checkpoint may
+already have dirty buffers, and maintenance always needs real power-off evidence.
+Canceling startup releases the disk without publishing a shutdown checkpoint.
+
 `OOCSHDWN.GO_STANDBY` is full guest power-off, not an ordinary suspend point.
 The quiesced CPU deliberately loops, so restoring its CPU/RAM and preserving the
 instruction timeline only reproduces a black powered-off machine. The retained-

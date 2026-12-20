@@ -372,6 +372,10 @@ bool vm_firmware_boot_network_status(const vm_firmware_boot_t *boot,
  * watchdog reboot. Not snapshot state; NULL/new owners return zero. */
 uint64_t vm_firmware_boot_restart_count(const vm_firmware_boot_t *boot);
 
+/* Owner thread only. A cold startup can be canceled before the guest has
+ * written to its disk. This never authorizes offline disk maintenance. */
+bool vm_firmware_boot_can_cancel_startup(const vm_firmware_boot_t *boot);
+
 void vm_firmware_boot_destroy(vm_firmware_boot_t **boot);
 
 /*

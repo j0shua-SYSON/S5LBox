@@ -249,6 +249,7 @@ static double vm_engine_now_seconds(void) {
     BOOL             _checkpointRequested;
     VMEngineCheckpointCompletion _checkpointCompletion;
     BOOL             _shutdownRequested;
+    BOOL             _allowStartupCancellation;
     VMEngineCheckpointCompletion _shutdownCompletion;
     BOOL             _paused;
     BOOL             _clockSyncRequested;
@@ -840,6 +841,9 @@ static double vm_engine_now_seconds(void) {
     pthread_mutex_lock(&_lock);
     VMEngineStopCompletion stopped = _stopCompletion;
     _stopCompletion = nil;
+    VMEngineCheckpointCompletion shutdown = _shutdownCompletion;
+    _shutdownCompletion = nil;
+    _shutdownRequested = NO;
     if (!_stopRequested && !_bringUpNote.length)
         _bringUpNote = @"The machine could not be started.";
     if (_stopRequested) _status = @"stopped";
@@ -849,6 +853,9 @@ static double vm_engine_now_seconds(void) {
     _paused = NO;
     _pauseReason = nil;
     pthread_mutex_unlock(&_lock);
+    if (shutdown) dispatch_async(dispatch_get_main_queue(), ^{
+        shutdown(NO, @"Startup stopped before the machine could shut down.");
+    });
     if (stopped) dispatch_async(dispatch_get_main_queue(), stopped);
 }
 
@@ -1045,14 +1052,17 @@ static double vm_engine_now_seconds(void) {
     }
 }
 
-- (void)shutDownAndStopWithCompletion:(VMEngineCheckpointCompletion)completion {
+- (void)shutDownAllowingStartupCancellation:(BOOL)allow
+                               completion:(VMEngineCheckpointCompletion)completion {
     NSString *refusal = nil;
     pthread_mutex_lock(&_lock);
+    BOOL starting = _state == VMEngineStateStarting && allow;
     if (_shutdownRequested || _checkpointRequested ||
-        _state != VMEngineStateRunning || !_machineReady || !_firmwareBoot) {
+        (!starting && (_state != VMEngineStateRunning || !_machineReady || !_firmwareBoot))) {
         refusal = @"A running iPhone OS machine is required for guest shutdown.";
     } else {
         _shutdownRequested = YES;
+        _allowStartupCancellation = allow;
         _shutdownCompletion = [completion copy];
         _paused = NO;
         _pauseReason = nil;
@@ -1826,8 +1836,9 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
      * read it and no lock can be forgotten. */
     vm_spin_t spin;
     memset(&spin, 0, sizeof spin);
-    vm_guest_shutdown_t shutdown;
-    BOOL shutdownPrepared = NO, shutdownQuiescent = NO;
+    vm_guest_shutdown_t shutdown = {0};
+    BOOL shutdownPrepared = NO, canceledStartup = NO;
+    uint64_t shutdownGeneration = 0;
     vm_audio_buffer_t *audioBuffer = _audio.buffer;
     _machine.i2s[0].frame = vm_audio_guest_frame;
     _machine.i2s[0].frame_ctx = audioBuffer;
@@ -1841,6 +1852,7 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
             BOOL stop = _stopRequested;
             BOOL checkpoint = _checkpointRequested;
             BOOL shutdownRequested = _shutdownRequested;
+            BOOL allowStartupCancellation = _allowStartupCancellation;
             BOOL paused = _paused;
             BOOL clockSyncRequested = _clockSyncRequested && !paused && !checkpoint && !shutdownRequested;
             if (clockSyncRequested) _clockSyncRequested = NO;
@@ -2001,56 +2013,30 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
             if (shutdownRequested && !checkpoint) {
                 uint64_t nowMS = vm_now_ns() / UINT64_C(1000000);
                 if (!shutdownPrepared) {
+                    /* A fresh boot can spend a long time checking a read-only
+                     * disk. There is no session to flush until the first
+                     * write. Never apply this to a resume or an installer. */
+                    if (allowStartupCancellation &&
+                        vm_firmware_boot_can_cancel_startup(_firmwareBoot) &&
+                        vm_firmware_boot_flush_overlay(_firmwareBoot)) {
+                        [self appendConsole:@"[vm] cold startup canceled before first disk write\n"];
+                        canceledStartup = YES;
+                        stoppedByRequest = YES;
+                        break;
+                    }
                     [self beginCheckpointInputQuiesce_emulatorThread];
-                    vm_guest_shutdown_init(&shutdown, nowMS);
+                    shutdownGeneration = vm_firmware_boot_restart_count(_firmwareBoot);
+                    vm_guest_shutdown_init(&shutdown, &_machine, nowMS);
                     shutdownPrepared = YES;
-                    shutdownQuiescent = NO;
+                    [self appendConsole:@"[vm] requested guest shutdown\n"];
                 }
-                if (!shutdownQuiescent)
-                    shutdownQuiescent =
-                        [self checkpointInputIsQuiescent_emulatorThread];
-                pthread_mutex_lock(&_lock);
-                BOOL idle = shutdownQuiescent && _touch.count == 0u &&
-                            _buttonQueue.count == 0u;
-                pthread_mutex_unlock(&_lock);
-                idle = idle && !s5l_mtz2_irq(&_machine.mtz2);
-                uint32_t w = 0u, h = 0u, stride = 0u;
-                vm_pixel_order_t order = VM_ORDER_BGRA;
-                const uint8_t *pixels = vm_guest_display(
-                    &_machine, &w, &h, &stride, &order);
-                bool slider = order == VM_ORDER_BGRA &&
-                    s5l_clcd_running(&_machine.clcd) &&
-                    vm_guest_shutdown_power_slider(pixels, VM_FB_BYTES,
-                                                    w, h, stride);
-                vm_shutdown_action_t action = vm_guest_shutdown_step(
-                    &shutdown, nowMS, idle,
-                    s5l_buttons_held(&_machine.buttons, S5L_BUTTON_HOLD),
-                    s5l_pcf50635_in_standby(&_machine.pmu), slider);
-                BOOL accepted = YES;
-                switch (action) {
-                case VM_SHUTDOWN_HOME_DOWN:
-                case VM_SHUTDOWN_HOME_UP:
-                    accepted = [self setButton:VMButtonHome
-                        pressed:action == VM_SHUTDOWN_HOME_DOWN];
-                    break;
-                case VM_SHUTDOWN_POWER_DOWN:
-                case VM_SHUTDOWN_POWER_UP:
-                    accepted = [self setButton:VMButtonPower
-                        pressed:action == VM_SHUTDOWN_POWER_DOWN];
-                    break;
-                case VM_SHUTDOWN_TOUCH_DOWN:
-                case VM_SHUTDOWN_TOUCH_MOVE:
-                case VM_SHUTDOWN_TOUCH_UP:
-                    accepted = [self sendTouchAtGuestX:
-                        vm_guest_shutdown_touch_x(&shutdown) y:66
-                        phase:action == VM_SHUTDOWN_TOUCH_DOWN ? VM_TOUCH_BEGAN :
-                              action == VM_SHUTDOWN_TOUCH_UP ? VM_TOUCH_ENDED :
-                                                             VM_TOUCH_MOVED];
-                    break;
-                default: break;
-                }
-                if (!accepted || action == VM_SHUTDOWN_TIMEOUT ||
-                    action == VM_SHUTDOWN_COMPLETE) {
+                BOOL replaced = shutdownGeneration !=
+                    vm_firmware_boot_restart_count(_firmwareBoot);
+                vm_shutdown_action_t action = replaced || !_firmwareBoot
+                    ? VM_SHUTDOWN_UNAVAILABLE : vm_guest_shutdown_step(&shutdown, nowMS);
+                if (action == VM_SHUTDOWN_COMPLETE || action == VM_SHUTDOWN_TIMEOUT ||
+                    action == VM_SHUTDOWN_UNAVAILABLE) {
+                    vm_guest_shutdown_detach(&shutdown);
                     pthread_mutex_lock(&_lock);
                     VMEngineCheckpointCompletion finished = _shutdownCompletion;
                     _shutdownCompletion = nil;
@@ -2062,16 +2048,14 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
                         [self saveCheckpointAndStopWithCompletion:finished];
                         continue;
                     }
-                    /* Timeout is not permission to cut power. Release anything
-                     * this request held and keep the machine available. */
-                    [self setButton:VMButtonHome pressed:NO];
-                    [self setButton:VMButtonPower pressed:NO];
-                    [self sendTouchAtGuestX:vm_guest_shutdown_touch_x(&shutdown)
-                        y:66 phase:VM_TOUCH_CANCELLED];
+                    NSString *reason = replaced
+                        ? @"The guest restarted before it could power off."
+                        : action == VM_SHUTDOWN_TIMEOUT
+                        ? @"iPhone OS has not finished shutting down. The machine is still open."
+                        : @"The power control is unavailable for this guest. Use the guest’s Power button to shut down.";
+                    [self appendConsole:[NSString stringWithFormat:@"[vm] %@\n", reason]];
                     if (finished)
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            finished(NO, @"iPhone OS did not complete shutdown. The machine is still open. Retry, or use Force Power Off if the guest cannot respond.");
-                        });
+                        dispatch_async(dispatch_get_main_queue(), ^{ finished(NO, reason); });
                 }
             }
 
@@ -2377,6 +2361,7 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
             (int)status, _machine.cpu.r[15], _machine.cpu.cpsr,
             (unsigned long long)retired]];
 
+    if (shutdownPrepared) vm_guest_shutdown_detach(&shutdown);
     clockSync.canceled = YES;
     [_usbTransport endSession:@"The machine stopped. The USB service session was closed."];
     vm_audio_buffer_active(audioBuffer, false);
@@ -2439,7 +2424,9 @@ static bool vm_native_pc_profile_row(void *opaque, uint64_t bin,
     }
     if (shutdownCompletion)
         dispatch_async(dispatch_get_main_queue(), ^{
-            shutdownCompletion(NO, @"The emulator stopped before guest shutdown was confirmed. No jailbreak was started.");
+            shutdownCompletion(canceledStartup, canceledStartup
+                ? @"Startup canceled before the guest wrote to disk."
+                : @"The emulator stopped before guest shutdown was confirmed.");
         });
     if (stopCompletion)
         dispatch_async(dispatch_get_main_queue(), stopCompletion);
