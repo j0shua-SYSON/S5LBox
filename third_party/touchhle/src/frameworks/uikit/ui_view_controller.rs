@@ -17,12 +17,13 @@ use crate::frameworks::uikit::ui_application::{
 };
 use crate::frameworks::uikit::ui_view::set_view_controller;
 use crate::objc::{
-    id, msg, msg_class, nil, objc_classes, release, retain, todo_objc_setter, Class, ClassExports,
+    id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
     HostObject, NSZonePtr,
 };
 use crate::Environment;
 
 pub mod ui_navigation_controller;
+pub mod ui_tab_bar_controller;
 pub mod ui_table_view_controller;
 
 #[derive(Default)]
@@ -41,6 +42,9 @@ struct UIViewControllerHostObject {
     title: id,
     navigation_item: id,
     navigation_controller: id, // weak
+    tab_bar_controller: id, // weak
+    tab_bar_item: id,
+    hides_bottom_bar: bool,
     toolbar_items: id,
     edit_button: id,
     editing: bool,
@@ -55,14 +59,20 @@ impl HostObject for UIViewControllerHostObject {}
 
 type UIModalTransitionStyle = NSInteger;
 
-// Full-screen modal presentation belongs to the enclosing navigation
-// controller. Its current child still needs the appearance callbacks.
+// Full-screen modals cover all enclosing bars. Appearance callbacks belong
+// to the visible child, which can be a navigation stack inside a tab.
 fn presentation_owner(env: &Environment, controller: id) -> id {
     let nav = env.objc.borrow::<UIViewControllerHostObject>(controller).navigation_controller;
-    if nav != nil { nav } else { controller }
+    let owner = if nav != nil { nav } else { controller };
+    let tabs = env.objc.borrow::<UIViewControllerHostObject>(owner).tab_bar_controller;
+    if tabs != nil { tabs } else { owner }
 }
 
 fn active_child(env: &mut Environment, controller: id) -> id {
+    let tabs: Class = msg_class![env; UITabBarController class];
+    let controller: id = if msg![env; controller isKindOfClass:tabs] {
+        msg![env; controller selectedViewController]
+    } else { controller };
     let nav: Class = msg_class![env; UINavigationController class];
     if msg![env; controller isKindOfClass:nav] {
         msg![env; controller topViewController]
@@ -127,12 +137,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithCoder:(id)coder {
     let name: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UINibName"))];
     let item: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UINavigationItem"))];
+    let tab: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UITabBarItem"))];
+    let hide: bool = msg![env; coder decodeBoolForKey:(get_static_str(env, "UIHidesBottomBarWhenPushed"))];
     let title: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UITitle"))];
     retain(env, name);
     retain(env, item);
+    retain(env, tab);
     let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
     state.nib_name = name;
     state.navigation_item = item;
+    state.tab_bar_item = tab;
+    state.hides_bottom_bar = hide;
     if title != nil { () = msg![env; this setTitle:title]; }
     let key_ns_string = get_static_str(env, "UIView");
     let view: id = msg![env; coder decodeObjectForKey:key_ns_string];
@@ -143,7 +158,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let &UIViewControllerHostObject { view, nib_name, bundle, title, navigation_item, toolbar_items, presented, .. } = env.objc.borrow(this);
+    let &UIViewControllerHostObject { view, nib_name, bundle, title, navigation_item, tab_bar_item, toolbar_items, presented, .. } = env.objc.borrow(this);
 
     if presented != nil {
         let child = env.objc.borrow_mut::<UIViewControllerHostObject>(presented);
@@ -161,6 +176,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, bundle);
     release(env, title);
     release(env, navigation_item);
+    release(env, tab_bar_item);
     release(env, toolbar_items);
     let edit = env.objc.borrow::<UIViewControllerHostObject>(this).edit_button;
     () = msg![env; edit setTarget:nil];
@@ -271,7 +287,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
     let old = std::mem::replace(&mut state.title, copy);
     let item = state.navigation_item;
+    let tab = state.tab_bar_item;
     () = msg![env; item setTitle:copy];
+    if tab != nil {
+        let current: id = msg![env; tab title];
+        if current == nil || current == old || msg![env; current isEqual:old] {
+            () = msg![env; tab setTitle:copy];
+        }
+    }
     release(env, old);
 }
 - (id)navigationItem {
@@ -284,9 +307,34 @@ pub const CLASSES: ClassExports = objc_classes! {
     item
 }
 - (id)navigationController { env.objc.borrow::<UIViewControllerHostObject>(this).navigation_controller }
+- (id)tabBarController {
+    let state = env.objc.borrow::<UIViewControllerHostObject>(this);
+    if state.navigation_controller != nil {
+        env.objc.borrow::<UIViewControllerHostObject>(state.navigation_controller).tab_bar_controller
+    } else { state.tab_bar_controller }
+}
+- (id)tabBarItem {
+    let state = env.objc.borrow::<UIViewControllerHostObject>(this);
+    if state.tab_bar_item != nil { return state.tab_bar_item; }
+    let title = state.title;
+    let item: id = msg_class![env; UITabBarItem alloc];
+    let item: id = msg![env; item initWithTitle:title image:nil tag:0i32];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).tab_bar_item = item;
+    item
+}
+- (())setTabBarItem:(id)item {
+    retain(env, item);
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    let old = std::mem::replace(&mut state.tab_bar_item, item);
+    let owner = state.tab_bar_controller;
+    if owner != nil { ui_tab_bar_controller::update_items(env, owner); }
+    release(env, old);
+}
 - (id)parentViewController {
     let state = env.objc.borrow::<UIViewControllerHostObject>(this);
-    if state.navigation_controller != nil { state.navigation_controller } else { state.presenter }
+    if state.navigation_controller != nil { state.navigation_controller }
+    else if state.tab_bar_controller != nil { state.tab_bar_controller }
+    else { state.presenter }
 }
 - (id)toolbarItems { env.objc.borrow::<UIViewControllerHostObject>(this).toolbar_items }
 - (())setToolbarItems:(id)items { () = msg![env; this setToolbarItems:items animated:false]; }
@@ -336,8 +384,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (bool)wantsFullScreenLayout { env.objc.borrow::<UIViewControllerHostObject>(this).full_screen }
 - (())setWantsFullScreenLayout:(bool)wants { env.objc.borrow_mut::<UIViewControllerHostObject>(this).full_screen = wants; }
+- (bool)hidesBottomBarWhenPushed { env.objc.borrow::<UIViewControllerHostObject>(this).hides_bottom_bar }
 - (())setHidesBottomBarWhenPushed:(bool)hides {
-    todo_objc_setter!(this, hides);
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).hides_bottom_bar = hides;
+    let tabs: id = msg![env; this tabBarController];
+    if tabs != nil { ui_tab_bar_controller::layout(env, tabs); }
 }
 - (UIModalTransitionStyle)modalTransitionStyle { env.objc.borrow::<UIViewControllerHostObject>(this).modal_transition }
 - (())setModalTransitionStyle:(UIModalTransitionStyle)style {
@@ -365,7 +416,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         ancestor = env.objc.borrow::<UIViewControllerHostObject>(ancestor).presenter;
     }
     let c = env.objc.borrow::<UIViewControllerHostObject>(child);
-    if c.presenter != nil || c.navigation_controller != nil { return; }
+    if c.presenter != nil || c.navigation_controller != nil || c.tab_bar_controller != nil { return; }
     let source: id = msg![env; owner view];
     let host: id = msg![env; source superview];
     if host == nil { return; }

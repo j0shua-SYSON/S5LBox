@@ -24,6 +24,10 @@ extern void glBindBuffer(GLenum,GLuint);
 extern void glBufferData(GLenum,int,const void *,GLenum);
 extern void glDeleteBuffers(GLsizei,const GLuint *);
 extern void glGenFramebuffersOES(GLsizei,GLuint *);
+extern void glDeleteFramebuffersOES(GLsizei,const GLuint *);
+extern void glRenderbufferStorageMultisampleAPPLE(GLenum,GLsizei,GLenum,GLsizei,GLsizei);
+extern void glResolveMultisampleFramebufferAPPLE(void);
+extern void glDiscardFramebufferEXT(GLenum,GLsizei,const GLenum *);
 extern void glBindFramebufferOES(GLenum,GLuint);
 extern void glGenRenderbuffersOES(GLsizei,GLuint *);
 extern void glDeleteRenderbuffersOES(GLsizei,const GLuint *);
@@ -70,6 +74,36 @@ static void red_pixel(void) {
     CHECK(pixel[0]>200 && pixel[1]<5 && pixel[2]<5 && pixel[3]>200);
     CHECK(glGetError()==0);
 }
+static void multisample(GLuint target,GLuint destination) {
+    GLint samples=0;
+    glGetIntegerv(0x8d57,&samples);
+    CHECK(samples>=1 && glGetError()==0);
+    if (samples<2) return;
+    GLuint source=0,buffer=0;
+    glGenFramebuffersOES(1,&source); glBindFramebufferOES(0x8d40,source);
+    glGenRenderbuffersOES(1,&buffer); glBindRenderbufferOES(0x8d41,buffer);
+    glRenderbufferStorageMultisampleAPPLE(0x8d41,samples<4?samples:4,0x8058,64,64);
+    glFramebufferRenderbufferOES(0x8d40,0x8ce0,0x8d41,buffer);
+    CHECK(glCheckFramebufferStatusOES(0x8d40)==0x8cd5);
+    // The resolve covers the attachment even with a much smaller viewport.
+    glViewport(0,0,8,8);
+    glClearColor(1,0,0,1); glClear(0x4000);
+    glBindRenderbufferOES(0x8d41,destination);
+    glBindFramebufferOES(0x8ca8,source);
+    glBindFramebufferOES(0x8ca9,target);
+    glResolveMultisampleFramebufferAPPLE();
+    GLint bound=0;
+    glGetIntegerv(0x8caa,&bound); CHECK(bound==(GLint)source);
+    glGetIntegerv(0x8ca6,&bound); CHECK(bound==(GLint)target);
+    glGetIntegerv(0x8ca7,&bound); CHECK(bound==(GLint)destination);
+    glBindFramebufferOES(0x8d40,source);
+    const GLenum color=0x8ce0;
+    glDiscardFramebufferEXT(0x8d40,1,&color);
+    glBindFramebufferOES(0x8d40,target);
+    red_pixel();
+    glDeleteFramebuffersOES(1,&source);
+    glDeleteRenderbuffersOES(1,&buffer);
+}
 int main(void) {
     setbuf(stdout,NULL);
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
@@ -81,6 +115,7 @@ int main(void) {
     glRenderbufferStorageOES(0x8d41,0x8058,64,64);
     glFramebufferRenderbufferOES(0x8d40,0x8ce0,0x8d41,renderbuffer);
     CHECK(glCheckFramebufferStatusOES(0x8d40)==0x8cd5);
+    multisample(framebuffer,renderbuffer);
     glViewport(0,0,64,64); glClearColor(0,0,0,1); glColor4f(1,0,0,1);
     const void *unused=(const void *)(uintptr_t)0x60000000;
     glVertexPointer(3,FLOAT,0,unused);

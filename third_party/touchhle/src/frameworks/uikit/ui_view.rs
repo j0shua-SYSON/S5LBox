@@ -175,6 +175,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg_class![env; CATransaction setAnimationDuration:duration];
 }
 
++ (())setAnimationTransition:(NSInteger)transition forView:(id)view cache:(bool)_cache {
+    if transition == 0 || view == nil || env.framework_state.uikit.ui_view.animations_disabled {
+        return;
+    }
+    // Reuse the compositor's previous frame so removing the outgoing view
+    // before commit does not discard the contents to animate. Both cache
+    // modes reuse that snapshot. Curls currently use a vertical wipe.
+    let (kind, direction) = match transition {
+        1 => ("flip", "fromLeft"),
+        2 => ("flip", "fromRight"),
+        3 => ("reveal", "fromBottom"),
+        4 => ("moveIn", "fromTop"),
+        _ => ("fade", "fromRight"),
+    };
+    let layer: id = msg![env; view layer];
+    if layer == nil { return; }
+    let animation: id = msg_class![env; CATransition animation];
+    () = msg![env; animation setType:(get_static_str(env, kind))];
+    () = msg![env; animation setSubtype:(get_static_str(env, direction))];
+    ca_transaction::ThreadLocalState::add_animation(env, layer, animation);
+}
+
 + (())setAnimationDelay:(NSTimeInterval)delay {
     log_dbg!("[UIView setAnimationDelay:{:?}]", delay);
     let value: id = msg_class![env; NSNumber numberWithDouble:delay];

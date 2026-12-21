@@ -409,7 +409,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 scale_hack,
                 fb_height,
                 None,
-                [0.0, 0.0],
+                Matrix::identity(),
                 false,
             );
         }
@@ -619,11 +619,10 @@ unsafe fn composite_render_layer(
     scale: u32,
     fb_height: u32,
     clip: Option<[i32; 4]>,
-    offset: [f32; 2],
+    effect: Matrix<4>,
     skip_transition: bool,
 ) {
-    let local_transform =
-        Matrix::translate_3d(offset[0], offset[1], 0.0).multiply(&host_obj.transform);
+    let local_transform = effect.multiply(&host_obj.transform);
     let cumulative_transform = local_transform.multiply(&parent_transform);
     // A view can briefly have non-finite geometry during layout. Skip only
     // that subtree for this frame, before clip conversion or GPU submission.
@@ -672,7 +671,7 @@ unsafe fn composite_render_layer(
                         scale,
                         fb_height,
                         bounds_clip,
-                        [offset[0] + shift[0], offset[1] + shift[1]],
+                        Matrix::translate_3d(shift[0], shift[1], 0.0).multiply(&effect),
                         false,
                     );
                 }
@@ -687,11 +686,33 @@ unsafe fn composite_render_layer(
                     scale,
                     fb_height,
                     bounds_clip,
-                    [offset[0] + shift[0], offset[1] + shift[1]],
+                    Matrix::translate_3d(shift[0], shift[1], 0.0).multiply(&effect),
                     true,
                 );
             };
             match transition.kind.as_str() {
+                "flip" => {
+                    // Show just the forward-facing side. Keep the guest's
+                    // orientation and any ancestor transforms outside the flip.
+                    let incoming = progress >= 0.5;
+                    let face = if incoming { Some(host_obj) } else { previous };
+                    if let Some(face) = face {
+                        let phase = if incoming { progress - 1.0 } else { progress };
+                        let flip = flip_transform(face.bounds, phase * direction[0]);
+                        composite_render_layer(
+                            gles,
+                            misc,
+                            face,
+                            parent_transform,
+                            opacity,
+                            scale,
+                            fb_height,
+                            bounds_clip,
+                            flip.multiply(&effect),
+                            true,
+                        );
+                    }
+                }
                 "push" => {
                     draw_old(gles, outgoing, 1.0);
                     draw_new(gles, incoming, 1.0);
@@ -879,10 +900,28 @@ unsafe fn composite_render_layer(
             scale,
             fb_height,
             clip,
-            [0.0, 0.0],
+            Matrix::identity(),
             false,
         );
     }
+}
+
+/// Project a sheet rotating about its vertical midpoint. Put depth into
+/// homogeneous w so GLES can interpolate the texture in perspective without
+/// changing the orthographic depth range of ordinary layers.
+fn flip_transform(bounds: CGRect, phase: f32) -> Matrix<4> {
+    let x = bounds.origin.x + bounds.size.width * 0.5;
+    let y = bounds.origin.y + bounds.size.height * 0.5;
+    let (sine, cosine) = (phase * std::f32::consts::PI).sin_cos();
+    let perspective = sine / (bounds.size.width.max(1.0) * 2.5);
+    Matrix::translate_3d(-x, -y, 0.0)
+        .multiply(&Matrix::from_columns([
+            [cosine.max(0.0), 0.0, 0.0, perspective],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]))
+        .multiply(&Matrix::translate_3d(x, y, 0.0))
 }
 
 /// Axis-aligned clipping in framebuffer coordinates; quarter-turn guest
@@ -907,9 +946,14 @@ fn transition_clip(
     let mut max = [f32::NEG_INFINITY; 2];
     for (x, y) in corners {
         let point = transform.transform([x, y, 0.0, 1.0]);
+        if !point[3].is_finite() || point[3] <= 0.0 {
+            // Vertices on opposite sides of the camera plane cannot be
+            // bounded by projecting the four corners. Retain the outer clip.
+            return parent;
+        }
         let p = [
-            point[0] * scale as f32,
-            fb_height as f32 - point[1] * scale as f32,
+            point[0] / point[3] * scale as f32,
+            fb_height as f32 - point[1] / point[3] * scale as f32,
         ];
         for i in 0..2 {
             min[i] = min[i].min(p[i]);
@@ -926,7 +970,12 @@ fn transition_clip(
         right = right.min(x + w);
         top = top.min(y + h);
     }
-    Some([left, bottom, (right - left).max(0), (top - bottom).max(0)])
+    Some([
+        left,
+        bottom,
+        right.saturating_sub(left).max(0),
+        top.saturating_sub(bottom).max(0),
+    ])
 }
 
 const FLOATS_PER_POINT: usize = 2;
@@ -935,6 +984,32 @@ const FLOATS_PER_POINT: usize = 2;
 mod tests {
     use super::*;
     use crate::frameworks::core_graphics::{CGPoint, CGSize};
+
+    #[test]
+    fn flip_keeps_the_pivot_fixed_and_projects_both_directions() {
+        let bounds = CGRect {
+            origin: CGPoint { x: 12.0, y: 20.0 },
+            size: CGSize {
+                width: 200.0,
+                height: 100.0,
+            },
+        };
+        let project = |phase, x, y| {
+            let q = flip_transform(bounds, phase).transform([x, y, 0.0, 1.0]);
+            assert!(q[3] > 0.0);
+            [q[0] / q[3], q[1] / q[3]]
+        };
+        assert_eq!(project(0.0, 12.0, 20.0), [12.0, 20.0]);
+        for phase in [-0.5, -0.25, 0.25, 0.5] {
+            let [x, y] = project(phase, 112.0, 70.0);
+            assert!((x - 112.0).abs() < 0.001 && (y - 70.0).abs() < 0.001);
+        }
+        assert!((project(0.5, 12.0, 20.0)[0] - 112.0).abs() < 0.001);
+        assert!(project(-0.25, 12.0, 20.0)[1] > 20.0);
+        assert!(project(0.25, 12.0, 20.0)[1] < 20.0);
+        let clip = transition_clip(bounds, flip_transform(bounds, 0.25), 1, 320, None).unwrap();
+        assert!(clip[2] < 200 && clip[3] > 100);
+    }
 
     #[test]
     fn clips_transitions_in_rotated_and_nested_layer_coordinates() {

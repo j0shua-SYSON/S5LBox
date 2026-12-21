@@ -784,6 +784,34 @@ impl GLES for GLES1Native<'_> {
     unsafe fn BindRenderbufferOES(&mut self, target: GLenum, renderbuffer: GLuint) {
         gles11::BindRenderbufferOES(target, renderbuffer)
     }
+    fn supports_multisample(&self) -> bool {
+        gles11::RenderbufferStorageMultisampleAPPLE::is_loaded()
+            && gles11::ResolveMultisampleFramebufferAPPLE::is_loaded()
+    }
+    unsafe fn RenderbufferStorageMultisampleAPPLE(
+        &mut self,
+        target: GLenum,
+        samples: GLsizei,
+        internalformat: GLenum,
+        width: GLsizei,
+        height: GLsizei,
+    ) {
+        if self.supports_multisample() {
+            gles11::RenderbufferStorageMultisampleAPPLE(target, samples, internalformat, width, height)
+        } else {
+            self.RenderbufferStorageOES(target, internalformat, width, height)
+        }
+    }
+    unsafe fn ResolveMultisampleFramebufferAPPLE(&mut self) {
+        if self.supports_multisample() {
+            gles11::ResolveMultisampleFramebufferAPPLE()
+        }
+    }
+    unsafe fn DiscardFramebufferEXT(&mut self, target: GLenum, attachments: &[GLenum]) {
+        if gles11::DiscardFramebufferEXT::is_loaded() {
+            gles11::DiscardFramebufferEXT(target, attachments.len() as GLsizei, attachments.as_ptr());
+        }
+    }
     unsafe fn RenderbufferStorageOES(
         &mut self,
         target: GLenum,

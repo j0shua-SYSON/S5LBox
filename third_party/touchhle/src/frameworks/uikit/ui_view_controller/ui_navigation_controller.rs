@@ -38,7 +38,7 @@ fn array(env: &mut Environment, values: Vec<id>) -> id {
     autorelease(env, result)
 }
 
-fn layout(env: &mut Environment, nav: id) {
+pub(super) fn layout(env: &mut Environment, nav: id) {
     let n = env.objc.borrow::<Navigation>(nav);
     let container = n.superclass.view;
     if container == nil {
@@ -172,6 +172,10 @@ fn set_stack(env: &mut Environment, nav: id, stack: Vec<id>, animated: bool) {
     }
     refresh_bar(env, nav);
     display(env, nav, animated);
+    let tabs = env.objc.borrow::<Navigation>(nav).superclass.tab_bar_controller;
+    if tabs != nil {
+        super::ui_tab_bar_controller::layout(env, tabs);
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {

@@ -601,6 +601,9 @@ static unsigned permissions_smoke(BOOL unavailable) {
 @interface UIView : NSObject
 + (BOOL)areAnimationsEnabled;
 + (void)setAnimationsEnabled:(BOOL)enabled;
++ (void)beginAnimations:(id)name context:(void *)context;
++ (void)setAnimationTransition:(int)transition forView:(id)view cache:(BOOL)cache;
++ (void)commitAnimations;
 - (void)setBounds:(CGRect)bounds;
 - (void)setClipsToBounds:(BOOL)clips;
 - (BOOL)clipsToBounds;
@@ -1519,6 +1522,10 @@ static unsigned slider_smoke(void) {
 - (id)title;
 - (UINavigationItem *)navigationItem;
 - (id)navigationController;
+- (id)tabBarController;
+- (id)tabBarItem;
+- (void)setTabBarItem:(id)item;
+- (void)setHidesBottomBarWhenPushed:(BOOL)value;
 - (id)parentViewController;
 - (id)modalViewController;
 - (id)presentingViewController;
@@ -1693,6 +1700,122 @@ static unsigned toolbar_smoke(void) {
 - (CGRect)decodeCGRectForKey:(id)key { return (CGRect){{0,0},{320,44}}; }
 - (CGPoint)decodeCGPointForKey:(id)key { return (CGPoint){160,22}; }
 @end
+@interface UITabBarItem : NSObject
+- (id)initWithTitle:(id)title image:(id)image tag:(int)tag;
+- (id)initWithTabBarSystemItem:(int)kind tag:(int)tag;
+- (id)initWithCoder:(id)coder;
+- (id)title;
+- (int)tag;
+- (BOOL)isEnabled;
+- (void)setEnabled:(BOOL)enabled;
+- (id)badgeValue;
+- (void)setBadgeValue:(id)value;
+@end
+@interface UITabBar : UIView
+- (id)initWithCoder:(id)coder;
+- (NSArray *)items;
+- (void)setItems:(NSArray *)items animated:(BOOL)animated;
+- (id)selectedItem;
+- (void)setSelectedItem:(id)item;
+- (void)setDelegate:(id)value;
+@end
+@interface UITabBarController : UIViewController
+- (id)initWithCoder:(id)coder;
+- (UITabBar *)tabBar;
+- (void)setViewControllers:(id)controllers;
+- (id)selectedViewController;
+- (unsigned)selectedIndex;
+- (void)setSelectedIndex:(unsigned)index;
+- (void)setDelegate:(id)delegate;
+@end
+@interface TabDelegate : NSObject {
+    @public unsigned attempted,selected,standalone; BOOL allow;
+}
+@end
+@implementation TabDelegate
+- (BOOL)tabBarController:(id)tabs shouldSelectViewController:(id)child {
+    attempted += tabs && child;
+    return allow;
+}
+- (void)tabBarController:(UITabBarController *)tabs didSelectViewController:(id)child {
+    selected += [tabs selectedViewController]==child;
+}
+- (void)tabBar:(UITabBar *)bar didSelectItem:(id)item {
+    standalone += [bar selectedItem]==item;
+}
+@end
+
+static unsigned tab_smoke(void) {
+    unsigned failures=0;
+    TabDelegate *delegate=[[TabDelegate alloc] init];
+    UITabBarItem *first=[[UITabBarItem alloc] initWithTitle:@"First" image:0 tag:7];
+    ToolbarArchive *coder=[[ToolbarArchive alloc] init];
+    coder->values=[NSDictionary dictionaryWithObjectsAndKeys:@"Other",@"UITitle",
+        [NSNumber numberWithInt:5],@"UITag",@"12",@"UIBadgeValue",0];
+    UITabBarItem *other=[[UITabBarItem alloc] initWithCoder:coder];
+    failures += [other tag]!=5 || ![[other badgeValue] isEqualToString:@"12"] || ![other isEnabled];
+    coder->values=[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSArray arrayWithObjects:first,other,0],@"UIItems",delegate,@"UIDelegate",0];
+    UITabBar *bar=[[UITabBar alloc] initWithCoder:coder];
+    [bar setSelectedItem:first];
+    failures += [bar selectedItem]!=first || delegate->standalone!=0;
+    [other setEnabled:0];
+    [(UIControl *)[[bar subviews] objectAtIndex:1] sendActionsForControlEvents:64];
+    failures += delegate->standalone!=0 || [bar selectedItem]!=first;
+    [other setEnabled:1];
+    [(UIControl *)[bar hitTest:(CGPoint){211,23} withEvent:0] sendActionsForControlEvents:64];
+    failures += delegate->standalone!=1 || [bar selectedItem]!=other;
+    [bar setItems:[NSArray arrayWithObjects:first,0] animated:1];
+    failures += [bar selectedItem]!=0 || [[bar subviews] count]!=1;
+    [bar release];
+    [other setBadgeValue:0];
+
+    NavigationProbe *root=[[NavigationProbe alloc] init], *second=[[NavigationProbe alloc] init];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:root];
+    [nav setTabBarItem:first];
+    [second setTitle:@"Second"];
+    coder->values=[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSArray arrayWithObjects:nav,second,0],@"UIChildViewControllers",0];
+    UITabBarController *tabs=[[UITabBarController alloc] initWithCoder:coder];
+    [tabs setDelegate:delegate];
+    failures += [tabs selectedViewController]!=nav || [tabs selectedIndex] || [second isViewLoaded];
+    failures += [root tabBarController]!=tabs || [nav parentViewController]!=tabs;
+    UIView *view=[tabs view];
+    bar=[tabs tabBar];
+    failures += [bar superview]!=view || [bar selectedItem]!=first || [[bar items] count]!=2;
+    failures += [[nav view] frame].size.height+49!=[view bounds].size.height;
+    failures += ![[[second tabBarItem] title] isEqualToString:@"Second"];
+    [second setTabBarItem:other];
+    failures += [[bar items] objectAtIndex:1]!=other;
+    [(UIControl *)[[bar subviews] objectAtIndex:1] sendActionsForControlEvents:64];
+    failures += [bar selectedItem]!=first || delegate->attempted!=1 || delegate->selected!=0;
+    delegate->allow=1;
+    [(UIControl *)[[bar subviews] objectAtIndex:1] sendActionsForControlEvents:64];
+    failures += delegate->selected!=1 || [tabs selectedIndex]!=1 || [bar selectedItem]!=other;
+    failures += [[second view] superview]!=view || second->loaded!=1 || second->appear!=1;
+    [tabs setViewControllers:[NSArray arrayWithObjects:second,nav,0]];
+    failures += [tabs selectedIndex]!=0 || [tabs selectedViewController]!=second;
+    [tabs setSelectedIndex:1];
+    failures += [tabs selectedViewController]!=nav || delegate->selected!=1 || second->disappear!=1;
+    UIViewController *detail=[[UIViewController alloc] init];
+    [detail setHidesBottomBarWhenPushed:1];
+    [nav pushViewController:detail animated:0];
+    failures += ![bar isHidden] || [[nav view] frame].size.height!=[view bounds].size.height;
+    [nav popViewControllerAnimated:0];
+    failures += [bar isHidden];
+    [detail release];
+
+    [UIView beginAnimations:@"turn" context:0];
+    [UIView setAnimationTransition:1 forView:view cache:1];
+    [UIView commitAnimations];
+    [[view layer] removeAllAnimations];
+    [tabs setViewControllers:0];
+    failures += [bar selectedItem]!=0 || [[bar items] count]!=0 || [root tabBarController]!=0;
+    [tabs release]; [nav release]; [root release]; [second release];
+    [first release]; [other release]; [coder release]; [delegate release];
+    printf("S5LBOX-HLE-TABS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 @interface UIRuntimeEventConnection : NSObject
 - (id)initWithCoder:(id)coder;
 - (void)connect;
@@ -3946,7 +4069,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

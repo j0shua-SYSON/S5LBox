@@ -544,6 +544,9 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
     // To avoid confusing the guest app, we need to be able to undo any
     // state changes we make.
     let old_framebuffer: GLuint = get_int(gles, gles11::FRAMEBUFFER_BINDING_OES) as _;
+    let old_read = if gles.supports_multisample() {
+        get_int(gles, gles11::READ_FRAMEBUFFER_BINDING_APPLE) as GLuint
+    } else { old_framebuffer };
 
     // Create a framebuffer we can use to read from the renderbuffer
     let mut src_framebuffer = 0;
@@ -587,6 +590,9 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
 
     // Restore the framebuffer binding
     gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_framebuffer);
+    if old_read != old_framebuffer {
+        gles.BindFramebufferOES(gles11::READ_FRAMEBUFFER_APPLE, old_read);
+    }
 
     (pixel_buffer, width_u32, height_u32)
 }
@@ -622,6 +628,9 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     // To avoid confusing the guest app, we need to be able to undo any
     // state changes we make.
     let old_framebuffer: GLuint = get_int(gles, gles11::FRAMEBUFFER_BINDING_OES) as _;
+    let old_read = if gles.supports_multisample() {
+        get_int(gles, gles11::READ_FRAMEBUFFER_BINDING_APPLE) as GLuint
+    } else { old_framebuffer };
     let old_texture_2d: GLuint = get_int(gles, gles11::TEXTURE_BINDING_2D) as _;
 
     // Create a framebuffer we can use to read from the renderbuffer
@@ -810,6 +819,9 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     // Restore the other bindings
     gles.BindTexture(gles11::TEXTURE_2D, old_texture_2d);
     gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_framebuffer);
+    if old_read != old_framebuffer {
+        gles.BindFramebufferOES(gles11::READ_FRAMEBUFFER_APPLE, old_read);
+    }
 
     // { let err = gles.GetError(); if err != 0 { panic!("{:#x}", err); } }
 }

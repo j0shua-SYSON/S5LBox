@@ -398,6 +398,18 @@ pub trait GLES {
     unsafe fn IsRenderbufferOES(&mut self, renderbuffer: GLuint) -> GLboolean;
     unsafe fn BindFramebufferOES(&mut self, target: GLenum, framebuffer: GLuint);
     unsafe fn BindRenderbufferOES(&mut self, target: GLenum, renderbuffer: GLuint);
+    fn supports_multisample(&self) -> bool;
+    unsafe fn RenderbufferStorageMultisampleAPPLE(
+        &mut self,
+        target: GLenum,
+        samples: GLsizei,
+        internalformat: GLenum,
+        width: GLsizei,
+        height: GLsizei,
+    );
+    unsafe fn ResolveMultisampleFramebufferAPPLE(&mut self);
+    // Discard is a performance hint. Desktop drivers can retain the pixels.
+    unsafe fn DiscardFramebufferEXT(&mut self, _target: GLenum, _attachments: &[GLenum]) {}
     unsafe fn RenderbufferStorageOES(
         &mut self,
         target: GLenum,

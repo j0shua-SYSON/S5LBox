@@ -362,12 +362,12 @@ fn glGetIntegerv(env: &mut Environment, pname: GLenum, params: MutPtr<GLint>) {
                 // but we return 1 to match the real device.
                 mem.write(params, 1 as _);
             }
-            // MAX_SAMPLES or MAX_SAMPLES_ANGLE
-            0x8d57 => {
-                // TODO: handle GetBooleanv and GetFloatv as well
-                // 1 is an initial value
-                // TODO: This is an OpenGL ES 2.0 extension, not supported yet
-                mem.write(params, 1 as _);
+            gles11::MAX_SAMPLES_APPLE => {
+                let mut samples = 1;
+                if gles.supports_multisample() {
+                    unsafe { gles.GetIntegerv(pname, &mut samples); }
+                }
+                mem.write(params, samples);
             }
             _ => {
                 let params = mem.ptr_at_mut(params, 16 /* upper bound */);
@@ -430,7 +430,7 @@ fn glGetString(env: &mut Environment, name: GLenum) -> ConstPtr<GLubyte> {
     let res = if let Some(&str) = env.framework_state.opengles.strings_cache.get(&name) {
         str
     } else {
-        let new_str = with_ctx_and_mem(env, |_gles, mem| {
+        let new_str = with_ctx_and_mem(env, |gles, mem| {
             // Those values are extracted from the iPod touch 2nd gen, iOS 4.2.1
             let s: &[u8] = match name {
                 gles11::VENDOR => {
@@ -447,6 +447,9 @@ fn glGetString(env: &mut Environment, name: GLenum) -> ConstPtr<GLubyte> {
                 }
                 _ => unreachable!(),
             };
+            let s = if name == gles11::EXTENSIONS && !gles.supports_multisample() {
+                s.strip_prefix(b"GL_APPLE_framebuffer_multisample ").unwrap_or(s)
+            } else { s };
             mem.alloc_and_write_cstr(s).cast_const()
         });
         env.framework_state
@@ -1468,6 +1471,42 @@ fn glBindRenderbufferOES(env: &mut Environment, target: GLenum, renderbuffer: GL
         gles.BindRenderbufferOES(target, renderbuffer)
     })
 }
+fn glRenderbufferStorageMultisampleAPPLE(
+    env: &mut Environment,
+    target: GLenum,
+    samples: GLsizei,
+    internalformat: GLenum,
+    width: GLsizei,
+    height: GLsizei,
+) {
+    let factor = env.options.scale_hack.get() as GLsizei;
+    with_ctx_and_mem(env, |gles, _mem| unsafe {
+        gles.RenderbufferStorageMultisampleAPPLE(
+            target, samples, internalformat, width.saturating_mul(factor), height.saturating_mul(factor),
+        )
+    })
+}
+fn glResolveMultisampleFramebufferAPPLE(env: &mut Environment) {
+    with_ctx_and_mem(env, |gles, _mem| unsafe {
+        gles.ResolveMultisampleFramebufferAPPLE()
+    })
+}
+fn glDiscardFramebufferEXT(
+    env: &mut Environment,
+    target: GLenum,
+    count: GLsizei,
+    attachments: ConstPtr<GLenum>,
+) {
+    // Only color, depth and stencil are meaningful in this GLES 1 context.
+    if !(1..=3).contains(&count) || attachments.is_null() { return; }
+    let mut values = [0; 3];
+    for index in 0..count as GuestUSize {
+        values[index as usize] = env.mem.read(attachments + index);
+    }
+    with_ctx_and_mem(env, |gles, _mem| unsafe {
+        gles.DiscardFramebufferEXT(target, &values[..count as usize])
+    })
+}
 fn glRenderbufferStorageOES(
     env: &mut Environment,
     target: GLenum,
@@ -1840,6 +1879,9 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(glBindFramebufferOES(_, _)),
     export_c_func!(glBindRenderbufferOES(_, _)),
     export_c_func!(glRenderbufferStorageOES(_, _, _, _)),
+    export_c_func!(glRenderbufferStorageMultisampleAPPLE(_, _, _, _, _)),
+    export_c_func!(glResolveMultisampleFramebufferAPPLE()),
+    export_c_func!(glDiscardFramebufferEXT(_, _, _)),
     export_c_func!(glFramebufferRenderbufferOES(_, _, _, _)),
     export_c_func!(glFramebufferTexture2DOES(_, _, _, _, _)),
     export_c_func!(glGetFramebufferAttachmentParameterivOES(_, _, _, _)),

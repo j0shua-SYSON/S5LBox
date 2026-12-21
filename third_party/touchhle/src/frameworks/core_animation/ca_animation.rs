@@ -417,7 +417,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setType:(CATransitionType)transitionType {
     let kind = to_rust_string(env, transitionType).into_owned();
-    assert!(matches!(kind.as_str(), kCATransitionFade | kCATransitionMoveIn | kCATransitionPush | kCATransitionReveal),
+    assert!(matches!(kind.as_str(), kCATransitionFade | kCATransitionMoveIn | kCATransitionPush | kCATransitionReveal | "flip"),
         "Unsupported transition type: {}", kind);
     env.objc.borrow_mut::<CATransitionHostObject>(this).kind = kind;
 }

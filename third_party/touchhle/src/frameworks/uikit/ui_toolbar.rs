@@ -16,7 +16,7 @@ use crate::objc::{
 };
 use crate::Environment;
 
-struct BarItem {
+pub(super) struct BarItem {
     title: id,
     image: id,
     enabled: bool,
@@ -77,9 +77,22 @@ pub(super) fn title_space(env: &mut Environment, toolbar: id, left: bool, right:
     (start, end)
 }
 
-fn changed(env: &mut Environment, item: id) {
+pub(super) fn changed(env: &mut Environment, item: id) {
     let toolbars = env.objc.borrow::<BarItem>(item).toolbars.clone();
     for toolbar in toolbars { let _: () = msg![env; toolbar layoutSubviews]; }
+}
+
+/// Keep item changes visible in all bars containing them, without retaining
+/// the bars. Remove observers before releasing the old array, including when
+/// a bar is being destroyed.
+pub(super) fn observe_items(env: &mut Environment, bar: id, old: Vec<id>, new: &[id]) {
+    for item in old {
+        env.objc.borrow_mut::<BarItem>(item).toolbars.retain(|&owner| owner != bar);
+    }
+    for &item in new {
+        let owners = &mut env.objc.borrow_mut::<BarItem>(item).toolbars;
+        if !owners.contains(&bar) { owners.push(bar); }
+    }
 }
 
 fn system_title(system: NSInteger) -> &'static str {
@@ -355,11 +368,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let state = env.objc.borrow_mut::<Toolbar>(this);
     let old = std::mem::replace(&mut state.items, items);
     let old_list = std::mem::replace(&mut state.item_list, new.clone());
-    for item in old_list { env.objc.borrow_mut::<BarItem>(item).toolbars.retain(|&bar| bar != this); }
-    for item in new {
-        let owners = &mut env.objc.borrow_mut::<BarItem>(item).toolbars;
-        if !owners.contains(&this) { owners.push(this); }
-    }
+    observe_items(env, this, old_list, &new);
     layout(env, this); release(env, old);
 }
 - (())setItems:(id)items animated:(bool)_animated { () = msg![env; this setItems:items]; }
@@ -381,7 +390,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let (items, tint) = (state.items, state.tint);
     let list = std::mem::take(&mut state.item_list);
     let views = std::mem::take(&mut state.views);
-    for item in list { env.objc.borrow_mut::<BarItem>(item).toolbars.retain(|&bar| bar != this); }
+    observe_items(env, this, list, &[]);
     for view in views { let _: () = msg![env; view removeFromSuperview]; }
     release(env, items); release(env, tint);
     msg_super![env; this dealloc]

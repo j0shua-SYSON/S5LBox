@@ -286,6 +286,8 @@ const GET_PARAMS: ParamTable = ParamTable(&[
     (gl21::VERTEX_ARRAY_TYPE, ParamType::Int, 1),
     // OES_framebuffer_object -> EXT_framebuffer_object
     (gl21::FRAMEBUFFER_BINDING_EXT, ParamType::Int, 1),
+    (gl21::READ_FRAMEBUFFER_BINDING_EXT, ParamType::Int, 1),
+    (gl21::MAX_SAMPLES_EXT, ParamType::Int, 1),
     (gl21::RENDERBUFFER_BINDING_EXT, ParamType::Int, 1),
     // EXT_texture_lod_bias
     (gl21::MAX_TEXTURE_LOD_BIAS_EXT, ParamType::Float, 1),
@@ -2084,6 +2086,46 @@ impl GLES for GLES1OnGL2<'_> {
     }
     unsafe fn BindRenderbufferOES(&mut self, target: GLenum, renderbuffer: GLuint) {
         gl21::BindRenderbufferEXT(target, renderbuffer)
+    }
+    fn supports_multisample(&self) -> bool {
+        gl21::RenderbufferStorageMultisampleEXT::is_loaded()
+            && gl21::BlitFramebufferEXT::is_loaded()
+    }
+    unsafe fn RenderbufferStorageMultisampleAPPLE(
+        &mut self,
+        target: GLenum,
+        samples: GLsizei,
+        internalformat: GLenum,
+        width: GLsizei,
+        height: GLsizei,
+    ) {
+        if self.supports_multisample() {
+            gl21::RenderbufferStorageMultisampleEXT(target, samples, internalformat, width, height)
+        } else {
+            self.RenderbufferStorageOES(target, internalformat, width, height)
+        }
+    }
+    unsafe fn ResolveMultisampleFramebufferAPPLE(&mut self) {
+        if !self.supports_multisample() { return; }
+        // APPLE resolves the whole color attachment regardless of viewport.
+        // A multisample source is a renderbuffer. Restore its binding before
+        // blitting between the already-bound read and draw framebuffers.
+        let mut source = 0;
+        gl21::GetFramebufferAttachmentParameterivEXT(
+            gl21::READ_FRAMEBUFFER_EXT, gl21::COLOR_ATTACHMENT0_EXT,
+            gl21::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &mut source,
+        );
+        if source == 0 { return; }
+        let mut bound = 0;
+        gl21::GetIntegerv(gl21::RENDERBUFFER_BINDING_EXT, &mut bound);
+        gl21::BindRenderbufferEXT(gl21::RENDERBUFFER_EXT, source as GLuint);
+        let (mut width, mut height) = (0, 0);
+        gl21::GetRenderbufferParameterivEXT(gl21::RENDERBUFFER_EXT, gl21::RENDERBUFFER_WIDTH_EXT, &mut width);
+        gl21::GetRenderbufferParameterivEXT(gl21::RENDERBUFFER_EXT, gl21::RENDERBUFFER_HEIGHT_EXT, &mut height);
+        gl21::BindRenderbufferEXT(gl21::RENDERBUFFER_EXT, bound as GLuint);
+        gl21::BlitFramebufferEXT(
+            0, 0, width, height, 0, 0, width, height, gl21::COLOR_BUFFER_BIT, gl21::NEAREST,
+        );
     }
     unsafe fn RenderbufferStorageOES(
         &mut self,
