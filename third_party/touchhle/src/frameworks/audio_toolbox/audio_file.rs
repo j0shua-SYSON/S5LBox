@@ -13,7 +13,7 @@ use crate::frameworks::core_audio_types::{
     fourcc, AudioStreamBasicDescription, AudioStreamPacketDescription,
 };
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
-use crate::frameworks::foundation::ns_url::to_rust_path;
+use crate::frameworks::foundation::ns_url::audio_path;
 use crate::mem::{guest_size_of, GuestUSize, MutPtr, MutVoidPtr, SafeRead};
 use crate::Environment;
 use std::collections::HashMap;
@@ -102,7 +102,7 @@ pub fn AudioFileOpenURL(
         _ => log_dbg!("Ignoring file type hint for AudioFileOpenURL()"),
     }
 
-    let Some(path) = to_rust_path(env, in_file_ref) else {
+    let Some(path) = audio_path(env, in_file_ref) else {
         return kAudioFileFileNotFoundError;
     };
     let audio_file = match audio::AudioFile::open_for_reading(path, &env.fs) {

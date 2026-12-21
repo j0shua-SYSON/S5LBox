@@ -9,7 +9,7 @@ use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{export_c_func, export_c_func_aliased, FunctionExports};
 use crate::fs::{resolve_path, GuestPath};
 use crate::libc::clocale::{setlocale, LC_CTYPE};
-use crate::libc::errno::{set_errno, EINVAL};
+use crate::libc::errno::{set_errno, EINVAL, ENOMEM};
 use crate::libc::string::strlen;
 use crate::libc::wchar::wchar_t;
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr, SafeRead};
@@ -32,11 +32,14 @@ pub struct State {
 // an allocation for any of these, so presumably iPhone OS does too.
 // (touchHLE's allocator will round up allocations to at least 16 bytes.)
 
-fn malloc(env: &mut Environment, size: GuestUSize) -> MutVoidPtr {
-    // TODO: handle errno properly
-    set_errno(env, 0);
+fn allocation_result(env: &mut Environment, ptr: Option<MutVoidPtr>) -> MutVoidPtr {
+    set_errno(env, if ptr.is_some() { 0 } else { ENOMEM });
+    ptr.unwrap_or_default()
+}
 
-    env.mem.alloc(size)
+fn malloc(env: &mut Environment, size: GuestUSize) -> MutVoidPtr {
+    let ptr = env.mem.try_alloc_in_heap(None, size);
+    allocation_result(env, ptr)
 }
 
 fn malloc_size(env: &mut Environment, ptr: ConstVoidPtr) -> GuestUSize {
@@ -44,28 +47,22 @@ fn malloc_size(env: &mut Environment, ptr: ConstVoidPtr) -> GuestUSize {
 }
 
 fn calloc(env: &mut Environment, count: GuestUSize, size: GuestUSize) -> MutVoidPtr {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    let total = size.checked_mul(count).unwrap();
-    env.mem.calloc(total)
+    let ptr = size.checked_mul(count).and_then(|total| {
+        let ptr = env.mem.try_alloc_in_heap(None, total)?;
+        env.mem.bytes_at_mut(ptr.cast(), total).fill(0);
+        Some(ptr)
+    });
+    allocation_result(env, ptr)
 }
 
 fn valloc(env: &mut Environment, size: GuestUSize) -> MutVoidPtr {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    env.mem.valloc(size)
+    let ptr = env.mem.try_valloc(size);
+    allocation_result(env, ptr)
 }
 
 fn realloc(env: &mut Environment, ptr: MutVoidPtr, size: GuestUSize) -> MutVoidPtr {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    if ptr.is_null() {
-        return malloc(env, size);
-    }
-    env.mem.realloc(ptr, size)
+    let ptr = env.mem.try_realloc_in_heap(None, ptr, size);
+    allocation_result(env, ptr)
 }
 
 fn free(env: &mut Environment, ptr: MutVoidPtr) {

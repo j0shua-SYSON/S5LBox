@@ -595,6 +595,19 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; layer insertSublayer:subview_layer above:sibling_layer];
 }
 
+- (())exchangeSubviewAtIndex:(NSInteger)first withSubviewAtIndex:(NSInteger)second {
+    let state = env.objc.borrow_mut::<UIViewHostObject>(this);
+    let (i,j) = (first as usize, second as usize);
+    let Some(&a) = state.subviews.get(i) else { return; };
+    let Some(&b) = state.subviews.get(j) else { return; };
+    if i == j { return; }
+    state.subviews.swap(i,j);
+    let parent = state.layer;
+    let a = env.objc.borrow::<UIViewHostObject>(a).layer;
+    let b = env.objc.borrow::<UIViewHostObject>(b).layer;
+    crate::frameworks::core_animation::ca_layer::exchange_sublayers(env, parent, a, b);
+}
+
 - (())bringSubviewToFront:(id)subview {
     if subview == nil {
         // This happens in Touch & Go LITE. It's probably due to the ad classes

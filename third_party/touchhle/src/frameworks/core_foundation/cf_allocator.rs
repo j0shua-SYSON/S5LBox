@@ -7,8 +7,9 @@
 //!
 //! Only a small subset of allocators is currently supported.
 
-use crate::dyld::{ConstantExports, HostConstant};
+use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::mem::{ConstPtr, Ptr, SafeRead};
+use crate::Environment;
 
 // CFAllocator is an opaque struct.
 // It doesn't need to be a CFTypeRef compatible (seems so?),
@@ -38,14 +39,28 @@ pub type CFAllocatorRef = ConstPtr<CFAllocatorHostObject>;
 
 pub const kCFAllocatorDefault: CFAllocatorRef = Ptr::null();
 
+// There is no custom thread allocator. Return the same non-null singleton
+// exported as kCFAllocatorSystemDefault for the lifetime of this environment.
+fn CFAllocatorGetDefault(env: &mut Environment) -> CFAllocatorRef {
+    if let Some(allocator) = env.framework_state.system_allocator {
+        return allocator;
+    }
+    let allocator = env
+        .mem
+        .alloc_and_write(CFAllocatorHostObject(CFAllocatorType::SystemDefault))
+        .cast_const();
+    env.framework_state.system_allocator = Some(allocator);
+    allocator
+}
+
+pub const FUNCTIONS: FunctionExports = &[export_c_func!(CFAllocatorGetDefault())];
+
 pub const CONSTANTS: ConstantExports = &[
     ("_kCFAllocatorDefault", HostConstant::NullPtr),
     (
         "_kCFAllocatorSystemDefault",
         HostConstant::Custom(|env| {
-            let allocator_ptr = env
-                .mem
-                .alloc_and_write(CFAllocatorHostObject(CFAllocatorType::SystemDefault));
+            let allocator_ptr = CFAllocatorGetDefault(env);
             env.mem.alloc_and_write(allocator_ptr).cast().cast_const()
         }),
     ),

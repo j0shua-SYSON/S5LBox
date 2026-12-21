@@ -22,6 +22,7 @@ pub struct State {
     /// [UIApplication sharedApplication]
     shared_application: Option<id>,
     pub(super) status_bar_hidden: bool,
+    status_bar_style: UIStatusBarStyle,
 }
 
 struct UIApplicationHostObject {
@@ -114,8 +115,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this setStatusBarHidden:hidden]
 }
 
+- (UIStatusBarStyle)statusBarStyle {
+    env.framework_state.uikit.ui_application.status_bar_style
+}
 - (())setStatusBarStyle:(UIStatusBarStyle)style {
-    todo_objc_setter!(this, style);
+    env.framework_state.uikit.ui_application.status_bar_style = style;
 }
 - (())setStatusBarStyle:(UIStatusBarStyle)style
                animated:(bool)_animated {
@@ -161,19 +165,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, visible);
 }
 
-- (bool)openURL:(id)url { // NSURL
-    let ns_string = msg![env; url absoluteString];
-    let url_string = ns_string::to_rust_string(env, ns_string);
-    if let Err(e) = crate::window::open_url(env, &url_string) {
-        echo!("App opened URL {:?} unsuccessfully ({}), exiting.", url_string, e);
-    } else {
-        echo!("App opened URL {:?}, exiting.", url_string);
+- (bool)canOpenURL:(id)url {
+    // Embedded sessions have no external URL handler. In particular a probe
+    // for another installed app must never query the host's app catalog.
+    if url == nil || env.window.is_none() || cfg!(any(target_os = "ios", feature = "native-window")) {
+        return false;
     }
+    let string: id = msg![env; url absoluteString];
+    if string == nil { return false; }
+    let url = ns_string::to_rust_string(env, string);
+    url.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty() && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    })
+}
+
+- (bool)openURL:(id)url {
+    let supported: bool = msg![env; this canOpenURL:url];
+    if !supported { return false; }
+    let string: id = msg![env; url absoluteString];
+    let url_string = ns_string::to_rust_string(env, string);
+    if crate::window::open_url(env, &url_string).is_err() { return false; }
 
     // iPhone OS doesn't really do multitasking, so the app expects to close
     // when a URL is opened, e.g. Super Monkey Ball keeps opening the URL every
-    // frame! Super Monkey Ball also doesn't check whether opening failed, so
-    // it's probably best to always exit.
+    // frame. A failed request should leave the app running.
     exit(env);
     true
 }
@@ -526,6 +541,18 @@ const UIApplicationDidReceiveMemoryWarningNotification: &str =
 /// `UIApplicationLaunchOptionsKey` and `NSNotificationName` values.
 /// (Both types are strings)
 pub const CONSTANTS: ConstantExports = &[
+    (
+        "_UIApplicationLaunchOptionsURLKey",
+        HostConstant::NSString("UIApplicationLaunchOptionsURLKey"),
+    ),
+    (
+        "_UIApplicationLaunchOptionsSourceApplicationKey",
+        HostConstant::NSString("UIApplicationLaunchOptionsSourceApplicationKey"),
+    ),
+    (
+        "_UIApplicationLaunchOptionsAnnotationKey",
+        HostConstant::NSString("UIApplicationLaunchOptionsAnnotationKey"),
+    ),
     (
         "_UIApplicationDidFinishLaunchingNotification",
         HostConstant::NSString(UIApplicationDidFinishLaunchingNotification),

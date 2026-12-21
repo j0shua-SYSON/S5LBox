@@ -771,6 +771,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+/// Keep unrelated backing layers in their original slots during a view swap.
+pub(crate) fn exchange_sublayers(env: &mut Environment, parent: id, a: id, b: id) {
+    let children = &mut env.objc.borrow_mut::<CALayerHostObject>(parent).sublayers;
+    if let (Some(i), Some(j)) = (
+        children.iter().position(|&child| child == a),
+        children.iter().position(|&child| child == b),
+    ) {
+        children.swap(i, j);
+    }
+}
+
 pub fn remove_anonymous_animation(env: &mut Environment, layer: id, animation: id) {
     let removed = env
         .objc

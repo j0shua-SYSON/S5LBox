@@ -75,6 +75,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 - (id)valueForKeyPath:(id)path;
 - (id)valueForUndefinedKey:(id)key;
 - (void)setValue:(id)value forKey:(id)key;
+- (void)setValuesForKeysWithDictionary:(id)values;
 - (void)setValue:(id)value forKeyPath:(id)path;
 - (void)setValue:(id)value forUndefinedKey:(id)key;
 - (void)setNilValueForKey:(id)key;
@@ -369,6 +370,7 @@ static unsigned date_formatter_smoke(void) {
 @interface NSRunLoop : NSObject
 + (id)currentRunLoop;
 - (void)runUntilDate:(id)date;
+- (BOOL)runMode:(id)mode beforeDate:(id)date;
 - (void)cancelPerformSelectorsWithTarget:(id)target;
 - (void)cancelPerformSelector:(SEL)selector target:(id)target argument:(id)argument;
 @end
@@ -610,6 +612,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)addSubview:(id)view;
 - (BOOL)isHidden;
 - (void)insertSubview:(id)view aboveSubview:(id)sibling;
+- (void)exchangeSubviewAtIndex:(int)i withSubviewAtIndex:(int)j;
 - (void)insertSubview:(id)view belowSubview:(id)sibling;
 - (id)subviews;
 - (id)superview;
@@ -630,6 +633,12 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (BOOL)isTracking;
 - (BOOL)isDragging;
 - (BOOL)isDecelerating;
+- (BOOL)bounces;
+- (void)setBounces:(BOOL)value;
+- (BOOL)alwaysBounceVertical;
+- (void)setAlwaysBounceVertical:(BOOL)value;
+- (BOOL)alwaysBounceHorizontal;
+- (void)setAlwaysBounceHorizontal:(BOOL)value;
 - (void)touchesMoved:(id)touches withEvent:(id)event;
 - (void)touchesEnded:(id)touches withEvent:(id)event;
 - (void)touchesCancelled:(id)touches withEvent:(id)event;
@@ -720,6 +729,8 @@ extern id const kCATransition,kCATransitionFromRight,kCATransitionFromLeft,kCATr
 @end
 @interface NSArray : NSObject
 + (id)array;
++ (id)arrayWithObject:(id)object;
++ (id)arrayWithObjects:(const id *)objects count:(unsigned)count;
 + (id)arrayWithObjects:(id)first,...;
 - (unsigned)count;
 - (BOOL)containsObject:(id)object;
@@ -1037,6 +1048,7 @@ extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAle
 @end
 @interface NSMutableArray : NSArray
 - (void)sortUsingDescriptors:(id)descriptors;
+- (void)removeAllObjects;
 @end
 @interface NSSortDescriptor : NSObject
 - (id)initWithKey:(id)key ascending:(BOOL)ascending;
@@ -1158,6 +1170,12 @@ static unsigned cell_background_smoke(void) {
 @interface UIControl : UIView
 - (void)touchesMoved:(id)touches withEvent:(id)event;
 - (void)addTarget:(id)target action:(SEL)action forControlEvents:(unsigned)events;
+- (void)removeTarget:(id)target action:(SEL)action forControlEvents:(unsigned)events;
+- (void)sendActionsForControlEvents:(unsigned)events;
+- (unsigned)allControlEvents;
+- (int)contentHorizontalAlignment;
+- (void)setContentHorizontalAlignment:(int)value;
+- (void)setContentVerticalAlignment:(int)value;
 - (void)touchesBegan:(id)touches withEvent:(id)event;
 - (void)touchesEnded:(id)touches withEvent:(id)event;
 - (void)touchesCancelled:(id)touches withEvent:(id)event;
@@ -1354,6 +1372,22 @@ static unsigned passive_view_smoke(void) {
 }
 @interface NSSet : NSObject
 + (id)setWithObject:(id)object;
++ (id)setWithObjects:(id)first,...;
++ (id)setWithSet:(id)objects;
+- (id)allObjects;
+- (id)member:(id)object;
+- (unsigned)count;
+- (BOOL)containsObject:(id)object;
+@end
+@interface NSMutableSet : NSSet
+- (void)addObject:(id)object;
+- (void)removeObject:(id)object;
+- (void)removeAllObjects;
+- (void)minusSet:(id)other;
+- (void)intersectSet:(id)other;
+@end
+@interface NSCountedSet : NSMutableSet
+- (unsigned)countForObject:(id)object;
 @end
 @interface UIBarButtonItem : NSObject
 - (id)initWithCoder:(id)coder;
@@ -1474,6 +1508,9 @@ static unsigned slider_smoke(void) {
 - (id)popNavigationItemAnimated:(BOOL)animated;
 @end
 @interface UIViewController : NSObject
+- (id)initWithNibName:(id)name bundle:(id)bundle;
+- (id)nibName;
+- (id)nibBundle;
 - (UIView *)view;
 - (BOOL)isViewLoaded;
 - (void)setTitle:(id)title;
@@ -1855,6 +1892,11 @@ static unsigned view_order_smoke(void) {
     [parent insertSubview:c aboveSubview:c]; [parent insertSubview:c belowSubview:c];
     failures += [[parent subviews] objectAtIndex:0]!=a || [[[parent layer] sublayers] objectAtIndex:0]!=[a layer];
     failures += [parent hitTest:(CGPoint){10,10} withEvent:0]!=b;
+    [parent exchangeSubviewAtIndex:0 withSubviewAtIndex:2];
+    [parent exchangeSubviewAtIndex:1 withSubviewAtIndex:1];
+    failures += [[parent subviews] objectAtIndex:0]!=b || [[[parent layer] sublayers] objectAtIndex:0]!=[b layer];
+    failures += [[parent subviews] objectAtIndex:2]!=a || [[[parent layer] sublayers] objectAtIndex:2]!=[a layer];
+    failures += [parent hitTest:(CGPoint){10,10} withEvent:0]!=a;
     [parent release]; [other release]; [pool release];
     failures += [a retainCount]!=1 || [b retainCount]!=1 || [c retainCount]!=1;
     failures += [a superview]!=0 || [b superview]!=0 || [c superview]!=0;
@@ -1945,6 +1987,8 @@ static volatile unsigned workerStarted,workerCancelled;
 @end
 @interface UIApplication : NSObject
 + (id)sharedApplication;
+- (BOOL)canOpenURL:(NSURL *)url;
+- (BOOL)openURL:(NSURL *)url;
 - (void)setStatusBarHidden:(BOOL)hidden;
 - (BOOL)isIdleTimerDisabled;
 - (void)setIdleTimerDisabled:(BOOL)disabled;
@@ -1959,6 +2003,8 @@ extern int UIApplicationMain(int argc,char **argv,id principal,id delegate);
 @end
 @implementation TransitionProbeDelegate
 - (void)applicationDidFinishLaunching:(UIApplication *)app {
+    NSURL *unsupported=[NSURL URLWithString:@"fixture:unsupported"];
+    _failures += [app canOpenURL:unsupported] || [app openURL:unsupported];
     [app setStatusBarHidden:1];
     _window=[[UIWindow alloc] initWithFrame:(CGRect){{0,0},{320,480}}];
     [_window setBackgroundColor:[UIColor whiteColor]];
@@ -2297,6 +2343,54 @@ static unsigned kvc_smoke(void) {
 }
 static unsigned sort_smoke(void) {
     unsigned failures=0;
+    id member=[[NSObject alloc] init];
+    id pool=[[NSAutoreleasePool alloc] init];
+    NSSet *sourceSet=[NSSet setWithObject:member];
+    NSMutableSet *derived=[NSMutableSet setWithSet:sourceSet];
+    NSSet *fixed=[derived copy];
+    NSMutableSet *modifiable=[fixed mutableCopy];
+    NSArray *members=[[derived allObjects] retain];
+    [derived addObject:member];
+    [derived addObject:@"extra"];
+    [derived minusSet:sourceSet];
+    failures += [derived count]!=1 || [derived containsObject:member] || ![derived containsObject:@"extra"];
+    [derived intersectSet:sourceSet];
+    failures += [derived count]!=0;
+    [modifiable minusSet:modifiable];
+    failures += [modifiable count]!=0;
+    NSCountedSet *counts=[NSCountedSet setWithObjects:member,member,@"other",0];
+    NSCountedSet *duplicate=[counts copy];
+    [counts removeObject:member];
+    failures += [counts count]!=2 || [counts countForObject:member]!=1 || [counts member:member]!=member;
+    failures += [duplicate countForObject:member]!=2 || [duplicate countForObject:@"other"]!=1;
+    [counts removeObject:member]; [counts removeObject:member];
+    failures += [counts count]!=1 || [counts countForObject:member]!=0 || [counts containsObject:member];
+    [counts removeAllObjects]; [counts addObject:member]; [counts addObject:member];
+    failures += [counts count]!=1 || [counts countForObject:member]!=2;
+    [duplicate release];
+    [derived removeAllObjects]; [modifiable removeAllObjects];
+    failures += [derived count]!=0 || [modifiable count]!=0 || ![fixed containsObject:member];
+    failures += [sourceSet count]!=1 || [members count]!=1 || [members objectAtIndex:0]!=member;
+    [modifiable release]; [fixed release]; [pool release];
+    failures += [member retainCount]!=2;
+    [members release];
+    failures += [member retainCount]!=1;
+    id classKey=(id)[NSObject class];
+    NSDictionary *byClass=[NSDictionary dictionaryWithObject:@"entry" forKey:classKey];
+    failures += ![[byClass objectForKey:classKey] isEqualToString:@"entry"];
+    [member release];
+    NSMutableDictionary *values=[[NSMutableDictionary alloc] init];
+    [values setValuesForKeysWithDictionary:[NSDictionary dictionaryWithObject:@"keep" forKey:@"first"]];
+    [values setValuesForKeysWithDictionary:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNull null],@"first",@"new",@"second",0]];
+    failures += [values objectForKey:@"first"]!=0 || ![[values objectForKey:@"second"] isEqualToString:@"new"];
+    [values release];
+    id objects[]={@"a",@"b"};
+    NSMutableArray *single=[NSMutableArray arrayWithObject:objects[0]];
+    NSMutableArray *pair=[NSMutableArray arrayWithObjects:objects count:2];
+    failures += [single count]!=1 || [pair count]!=2 || [[NSMutableArray arrayWithObjects:0] count]!=0;
+    [single removeAllObjects]; [pair removeAllObjects];
+    failures += [single count]!=0 || [pair count]!=0;
     NSMutableString *key=[@"score" mutableCopy];
     NSSortDescriptor *score=[[NSSortDescriptor alloc] initWithKey:key ascending:1];
     [key setString:@"changed"]; [key release];
@@ -2700,6 +2794,80 @@ extern void CFRelease(id);
 - (void)setQueuePriority:(int)priority;
 - (void)waitUntilFinished;
 @end
+@interface NSMethodSignature : NSObject
++ (id)signatureWithObjCTypes:(const char *)signature;
+- (unsigned)methodReturnLength;
+- (unsigned)frameLength;
+@end
+@interface NSInvocation : NSObject
++ (id)invocationWithMethodSignature:(id)signature;
+- (void)setTarget:(id)target;
+- (void)setSelector:(SEL)selector;
+- (SEL)selector;
+- (void)invoke;
+- (void)invokeWithTarget:(id)target;
+- (void)setArgument:(const void *)ptr atIndex:(int)index;
+- (void)getArgument:(void *)ptr atIndex:(int)index;
+- (void)getReturnValue:(void *)ptr;
+- (void)retainArguments;
+- (BOOL)argumentsRetained;
+@end
+@interface InvocationProbe : NSObject
+@end
+@implementation InvocationProbe
+- (long long)sum:(signed char)a wide:(long long)b extra:(int)c {
+    return a+b+c;
+}
+- (id)first:(id)a or:(id)b { return a?a:b; }
+@end
+static unsigned invocation_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    InvocationProbe *target=[[InvocationProbe alloc] init];
+    SEL sum=@selector(sum:wide:extra:);
+    NSMethodSignature *signature=[target methodSignatureForSelector:sum];
+    failures += [signature methodReturnLength]!=8 || [signature frameLength]!=24;
+    failures += [[NSMethodSignature signatureWithObjCTypes:"v8@0:4"] methodReturnLength]!=0;
+    failures += [[NSMethodSignature signatureWithObjCTypes:"{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4"] methodReturnLength]!=16;
+    failures += [[NSRunLoop currentRunLoop] runMode:@"unknown" beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    NSInvocation *invoke=[NSInvocation invocationWithMethodSignature:signature];
+    [invoke setSelector:sum]; [invoke setTarget:target];
+    [invoke invoke];
+    long long result=42;
+    [invoke getReturnValue:&result];
+    failures += result!=0 || [invoke selector]!=sum;
+    signed char a=-3;
+    long long b=0x100000004LL;
+    int c=21;
+    [invoke setArgument:&a atIndex:2];
+    [invoke setArgument:&b atIndex:3];
+    [invoke setArgument:&c atIndex:4];
+    [invoke invoke];
+    [invoke getReturnValue:&result];
+    failures += result!=b+18;
+    result=0;
+    [invoke getArgument:&result atIndex:3];
+    failures += result!=b;
+    SEL pick=@selector(first:or:);
+    invoke=[NSInvocation invocationWithMethodSignature:[target methodSignatureForSelector:pick]];
+    [invoke setSelector:pick];
+    id arg=[[NSObject alloc] init];
+    [invoke setArgument:&arg atIndex:3];
+    [invoke retainArguments]; [invoke retainArguments];
+    failures += ![invoke argumentsRetained] || [arg retainCount]!=2;
+    id other=@"Replacement",value=0;
+    [invoke setArgument:&other atIndex:3];
+    failures += [arg retainCount]!=1;
+    [arg release];
+    [invoke invokeWithTarget:target];
+    [invoke getReturnValue:&value];
+    failures += value!=other;
+    [pool release];
+    failures += [target retainCount]!=1;
+    [target release];
+    printf("S5LBOX-HLE-INVOCATION %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 @interface NSInvocationOperation : NSOperation
 - (id)initWithTarget:(id)target selector:(SEL)selector object:(id)argument;
 - (id)result;
@@ -3444,6 +3612,24 @@ static unsigned offset_smoke(void) {
     [scroll setScrollEnabled:0];
     [scroll touchesCancelled:touches withEvent:0];
     failures += [scroll isDragging] || [scroll isTracking] || probe->dragEnds!=2;
+    [scroll setScrollEnabled:1];
+    [scroll setContentSize:(CGSize){20,20}];
+    [scroll setContentInset:UIEdgeInsetsZero];
+    [scroll setContentOffset:(CGPoint){0,0}];
+    [scroll setAlwaysBounceVertical:1];
+    failures += ![scroll bounces] || ![scroll alwaysBounceVertical] || [scroll alwaysBounceHorizontal];
+    [UIView setAnimationsEnabled:0];
+    [scroll touchesBegan:touches withEvent:0];
+    [scroll touchesMoved:touches withEvent:0];
+    failures += [scroll contentOffset].y<=0 || [scroll contentOffset].y>=5;
+    [scroll touchesEnded:touches withEvent:0];
+    failures += [scroll contentOffset].y!=0;
+    [scroll setBounces:0];
+    [scroll touchesBegan:touches withEvent:0];
+    [scroll touchesMoved:touches withEvent:0];
+    failures += [scroll contentOffset].y!=0 || [scroll isDragging];
+    [scroll touchesEnded:touches withEvent:0];
+    [UIView setAnimationsEnabled:1];
     [touch release];
     [scroll setDelegate:0]; [scroll release]; [probe release];
     UIButton *b=[UIButton buttonWithType:0];
@@ -3455,10 +3641,30 @@ static unsigned offset_smoke(void) {
     CGRect frame=[[b titleLabel] frame];
     failures += frame.origin.x!=8 || frame.origin.y!=3 || frame.size.width!=110 || frame.size.height!=40;
     failures += [b imageEdgeInsets].right!=2;
+    [b setTitle:@"Test" forState:0];
+    [b setContentHorizontalAlignment:1];
+    [b setContentVerticalAlignment:1];
+    CGRect left=[[b titleLabel] frame];
+    [b setContentHorizontalAlignment:2];
+    [b setContentVerticalAlignment:2];
+    CGRect right=[[b titleLabel] frame];
+    failures += [b contentHorizontalAlignment]!=2 || left.origin.x>=right.origin.x || left.origin.y>=right.origin.y;
+    ToolbarTarget *target=[[ToolbarTarget alloc] initWithFrame:(CGRect){{0,0},{10,10}}];
+    [b addTarget:target action:@selector(pressed:) forControlEvents:1];
+    [b addTarget:target action:@selector(pressed:) forControlEvents:3];
+    [b sendActionsForControlEvents:3];
+    failures += [b allControlEvents]!=3 || target->sender!=b || target->calls!=1;
+    [b removeTarget:target action:@selector(pressed:) forControlEvents:1];
+    [b sendActionsForControlEvents:1]; [b sendActionsForControlEvents:2];
+    failures += [b allControlEvents]!=2 || target->calls!=2;
+    [b removeTarget:0 action:0 forControlEvents:~0u];
+    failures += [b allControlEvents]!=0;
+    [target release];
     printf("S5LBOX-HLE-OFFSETS %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
 extern const unsigned char in6addr_any[16],in6addr_loopback[16];
+extern const void *CFAllocatorGetDefault(void);
 extern id kSecClass,kSecClassGenericPassword,kSecAttrService;
 extern int SecItemCopyMatching(id query,id *result);
 extern int SecItemAdd(id attributes,id *result);
@@ -3466,6 +3672,8 @@ extern int SecItemUpdate(id query,id attributes);
 extern int SecItemDelete(id query);
 static unsigned system_symbol_smoke(void) {
     unsigned failures=0;
+    const void *allocator=CFAllocatorGetDefault();
+    failures += !allocator || CFAllocatorGetDefault()!=allocator;
     for (unsigned i=0;i<16;i++) {
         failures += in6addr_any[i]!=0 || in6addr_loopback[i]!=(i==15);
     }
@@ -3485,6 +3693,38 @@ static unsigned system_symbol_smoke(void) {
     printf("S5LBOX-HLE-SYSTEM-SYMBOLS %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+@interface NSPropertyListSerialization : NSObject
++ (id)dataFromPropertyList:(id)value format:(unsigned)format errorDescription:(id *)error;
++ (id)propertyListFromData:(id)data mutabilityOption:(unsigned)options format:(unsigned *)format errorDescription:(id *)error;
+@end
+static unsigned serialization_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    NSDate *date=[NSDate dateWithTimeIntervalSinceReferenceDate:-1234];
+    NSDictionary *values=[NSDictionary dictionaryWithObjectsAndKeys:@"test",@"value",date,@"date",0];
+    for (unsigned format=100;format<=200;format+=100) {
+        id error=@"previous";
+        NSData *data=[NSPropertyListSerialization dataFromPropertyList:values format:format errorDescription:&error];
+        failures += error!=0 || [data length]==0;
+        unsigned detected=0;
+        error=@"previous";
+        id copy=[NSPropertyListSerialization propertyListFromData:data mutabilityOption:1 format:&detected errorDescription:&error];
+        failures += detected!=format || error!=0 || ![[copy objectForKey:@"value"] isEqualToString:@"test"];
+        failures += [(NSDate *)[copy objectForKey:@"date"] timeIntervalSinceReferenceDate]!=-1234;
+    }
+    id error=0;
+    failures += [NSPropertyListSerialization dataFromPropertyList:[NSNull null] format:200 errorDescription:&error]!=0 || !error;
+    [error release]; error=0;
+    NSData *bad=[NSData dataWithBytes:"oops" length:4];
+    failures += [NSPropertyListSerialization propertyListFromData:bad mutabilityOption:0 format:0 errorDescription:&error]!=0 || !error;
+    [error release];
+    UIViewController *probe=[[UIViewController alloc] initWithNibName:@"Example" bundle:0];
+    failures += ![[probe nibName] isEqualToString:@"Example"] || [probe nibBundle]!=[NSBundle mainBundle] || [probe isViewLoaded];
+    [probe release];
+    [pool release];
+    printf("S5LBOX-HLE-SERIALIZATION %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned foundation_compat_smoke(void) {
     UIScreen *screen=[UIScreen mainScreen];
     UIScreenMode *mode=[screen currentMode];
@@ -3493,7 +3733,8 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
+    failures += serialization_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

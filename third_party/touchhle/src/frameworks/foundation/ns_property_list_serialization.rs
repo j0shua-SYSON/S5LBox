@@ -20,7 +20,6 @@ use crate::objc::{
 use crate::Environment;
 use plist::Value;
 use std::io::Cursor;
-use std::ops::Add;
 use std::time::{Duration, SystemTime};
 
 pub type NSPropertyListMutabilityOptions = NSUInteger;
@@ -32,6 +31,15 @@ pub type NSPropertyListFormat = NSUInteger;
 pub const NSPropertyListXMLFormat_v1_0: NSPropertyListFormat = 100;
 pub const NSPropertyListBinaryFormat_v1_0: NSPropertyListFormat = 200;
 
+// The legacy methods return an owned error string on failure.
+fn fail(env: &mut Environment, error: MutPtr<id>, reason: &str) -> id {
+    if !error.is_null() {
+        let text = ns_string::from_rust_string(env, reason.into());
+        env.mem.write(error, text);
+    }
+    nil
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -40,57 +48,64 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)dataFromPropertyList:(id)plist
                     format:(NSPropertyListFormat)format
-                errorDescription:(MutPtr<id>)error_string { // NSString **
-    assert_eq!(format, NSPropertyListBinaryFormat_v1_0); // TODO
-    assert!(error_string.is_null()); // TODO
-
-    let value = serialize_plist(env, plist);
-    log_dbg!("dataFromPropertyList value {:?}", value);
+          errorDescription:(MutPtr<id>)error_string {
+    if !error_string.is_null() { env.mem.write(error_string, nil); }
+    let Some(value) = serialize_plist(env, plist, &mut Vec::new()) else {
+        return fail(env, error_string, "Invalid property list");
+    };
     let mut buf = Vec::new();
-    value.to_writer_binary(&mut buf).unwrap();
-    let len: u32 = buf.len().try_into().unwrap();
-    log_dbg!("dataFromPropertyList buf len {}", len);
-    let ptr = env.mem.alloc(len);
-    env.mem.bytes_at_mut(ptr.cast(), len).copy_from_slice(&buf[..]);
+    let result = match format {
+        NSPropertyListBinaryFormat_v1_0 => value.to_writer_binary(&mut buf),
+        NSPropertyListXMLFormat_v1_0 => value.to_writer_xml(&mut buf),
+        _ => return fail(env, error_string, "Unsupported property list format"),
+    };
+    if result.is_err() { return fail(env, error_string, "Could not encode property list"); }
+    let Ok(len) = u32::try_from(buf.len()) else {
+        return fail(env, error_string, "Property list too large");
+    };
+    let Some(ptr) = env.mem.try_alloc_in_heap(None, len) else {
+        return fail(env, error_string, "Insufficient memory for property list");
+    };
+    env.mem.bytes_at_mut(ptr.cast(), len).copy_from_slice(&buf);
     msg_class![env; NSData dataWithBytesNoCopy:ptr length:len]
 }
 
-+ (id)propertyListFromData:(id)data // NSData *
++ (id)propertyListFromData:(id)data
           mutabilityOption:(NSPropertyListMutabilityOptions)opt
                     format:(MutPtr<NSPropertyListFormat>)format
-          errorDescription:(MutPtr<id>)error_string { // NSString **
+          errorDescription:(MutPtr<id>)error_string {
+    if !error_string.is_null() { env.mem.write(error_string, nil); }
+    if data == nil || opt > NSPropertyListMutableContainersAndLeaves {
+        return fail(env, error_string, "Invalid property list arguments");
+    }
     let slice = ns_data::to_rust_slice(env, data);
-
-    if let Ok(root) = Value::from_reader_xml(Cursor::new(slice)) {
-        assert!(root.as_array().is_some() || root.as_dictionary().is_some());
-        if !format.is_null() {
-            env.mem.write(format, NSPropertyListXMLFormat_v1_0);
-        }
-        let property_list = deserialize_plist(env, &root, opt);
-        return autorelease(env, property_list)
+    let is_binary = slice.starts_with(b"bplist");
+    let Ok(root) = Value::from_reader(Cursor::new(slice)) else {
+        return fail(env, error_string, "Failed to parse property list");
+    };
+    if !valid_value(&root, 0) {
+        return fail(env, error_string, "Unsupported property list value");
     }
-
-    if let Ok(root) = Value::from_reader(Cursor::new(slice)) {
-        assert!(root.as_array().is_some() || root.as_dictionary().is_some());
-        if !format.is_null() {
-            env.mem.write(format, NSPropertyListBinaryFormat_v1_0);
-        }
-        let property_list = deserialize_plist(env, &root, opt);
-        return autorelease(env, property_list)
+    if !format.is_null() {
+        env.mem.write(format, if is_binary { NSPropertyListBinaryFormat_v1_0 } else { NSPropertyListXMLFormat_v1_0 });
     }
-
-    if !error_string.is_null() {
-        let error_message = ns_string::from_rust_string(env, String::from("Failed to parse plist"));
-        env.mem.write(error_string, error_message);
-        autorelease(env, error_message);
-    }
-
-    nil
+    let property_list = deserialize_plist(env, &root, opt);
+    autorelease(env, property_list)
 }
 
 @end
 
 };
+
+fn valid_value(value: &Value, depth: usize) -> bool {
+    if depth > 128 { return false; }
+    match value {
+        Value::Array(a) => a.iter().all(|v| valid_value(v, depth + 1)),
+        Value::Dictionary(d) => d.values().all(|v| valid_value(v, depth + 1)),
+        Value::Uid(_) => false,
+        _ => true,
+    }
+}
 
 /// Internals of `initWithContentsOfFile:` on `NSArray` and `NSDictionary`.
 /// Returns `nil` on failure.
@@ -113,6 +128,9 @@ pub(super) fn deserialize_plist_from_file(
         }
     };
 
+    if !valid_value(&root, 0) {
+        return nil;
+    }
     if array_expected && root.as_array().is_none() {
         log_dbg!("Plist root is not array, returning nil.");
         return nil;
@@ -195,7 +213,9 @@ fn deserialize_plist(
         }
         Value::Date(date_val) => {
             let time: SystemTime = (*date_val).into();
-            let time_interval = time.duration_since(apple_epoch()).unwrap().as_secs_f64();
+            let time_interval = time.duration_since(apple_epoch())
+                .map(|delta| delta.as_secs_f64())
+                .unwrap_or_else(|error| -error.duration().as_secs_f64());
             let date: id = msg_class![env; NSDate alloc];
             msg![env; date initWithTimeIntervalSinceReferenceDate:time_interval]
         }
@@ -237,81 +257,74 @@ fn deserialize_plist(
     }
 }
 
-fn serialize_plist(env: &mut Environment, plist: id) -> Value {
+fn serialize_plist(env: &mut Environment, plist: id, parents: &mut Vec<id>) -> Option<Value> {
+    // Reject cycles, but allow a shared child in separate parts of the tree.
+    if plist == nil || parents.len() > 128 || parents.contains(&plist) {
+        return None;
+    }
     let class: Class = msg![env; plist class];
-
     let dict_class = env.objc.get_known_class("NSDictionary", &mut env.mem);
     let arr_class = env.objc.get_known_class("NSArray", &mut env.mem);
     let str_class = env.objc.get_known_class("NSString", &mut env.mem);
+    let data_class = env.objc.get_known_class("NSData", &mut env.mem);
 
-    if env.objc.class_is_subclass_of(class, dict_class) {
-        // only our internal implementation is supported
-        assert!(env.objc.get_class_name(class).starts_with("_touchHLE_NS"));
-
+    Some(if env.objc.class_is_subclass_of(class, dict_class) {
+        if !env.objc.get_class_name(class).starts_with("_touchHLE_NS") {
+            return None;
+        }
+        let pairs: Vec<_> = env.objc.borrow::<DictionaryHostObject>(plist)
+            .map.values().flatten().copied().collect();
         let mut dict = plist::dictionary::Dictionary::new();
-        let dict_host_obj: DictionaryHostObject = std::mem::take(env.objc.borrow_mut(plist));
-        let mut key_vals = Vec::with_capacity(dict_host_obj.count as usize);
-        for collisions in dict_host_obj.map.values() {
-            for &(key, value) in collisions {
-                key_vals.push((key, value));
-            }
-        }
-        *env.objc.borrow_mut(plist) = dict_host_obj;
-        for (key, val) in key_vals {
+        parents.push(plist);
+        for (key, val) in pairs {
             let key_class: Class = msg![env; key class];
-
-            // only string keys are supported
-            assert!(env.objc.class_is_subclass_of(key_class, str_class));
-            assert!(env
-                .objc
-                .get_class_name(key_class)
-                .starts_with("_touchHLE_NS"));
-
-            let key_string = ns_string::to_rust_string(env, key);
-            let val_plist = serialize_plist(env, val);
-            dict.insert(String::from(key_string), val_plist);
+            if !env.objc.class_is_subclass_of(key_class, str_class) {
+                return None;
+            }
+            let key = ns_string::to_rust_string(env, key).into_owned();
+            dict.insert(key, serialize_plist(env, val, parents)?);
         }
+        parents.pop();
         Value::Dictionary(dict)
     } else if env.objc.class_is_subclass_of(class, arr_class) {
-        // only our internal implementation is supported
-        assert!(env.objc.get_class_name(class).starts_with("_touchHLE_NS"));
-
-        let arr_host_obj: ArrayHostObject = std::mem::take(env.objc.borrow_mut(plist));
-        let arr: Vec<Value> = arr_host_obj
-            .array
-            .iter()
-            .map(|&value| serialize_plist(env, value))
-            .collect();
-        *env.objc.borrow_mut(plist) = arr_host_obj;
-        Value::Array(arr)
+        if !env.objc.get_class_name(class).starts_with("_touchHLE_NS") {
+            return None;
+        }
+        let items = env.objc.borrow::<ArrayHostObject>(plist).array.clone();
+        parents.push(plist);
+        let array = items.into_iter()
+            .map(|value| serialize_plist(env, value, parents))
+            .collect::<Option<Vec<_>>>()?;
+        parents.pop();
+        Value::Array(array)
     } else if env.objc.class_is_subclass_of(class, str_class) {
-        // only our internal implementation is supported
-        assert!(env.objc.get_class_name(class).starts_with("_touchHLE_NS"));
-
-        let s = ns_string::to_rust_string(env, plist);
-        Value::String(s.to_string())
+        Value::String(ns_string::to_rust_string(env, plist).into_owned())
     } else if class == env.objc.get_known_class("NSNumber", &mut env.mem) {
-        let num = env.objc.borrow::<NSNumberHostObject>(plist);
-        match num {
+        match env.objc.borrow::<NSNumberHostObject>(plist) {
             NSNumberHostObject::Bool(b) => Value::Boolean(*b),
             NSNumberHostObject::Int(i) => Value::from(*i),
             NSNumberHostObject::UnsignedInt(ui) => Value::from(*ui),
             NSNumberHostObject::Float(f) => Value::from(*f),
             NSNumberHostObject::Double(d) => Value::from(*d),
             NSNumberHostObject::LongLong(ll) => Value::from(*ll),
+            NSNumberHostObject::UnsignedLongLong(ull) => Value::from(*ull),
             NSNumberHostObject::Short(s) => Value::from(*s),
+            NSNumberHostObject::UnsignedShort(us) => Value::from(*us),
             NSNumberHostObject::Char(c) => Value::from(*c),
-            _ => todo!("num {:?}", num),
         }
-    } else if class == env.objc.get_known_class("NSData", &mut env.mem) {
+    } else if env.objc.class_is_subclass_of(class, data_class) {
         let data = env.objc.borrow::<NSDataHostObject>(plist);
-        let buffer_slice = env.mem.bytes_at(data.bytes.cast(), data.length);
-        Value::Data(buffer_slice.to_vec())
+        Value::Data(env.mem.bytes_at(data.bytes.cast(), data.length).to_vec())
     } else if class == env.objc.get_known_class("NSDate", &mut env.mem) {
-        let date = env.objc.borrow::<NSDateHostObject>(plist);
-        let time = apple_epoch().add(Duration::from_secs_f64(date.time_interval));
+        let interval = env.objc.borrow::<NSDateHostObject>(plist).time_interval;
+        let offset = Duration::try_from_secs_f64(interval.abs()).ok()?;
+        let time = if interval < 0.0 {
+            apple_epoch().checked_sub(offset)?
+        } else {
+            apple_epoch().checked_add(offset)?
+        };
         Value::Date(time.into())
     } else {
-        unimplemented!("class {}", env.objc.get_class_name(class))
-    }
+        return None;
+    })
 }

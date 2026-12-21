@@ -169,15 +169,24 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.dealloc_object(this, &mut env.mem);
 }
 
-- (())loadView {
+- (id)nibBundle {
     let bundle: id = env.objc.borrow::<UIViewControllerHostObject>(this).bundle;
-    let bundle: id = if bundle == nil {
+    if bundle == nil {
         msg_class![env; NSBundle mainBundle]
     } else {
         bundle
-    };
+    }
+}
 
-    let nib_name: id = get_nib_name(env, this, bundle);
+- (id)nibName {
+    let bundle: id = msg![env; this nibBundle];
+    let name = get_nib_name(env, this, bundle);
+    crate::objc::autorelease(env, name)
+}
+
+- (())loadView {
+    let bundle: id = msg![env; this nibBundle];
+    let nib_name: id = msg![env; this nibName];
     if nib_name != nil {
         // If we do have nib name, try to load it!
         log_dbg!(
@@ -185,7 +194,6 @@ pub const CLASSES: ClassExports = objc_classes! {
         );
 
         let nib: id = msg_class![env; UINib nibWithNibName:nib_name bundle:bundle];
-        release(env, nib_name);
 
         // The NIB's File's Owner will be substituted by `this`,
         // implicitly loading the view as well
@@ -432,12 +440,6 @@ fn get_nib_name(env: &mut Environment, view_controller: id, bundle: id) -> id {
         .borrow::<UIViewControllerHostObject>(view_controller)
         .nib_name;
     if provider_nib_name != nil {
-        // TODO: it's not clear how to handle situation when
-        // provided nib name do not exist in the bundle.
-        // It probably means that our bundle resource loading
-        // is faulty, to check
-        assert!(check_nib_exists(env, bundle, provider_nib_name));
-
         retain(env, provider_nib_name);
         return provider_nib_name;
     };
@@ -452,6 +454,7 @@ fn get_nib_name(env: &mut Environment, view_controller: id, bundle: id) -> id {
             release(env, class_name);
             return ns_name;
         }
+        release(env, ns_name);
     }
 
     if check_nib_exists(env, bundle, class_name) {

@@ -58,6 +58,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     ],
     function_exports: &[
         FUNCTIONS,
+        cf_allocator::FUNCTIONS,
         cf_array::FUNCTIONS,
         cf_binary_heap::FUNCTIONS,
         cf_dictionary::FUNCTIONS,

@@ -20,7 +20,7 @@ use crate::frameworks::core_audio_types::{
     fourcc, kAudioFormatLinearPCM, AudioStreamBasicDescription,
 };
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
-use crate::frameworks::foundation::ns_url::to_rust_path;
+use crate::frameworks::foundation::ns_url::audio_path;
 use crate::mem::{guest_size_of, ConstPtr, ConstVoidPtr, MutPtr, MutVoidPtr, SafeRead};
 use crate::Environment;
 use std::collections::HashMap;
@@ -67,7 +67,7 @@ fn ExtAudioFileOpenURL(
     return_if_null!(in_url);
 
     return_if_null!(out_ext_audio_file);
-    let Some(path) = to_rust_path(env, in_url) else {
+    let Some(path) = audio_path(env, in_url) else {
         return -50;
     };
     log_dbg!(

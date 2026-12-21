@@ -36,8 +36,8 @@ not establish functionality. Device results below identify their tested build.
 | Color Splash | 1.6.2 | Import a test image, edit and save the result | Desktop startup: missing UITabBar. |
 | Recorder | 1.1.1 | Record, play back, rename and reopen a recording | Desktop startup: missing UINavigationBar. |
 | iTalk Recorder Premium | 1.0.4 | Record, play back and reopen saved audio | Desktop startup blocked: missing navigationItem. Replaces the non-Premium archive, which failed duplicate-path validation. |
-| Merriam-Webster Dictionary | 1.2.1 | Offline word lookup, definitions and navigation | Bundle enumeration fixed; desktop startup now reaches missing NSOperationQueue. |
-| Batterie Gratuite HD | 2.24 | Battery state updates and settings navigation | Desktop startup: missing CALayer setContentsScale:. |
+| Merriam-Webster Dictionary | 1.2.1 | Offline word lookup, definitions and navigation | Desktop startup reaches a missing UIColor pattern image method. |
+| Batterie Gratuite HD | 2.24 | Battery state updates and settings navigation | The desktop build reaches the animated battery view. Several labels overlap. Battery readings and settings have not been verified. |
 | Ruler | 1.1 | Switch units and measure using the ruler | Desktop startup: missing CGContextSetShouldAntialias. |
 | Convert ~ the unit calculator | 1.0.1 | Arithmetic and unit conversion; history or choices persist | Desktop startup: missing NSNumberFormatter. |
 | WiFi HD FREE (Wireless Hard Disk Drive) | 1.2 | Transfer a local file and reopen it | Desktop startup: missing UINavigationBar. |
@@ -48,15 +48,15 @@ not establish functionality. Device results below identify their tested build.
 | --- | --- | --- | --- |
 | Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | Device build b065e116: menus respond and the first level renders; gameplay is slow. Tilt control, stage completion and persistence remain unverified. |
 | Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | Device build 23a5d292: Quick Race renders and continues running; pause and options respond. Tilt steering, race completion and persistence remain unverified. |
-| Rolando | 1.9 | Complete a level using touch and tilt; resume saved progress | Desktop startup: guest CPU memory fault; cause unconfirmed. |
+| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | Desktop startup passes the property list write and stops in inet_pton when parsing an invalid address. |
 | Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | Desktop startup: missing UINavigationController setNavigationBarHidden:animated:. |
 | Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | Device build 1f8d4c8e: race renders; pause labels are upright and the paused frame remains visible. Resume works after the delegate lifetime fix; a second pause and End Game return to the main menu. Tilt steering, race completion, sustained play and persistence remain unverified. |
 | R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | Desktop startup: unsupported compressed texture format 0x8c92 in the desktop OpenGL backend. Device behavior remains unverified. |
 | Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | NIB progress views now decode and draw; ARMv6 state and pixel checks pass. Desktop startup advances to missing UIPickerView dataSource support. Functionality remains unverified. |
 | Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | Desktop startup: no crash during 25 seconds; functionality unverified. |
 | Edge | 1.62 | Complete a level, precise controls and saved progress | Device build 60bd8788: offline install passes; blank display persists beyond three minutes. |
-| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | Device build b065e116: offline install passes; missing NSOperationQueue prevents launch. |
-| Fieldrunners | 1.6.2 | Build and upgrade towers through several waves; resume | Device build 6c8c452d finishes the interrupted image-cache rebuild and displays its promotion within 29 seconds; reopening with that cache reaches the same screen within 24 seconds. The previous build was still preparing assets after over 13 minutes. This is not a clean-install comparison. Build 4e3ec07d reaches the menu within 12 seconds, selects Grasslands and passes scanFloat:, then fails during map loading on missing CFBinaryHeapCreate. Map-list artwork is also missing. Gameplay remains unverified. |
+| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | Desktop play reached 177 m with jump input. The score screen then stopped on missing key-value observation. Retry and saved scores remain unverified. |
+| Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On iPhone, a saved Grasslands mission resumed. Build b0714bec also displays the map list after a fresh offline install, scrolling and relaunch. Older test profiles may need a cache rebuild. Multi-wave play remains unverified. |
 | Minigore | 7.0 | Movement and firing through sustained combat; restart | Desktop startup: CFURL string conversion rejects the requested character encoding. Gameplay remains unverified. |
 | iCopter | 1.4 | Sustained flight, restart and saved high score | Device build cf7c00bf: transitions now complete; short flights render and touch holds/releases work. Collisions return to the title normally. Score 122 survives Home and relaunch. Longer play and frame pacing remain unverified. |
 | Flight Control | 1.9.2 | Draw landing paths through a session; saved score | Desktop startup: missing glRenderbufferStorageMultisampleAPPLE. |
@@ -387,7 +387,14 @@ copies, crops and PNG exports retain that distinction. RGBX snapshots normalize
 unused bytes to opaque pixels without changing the caller's buffer. The change
 includes Rust decoding tests and an ARMv6 fixture for image metadata, copying,
 cropping, export and padding. Local image tests and the ARMv6 Foundation suite
-pass, and both core and touchHLE CI pass on 3f2ea14f. The updated device build
-still shows Fieldrunners' empty map chooser with existing app data. A fresh-cache
-comparison remains incomplete; this fixes the image metadata contract without
-establishing that it resolves the game's missing artwork.
+pass, and both core and touchHLE CI pass on 3f2ea14f.
+
+On device build b0714bec, Fieldrunners 1.6.2 had an empty but tappable map
+chooser on an older test profile. The same IPA installed offline in a new
+profile showed all the thumbnails, labels and close button. Scrolling worked
+and the chooser still rendered after closing and reopening the game.
+On the older profile, long-pressing Fieldrunners in Apps and choosing **Clear
+Cache** removed the generated textures. The files under Documents and
+Preferences matched their previous hashes. The next launch rebuilt the
+textures and restored the map chooser. This first launch takes longer than
+subsequent launches.

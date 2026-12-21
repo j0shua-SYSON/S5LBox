@@ -136,7 +136,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     run_run_loop(env, this, /* single_iteration: */ false, Some(time_limit));
 }
 
-// TODO: other run methods
+- (bool)runMode:(NSRunLoopMode)mode beforeDate:(id)date {
+    if mode == nil || date == nil { return false; }
+    let mode = ns_string::to_rust_string(env, mode);
+    if mode != NSDefaultRunLoopMode && mode != NSRunLoopCommonModes { return false; }
+    // The main loop always has an input source while a window is active.
+    // An empty worker loop must return immediately instead of keeping the
+    // worker alive forever.
+    let state = env.objc.borrow::<NSRunLoopHostObject>(this);
+    if (env.current_thread != 0 || env.window.is_none())
+        && state.timers.is_empty() && state.selector_objects.is_empty()
+        && state.audio_queues.is_empty() && state.audio_units.is_empty() {
+        return false;
+    }
+    let time_limit: NSTimeInterval = msg![env; date timeIntervalSince1970];
+    run_run_loop(env, this, /* single_iteration: */ true, Some(time_limit));
+    true
+}
 
 @end
 
@@ -479,7 +495,16 @@ pub fn run_run_loop(
         // The compromise used here is that we will wait for a 60th of a second,
         // or until the next scheduled event, whichever is sooner. iPhone OS
         // apps can't do more than 60fps so this should be fine.
-        let limit = Duration::from_millis(1000 / 60);
+        let mut limit = Duration::from_millis(1000 / 60);
+        if let Some(deadline) = unix_time_limit {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+            if deadline <= now {
+                break;
+            }
+            if deadline - now < limit.as_secs_f64() {
+                limit = Duration::from_secs_f64(deadline - now);
+            }
+        }
         env.sleep(sleep_until.map_or(limit, |i| i.duration_since(Instant::now()).min(limit)));
 
         if single_iteration {

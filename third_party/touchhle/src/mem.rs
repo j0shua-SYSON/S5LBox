@@ -546,13 +546,18 @@ impl Mem {
         heap: Option<&mut HeapAllocator>,
         size: GuestUSize,
     ) -> MutVoidPtr {
+        self.try_alloc_in_heap(heap, size)
+            .unwrap_or_else(|| panic!("Could not find large enough chunk to allocate {size:#x} bytes"))
+    }
+
+    /// Guest allocation APIs can report failure to the caller.
+    pub(crate) fn try_alloc_in_heap(
+        &mut self,
+        heap: Option<&mut HeapAllocator>,
+        size: GuestUSize,
+    ) -> Option<MutVoidPtr> {
         let (vm, heap) = self.allocators_mut(heap);
-        let alloc = match heap.alloc(vm, size) {
-            None => {
-                panic!("Could not find large enough chunk to allocate {size:#x} bytes")
-            }
-            Some(alloc) => alloc,
-        };
+        let alloc = heap.alloc(vm, size)?;
         let ptr = Ptr::from_bits(alloc.base);
 
         self.sync_backing();
@@ -562,7 +567,7 @@ impl Mem {
             self.bytes_at_mut(ptr.cast(), size).fill(0);
         }
         log_dbg!("Allocated {:?} ({:#x} bytes)", ptr, size);
-        ptr
+        Some(ptr)
     }
 
     /// Allocate `size` bytes using the virtual memory allocator.
@@ -592,14 +597,9 @@ impl Mem {
         ptr
     }
 
-    pub fn valloc(&mut self, size: GuestUSize) -> MutVoidPtr {
+    pub(crate) fn try_valloc(&mut self, size: GuestUSize) -> Option<MutVoidPtr> {
         let (vm, heap) = self.allocators_mut(None);
-        let alloc = match heap.valloc(vm, size) {
-            None => {
-                panic!("Could not find large enough chunk to vallocate {size:#x} bytes")
-            }
-            Some(alloc) => alloc,
-        };
+        let alloc = heap.valloc(vm, size)?;
         assert!(alloc.base.is_multiple_of(PAGE_SIZE));
         let alloc_size = alloc.size.get();
         assert!(alloc_size.is_multiple_of(PAGE_SIZE));
@@ -612,7 +612,7 @@ impl Mem {
             size,
             alloc_size
         );
-        ptr
+        Some(ptr)
     }
 
     /// Get size of allocation at `ptr` in the default heap.
@@ -638,23 +638,33 @@ impl Mem {
     /// Resize allocation at `old_ptr` to `size` bytes in `heap`.
     pub fn realloc_in_heap(
         &mut self,
-        mut heap: Option<&mut HeapAllocator>,
+        heap: Option<&mut HeapAllocator>,
         old_ptr: MutVoidPtr,
         size: GuestUSize,
     ) -> MutVoidPtr {
+        self.try_realloc_in_heap(heap, old_ptr, size)
+            .unwrap_or_else(|| panic!("Could not resize allocation to {size:#x} bytes"))
+    }
+
+    pub(crate) fn try_realloc_in_heap(
+        &mut self,
+        mut heap: Option<&mut HeapAllocator>,
+        old_ptr: MutVoidPtr,
+        size: GuestUSize,
+    ) -> Option<MutVoidPtr> {
         if old_ptr.is_null() {
-            return self.alloc_in_heap(heap, size);
+            return self.try_alloc_in_heap(heap, size);
         }
         // TODO: for a moment we always assume that we do not have enough size
         //       to realloc inplace
         let old_size = self.malloc_size_in_heap(heap.as_deref_mut(), old_ptr.cast_const());
         if old_size >= size {
-            return old_ptr;
+            return Some(old_ptr);
         }
-        let new_ptr = self.alloc_in_heap(heap.as_deref_mut(), size);
+        let new_ptr = self.try_alloc_in_heap(heap.as_deref_mut(), size)?;
         self.memmove(new_ptr, old_ptr.cast_const(), old_size);
         self.free_in_heap(heap, old_ptr);
-        new_ptr
+        Some(new_ptr)
     }
 
     /// Free allocations made with non vm prefixed `alloc` methods on
@@ -764,6 +774,21 @@ impl Mem {
 #[cfg(test)]
 mod sparse_tests {
     use super::*;
+
+    #[test]
+    fn failed_guest_allocations_preserve_the_old_allocation() {
+        let mut mem = Mem::new();
+        mem.set_null_segment_size(PAGE_SIZE);
+        let original = mem.alloc(16);
+        mem.write(original.cast::<u32>(), 42);
+        for size in [u32::MAX, u32::MAX - 15, u32::MAX - 127] {
+            assert!(mem.try_alloc_in_heap(None, size).is_none());
+            assert!(mem.try_realloc_in_heap(None, original, size).is_none());
+            assert!(mem.try_valloc(size).is_none());
+        }
+        assert_eq!(mem.read(original.cast::<u32>()), 42);
+        mem.free(original);
+    }
 
     #[test]
     fn heap_growth_free_and_realloc_keep_contiguous_objects() {

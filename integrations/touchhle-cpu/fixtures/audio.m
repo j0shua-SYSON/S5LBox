@@ -65,7 +65,11 @@ extern NSString *NSTemporaryDirectory(void);
 - (const void *)bytes; - (unsigned)length;
 - (BOOL)writeToFile:(id)path atomically:(BOOL)atomic;
 @end
-@interface NSURL : NSObject + (id)fileURLWithPath:(id)path; @end
+@interface NSURL : NSObject
++ (id)fileURLWithPath:(id)path;
++ (id)URLWithString:(id)string;
+- (BOOL)isFileURL;
+@end
 @interface NSDate : NSObject + (id)dateWithTimeIntervalSinceNow:(double)interval; - (double)timeIntervalSinceNow; @end
 @interface NSRunLoop : NSObject + (id)currentRunLoop; - (void)runUntilDate:(id)date; @end
 @interface NSFileManager : NSObject + (id)defaultManager; - (BOOL)removeItemAtPath:(id)path error:(id *)error; @end
@@ -141,6 +145,13 @@ int main(void) {
     CHECK(AudioFileOpenURL((CFURLRef)url,kAudioFileReadPermission,0,NULL)==-50);
     puts("AUDIO callback reads complete");
     AudioFileID file = NULL;
+    NSURL *bare=[NSURL URLWithString:path];
+    CHECK(![bare isFileURL]);
+    CHECK(AudioFileOpenURL((CFURLRef)bare,kAudioFileReadPermission,0,&file)==0);
+    if (file) CHECK(AudioFileClose(file)==0);
+    file=NULL;
+    CHECK(AudioFileOpenURL((CFURLRef)[NSURL URLWithString:@"//remote/audio.mp3"],kAudioFileReadPermission,0,&file)==-43);
+    CHECK(file==NULL);
     CHECK(AudioFileOpenURL((CFURLRef)url, kAudioFileReadPermission, 0, &file) == 0);
     puts("AUDIO file opened");
     if (!file) return 1;

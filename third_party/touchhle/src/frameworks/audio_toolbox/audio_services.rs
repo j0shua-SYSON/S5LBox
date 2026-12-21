@@ -20,7 +20,7 @@ use crate::frameworks::core_foundation::cf_run_loop::{
     CFRunLoopGetMain, CFRunLoopMode, CFRunLoopRef,
 };
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
-use crate::frameworks::foundation::ns_url::to_rust_path;
+use crate::frameworks::foundation::ns_url::audio_path;
 use crate::mem::{GuestUSize, MutPtr, MutVoidPtr};
 use crate::{audio, Environment};
 
@@ -80,7 +80,7 @@ fn AudioServicesCreateSystemSoundID(
     file: CFURLRef,
     out_system_sound_id: MutPtr<SystemSoundID>,
 ) -> OSStatus {
-    let Some(path) = to_rust_path(env, file) else {
+    let Some(path) = audio_path(env, file) else {
         return -50;
     };
     let Ok(mut audio_file) = audio::AudioFile::open_for_reading(&path, &env.fs) else {

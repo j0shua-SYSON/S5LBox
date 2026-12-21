@@ -78,6 +78,9 @@ impl DictionaryHostObject {
         };
         for &mut (candidate_key, ref mut existing_value) in collisions.iter_mut() {
             if candidate_key == key || msg![env; candidate_key isEqual:key] {
+                // The original key remains in the dictionary. Balance the
+                // retain/copy for the incoming equal key, even for set inserts.
+                release(env, key);
                 release(env, *existing_value);
                 *existing_value = value;
                 return;
@@ -100,6 +103,9 @@ impl DictionaryHostObject {
         release(env, existing_key);
         release(env, value);
         collisions.remove(idx);
+        if collisions.is_empty() {
+            self.map.remove(&hash);
+        }
         self.count -= 1;
     }
     pub(super) fn release(&mut self, env: &mut Environment) {

@@ -106,11 +106,13 @@ fn update(env: &mut Environment, this: id) {
 
 fn content_frames(env: &mut Environment, button: id, bounds: CGRect) -> (CGRect, CGRect) {
     let image: id = msg![env; button currentImage];
-    if image == nil {
+    let horizontal: NSInteger = msg![env; button contentHorizontalAlignment];
+    let vertical: NSInteger = msg![env; button contentVerticalAlignment];
+    if image == nil && horizontal == 0 && vertical == 0 {
         return (CGRect::default(), bounds);
     }
-    let size: CGSize = msg![env; image size];
-    let size = CGSize {
+    let size: CGSize = if image == nil { CGSize::default() } else { msg![env; image size] };
+    let mut size = CGSize {
         width: size.width.min(bounds.size.width).max(0.0),
         height: size.height.min(bounds.size.height).max(0.0),
     };
@@ -122,25 +124,45 @@ fn content_frames(env: &mut Environment, button: id, bounds: CGRect) -> (CGRect,
     } else {
         msg![env; title sizeWithFont:font]
     };
-    let title_width = title_size
-        .width
-        .min((bounds.size.width - size.width).max(0.0));
-    let x = bounds.origin.x + (bounds.size.width - size.width - title_width) / 2.0;
+    // Position the image and title as one unit before applying their insets.
+    let align = |alignment, remaining: f32| match alignment {
+        1 | 3 => 0.0, // left/top or fill
+        2 => remaining, // right/bottom
+        _ => remaining * 0.5,
+    };
+    if horizontal == 3 && title == nil && image != nil {
+        size.width = bounds.size.width;
+    }
+    if vertical == 3 && image != nil {
+        size.height = bounds.size.height;
+    }
+    let remaining = (bounds.size.width - size.width).max(0.0);
+    let title_width = if horizontal == 3 || (image == nil && horizontal == 0) {
+        remaining
+    } else {
+        title_size.width.min(remaining)
+    };
+    let title_height = if matches!(vertical, 1 | 2) {
+        title_size.height.min(bounds.size.height)
+    } else {
+        bounds.size.height
+    };
+    let x = bounds.origin.x + align(horizontal, remaining - title_width);
     let image = CGRect {
         origin: CGPoint {
             x,
-            y: bounds.origin.y + (bounds.size.height - size.height) / 2.0,
+            y: bounds.origin.y + align(vertical, bounds.size.height - size.height),
         },
         size,
     };
     let title = CGRect {
         origin: CGPoint {
             x: x + size.width,
-            y: bounds.origin.y,
+            y: bounds.origin.y + align(vertical, bounds.size.height - title_height),
         },
         size: CGSize {
             width: title_width,
-            height: bounds.size.height,
+            height: title_height,
         },
     };
     (image, title)

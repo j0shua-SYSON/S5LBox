@@ -169,6 +169,27 @@ impl Font {
         self.font.v_metrics_unscaled().line_gap
     }
 
+    fn letter_height(&self, metric: Option<i16>, letter: char) -> i32 {
+        let face = self.as_face_ref();
+        // Older fonts omit the OS/2 height fields. Measure a flat-topped
+        // glyph from the baseline in the same design units.
+        metric
+            .filter(|&height| height > 0)
+            .or_else(|| {
+                let glyph = face.glyph_index(letter)?;
+                face.glyph_bounding_box(glyph).map(|bounds| bounds.y_max)
+            })
+            .unwrap_or(0) as i32
+    }
+
+    pub fn cap_height_unscaled(&self) -> i32 {
+        self.letter_height(self.as_face_ref().capital_height(), 'H')
+    }
+
+    pub fn x_height_unscaled(&self) -> i32 {
+        self.letter_height(self.as_face_ref().x_height(), 'x')
+    }
+
     pub fn ascent(&self, font_size: f32) -> f32 {
         let v_metrics = self.v_metrics_scaled(font_size);
         v_metrics.ascent

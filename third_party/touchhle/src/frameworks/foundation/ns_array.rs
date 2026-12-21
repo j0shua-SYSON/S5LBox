@@ -111,35 +111,30 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (id)arrayWithObject:(id)object {
+    let array: id = msg![env; this alloc];
     retain(env, object);
-    let objects = vec![object];
-    let array = from_vec(env, objects);
+    env.objc.borrow_mut::<ArrayHostObject>(array).array.push(object);
     autorelease(env, array)
 }
 + (id)arrayWithObjects:(id)first_obj, ...args {
-    let objects = if first_obj == nil {
-        vec![]
-    } else {
-        retain(env, first_obj);
-        let mut objects = vec![first_obj];
-        let mut varargs = args.start();
-        loop {
-            let next_arg: id = varargs.next(env);
-            if next_arg.is_null() {
-                break;
-            }
-            retain(env, next_arg);
-            objects.push(next_arg);
-        }
-        objects
-    };
-    let array = from_vec(env, objects);
+    let array: id = msg![env; this alloc];
+    init_with_objects_inner(env, array, first_obj, args);
     autorelease(env, array)
 }
 + (id)arrayWithObjects:(ConstPtr<id>)objects_ptr count:(NSUInteger)count {
     let array: id = msg![env; this alloc];
     let array: id = msg![env; array initWithObjects:objects_ptr count:count];
     autorelease(env, array)
+}
+- (id)initWithObjects:(ConstPtr<id>)objects_ptr count:(NSUInteger)count {
+    let mut objects = Vec::new();
+    for i in 0..count {
+        let obj: id = env.mem.read(objects_ptr + i);
+        retain(env, obj);
+        objects.push(obj);
+    }
+    env.objc.borrow_mut::<ArrayHostObject>(this).array = objects;
+    this
 }
 
 // These probably comes from some category related to plists.
@@ -325,22 +320,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
-+ (id)arrayWithObjects:(id)firstObj, ...args {
-    retain(env, firstObj);
-    let mut objects = vec![firstObj];
-    let mut varargs = args.start();
-    loop {
-        let next_arg: id = varargs.next(env);
-        if next_arg.is_null() {
-            break;
-        }
-        retain(env, next_arg);
-        objects.push(next_arg);
-    }
-    let array = mutable_from_vec(env, objects);
-    autorelease(env, array)
-}
-
 // These probably comes from some category related to plists.
 - (id)initWithContentsOfFile:(id)path { // NSString*
     release(env, this);
@@ -429,17 +408,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)initWithObjects:(id)first_obj, ...args {
     init_with_objects_inner(env, this, first_obj, args);
-    this
-}
-
-- (id)initWithObjects:(ConstPtr<id>)objects_ptr count:(NSUInteger)count {
-    let mut objects = Vec::new();
-    for i in 0..count {
-        let obj: id = env.mem.read(objects_ptr + i);
-        retain(env, obj);
-        objects.push(obj);
-    }
-    env.objc.borrow_mut::<ArrayHostObject>(this).array = objects;
     this
 }
 
@@ -994,6 +962,9 @@ fn encode_with_coder_inner(env: &mut Environment, arr: id, coder: id) {
 
 /// Helper for initWithObjects.
 fn init_with_objects_inner(env: &mut Environment, arr: id, first_obj: id, args: DotDotDot) {
+    if first_obj == nil {
+        return;
+    }
     retain(env, first_obj);
     let mut objects = vec![first_obj];
     let mut varargs = args.start();

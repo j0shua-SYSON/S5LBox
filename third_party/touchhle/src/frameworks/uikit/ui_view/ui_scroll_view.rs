@@ -26,6 +26,11 @@ pub struct UIScrollViewHostObject {
     scroll_enabled: bool,
     tracking: bool,
     dragging: bool,
+    bounces: bool,
+    always_bounce_vertical: bool,
+    always_bounce_horizontal: bool,
+    // Preserve the original finger displacement when applying edge resistance.
+    drag_offset: Option<CGPoint>,
     content_offset: CGPoint,
     content_size: CGSize,
     content_inset: UIEdgeInsets,
@@ -40,6 +45,10 @@ impl Default for UIScrollViewHostObject {
             scroll_enabled: true,
             tracking: false,
             dragging: false,
+            bounces: true,
+            always_bounce_vertical: false,
+            always_bounce_horizontal: false,
+            drag_offset: None,
             content_inset: UIEdgeInsets::default(),
             indicator_inset: UIEdgeInsets::default(),
             content_offset: CGPoint { x: 0.0, y: 0.0 },
@@ -64,12 +73,33 @@ fn constrained_offset(offset: CGPoint, view: CGSize, size: CGSize, inset: UIEdge
     }
 }
 
+fn drag_position(state: &UIScrollViewHostObject, raw: CGPoint, view: CGSize, size: CGSize) -> CGPoint {
+    let inset = state.content_inset;
+    let edge = constrained_offset(raw, view, size, inset);
+    let resist = |distance: f32, length: f32, scrollable: bool| {
+        if !state.bounces || !scrollable || length <= 0.0 {
+            0.0
+        } else {
+            // Approximately half speed near the edge, bounded by the viewport.
+            distance / (2.0 + distance.abs() / length)
+        }
+    };
+    let horizontal = state.always_bounce_horizontal || size.width + inset.left + inset.right > view.width;
+    let vertical = state.always_bounce_vertical || size.height + inset.top + inset.bottom > view.height;
+    CGPoint {
+        x: edge.x + resist(raw.x - edge.x, view.width, horizontal),
+        y: edge.y + resist(raw.y - edge.y, view.height, vertical),
+    }
+}
+
 fn end_tracking(env: &mut Environment, view: id) {
     let state = env.objc.borrow_mut::<UIScrollViewHostObject>(view);
     state.tracking = false;
+    state.drag_offset = None;
     if !std::mem::take(&mut state.dragging) {
         return;
     }
+    let original = state.content_offset;
     let delegate: id = msg![env; view delegate];
     let selector = env.objc.register_host_selector(
         "scrollViewDidEndDragging:willDecelerate:".to_owned(),
@@ -77,6 +107,18 @@ fn end_tracking(env: &mut Environment, view: id) {
     );
     if msg![env; delegate respondsToSelector:selector] {
         () = msg![env; delegate scrollViewDidEndDragging:view willDecelerate:false];
+    }
+    // A delegate can start a new scroll or change the inset during the callback.
+    let bounds: CGRect = msg![env; view bounds];
+    let size: CGSize = msg![env; view contentSize];
+    let state = env.objc.borrow::<UIScrollViewHostObject>(view);
+    let target = constrained_offset(original, bounds.size, size, state.content_inset);
+    if !state.tracking && original == state.content_offset && original != target {
+        let context = ConstVoidPtr::null();
+        () = msg_class![env; UIView beginAnimations:nil context:context];
+        () = msg_class![env; UIView setAnimationDuration:0.2f64];
+        () = msg![env; view setContentOffset:target];
+        () = msg_class![env; UIView commitAnimations];
     }
 }
 
@@ -117,8 +159,23 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setDelaysContentTouches:(id)_delay_content_touches{
     // TODO
 }
-- (())setBounces:(id)_bounces {
-    // TODO
+- (bool)bounces {
+    env.objc.borrow::<UIScrollViewHostObject>(this).bounces
+}
+- (())setBounces:(bool)bounces {
+    env.objc.borrow_mut::<UIScrollViewHostObject>(this).bounces = bounces;
+}
+- (bool)alwaysBounceVertical {
+    env.objc.borrow::<UIScrollViewHostObject>(this).always_bounce_vertical
+}
+- (())setAlwaysBounceVertical:(bool)enabled {
+    env.objc.borrow_mut::<UIScrollViewHostObject>(this).always_bounce_vertical = enabled;
+}
+- (bool)alwaysBounceHorizontal {
+    env.objc.borrow::<UIScrollViewHostObject>(this).always_bounce_horizontal
+}
+- (())setAlwaysBounceHorizontal:(bool)enabled {
+    env.objc.borrow_mut::<UIScrollViewHostObject>(this).always_bounce_horizontal = enabled;
 }
 
 - (bool)scrollEnabled {
@@ -261,6 +318,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())touchesBegan:(id)_touches withEvent:(id)_event {
     let state = env.objc.borrow_mut::<UIScrollViewHostObject>(this);
     state.tracking = state.scroll_enabled;
+    state.drag_offset = None;
 }
 
 - (())touchesEnded:(id)_touches withEvent:(id)_event {
@@ -296,13 +354,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     let offset: CGPoint = msg![env; this contentOffset];
     let content_size: CGSize = msg![env; this contentSize];
 
-    let inset = env.objc.borrow::<UIScrollViewHostObject>(this).content_inset;
-    let new = constrained_offset(
-        CGPoint { x: offset.x - delta_x, y: offset.y - delta_y },
-        bounds.size, content_size, inset
-    );
-    if new == offset { return; }
     let state = env.objc.borrow_mut::<UIScrollViewHostObject>(this);
+    let raw = state.drag_offset.unwrap_or(offset);
+    let raw = CGPoint { x: raw.x - delta_x, y: raw.y - delta_y };
+    let new = drag_position(state, raw, bounds.size, content_size);
+    let edge = constrained_offset(raw, bounds.size, content_size, state.content_inset);
+    // Clamped axes should respond immediately when the drag reverses.
+    state.drag_offset = Some(CGPoint {
+        x: if new.x == edge.x { new.x } else { raw.x },
+        y: if new.y == edge.y { new.y } else { raw.y },
+    });
+    if new == offset { return; }
     state.tracking = true;
     if !std::mem::replace(&mut state.dragging, true) {
         let delegate: id = msg![env; this delegate];

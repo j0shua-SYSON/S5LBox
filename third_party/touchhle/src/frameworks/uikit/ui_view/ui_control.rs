@@ -44,6 +44,7 @@ struct UIControlHostObject {
     enabled: bool,
     selected: bool,
     highlighted: bool,
+    content_horizontal_alignment: NSInteger,
     contentVerticalAlignment: UIControlContentVerticalAlignment,
     /// `UITouch*` of the touch currently being tracked, [nil] if none
     tracked_touch: id,
@@ -60,6 +61,7 @@ impl Default for UIControlHostObject {
             enabled: true,
             selected: false,
             highlighted: false,
+            content_horizontal_alignment: 0,
             contentVerticalAlignment: UIControlContentVerticalAlignmentCenter,
             tracked_touch: nil,
             tracking: false,
@@ -163,12 +165,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<UIControlHostObject>(this).highlighted = highlighted;
 }
 
+- (NSInteger)contentHorizontalAlignment {
+    env.objc.borrow::<UIControlHostObject>(this).content_horizontal_alignment
+}
+
+- (())setContentHorizontalAlignment:(NSInteger)alignment {
+    let state = env.objc.borrow_mut::<UIControlHostObject>(this);
+    if state.content_horizontal_alignment != alignment {
+        state.content_horizontal_alignment = alignment;
+        () = msg![env; this layoutSubviews];
+    }
+}
+
 - (NSInteger)contentVerticalAlignment {
     env.objc.borrow::<UIControlHostObject>(this).contentVerticalAlignment
 }
 
 - (())setContentVerticalAlignment:(UIControlContentVerticalAlignment)contentVerticalAlignment {
-    env.objc.borrow_mut::<UIControlHostObject>(this).contentVerticalAlignment = contentVerticalAlignment;
+    let state = env.objc.borrow_mut::<UIControlHostObject>(this);
+    if state.contentVerticalAlignment != contentVerticalAlignment {
+        state.contentVerticalAlignment = contentVerticalAlignment;
+        () = msg![env; this layoutSubviews];
+    }
 }
 
 - (bool)tracking {
@@ -315,7 +333,34 @@ forControlEvents:(UIControlEvents)events {
     let colon_count = sel_str.bytes().filter(|&b| b == b':').count();
     assert!([0, 1, 2].contains(&colon_count));
 
-    env.objc.borrow_mut::<UIControlHostObject>(this).action_targets.push((target, action, events));
+    let targets = &mut env.objc.borrow_mut::<UIControlHostObject>(this).action_targets;
+    if let Some((_, _, mask)) = targets.iter_mut().find(|(t, a, _)| *t == target && *a == action) {
+        *mask |= events;
+    } else if events != 0 {
+        targets.push((target, action, events));
+    }
+}
+
+- (())removeTarget:(id)target action:(SEL)action forControlEvents:(UIControlEvents)events {
+    let targets = &mut env.objc.borrow_mut::<UIControlHostObject>(this).action_targets;
+    targets.retain_mut(|(t, a, mask)| {
+        if (target == nil || target == *t) && (action.is_null() || action == *a) {
+            *mask &= !events;
+        }
+        *mask != 0
+    });
+}
+
+- (UIControlEvents)allControlEvents {
+    env.objc.borrow::<UIControlHostObject>(this).action_targets
+        .iter().fold(0, |events, (_, _, mask)| events | *mask)
+}
+
+- (())sendActionsForControlEvents:(UIControlEvents)events {
+    // Action handlers may unregister themselves or release the sender.
+    retain(env, this);
+    send_actions(env, this, nil, events);
+    release(env, this);
 }
 
 - (())sendAction:(SEL)action

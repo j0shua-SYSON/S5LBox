@@ -448,7 +448,7 @@ impl HeapAllocator {
 
     pub fn alloc(&mut self, vm: &mut VMAllocator, size: GuestUSize) -> Option<Chunk> {
         let size = size.max(MIN_CHUNK_SIZE);
-        let size = Self::align(size, MIN_CHUNK_SIZE);
+        let size = size.checked_next_multiple_of(MIN_CHUNK_SIZE)?;
 
         let alloc = if size > Self::HEAP_ALLOCATION_THRESHOLD {
             let alloc = vm.allocate(None, size).ok()?;
@@ -456,7 +456,7 @@ impl HeapAllocator {
             alloc
         } else {
             let alloc = self.unused_chunks.allocate(size).or_else(|| {
-                self.grow(vm);
+                self.grow(vm)?;
                 self.unused_chunks.allocate(size)
             })?;
             self.used_chunks.insert(alloc);
@@ -469,19 +469,10 @@ impl HeapAllocator {
     /// Special case for valloc().
     /// This does not respect [Self::HEAP_ALLOCATION_THRESHOLD]!
     pub fn valloc(&mut self, vm: &mut VMAllocator, size: GuestUSize) -> Option<Chunk> {
-        assert!(size > 0); // TODO
-        let size = size.next_multiple_of(PAGE_SIZE);
+        let size = size.max(1).checked_next_multiple_of(PAGE_SIZE)?;
         let alloc = vm.allocate(None, size).ok()?;
         self.external_chunks.insert(alloc);
         Some(alloc)
-    }
-
-    fn align(size: GuestUSize, align: GuestUSize) -> GuestUSize {
-        if !size.is_multiple_of(align) {
-            size + align - (size % align)
-        } else {
-            size
-        }
     }
 
     /// This is used for realloc
@@ -538,14 +529,13 @@ impl HeapAllocator {
         self.external_chunks.into_iter().chain(self.backing_chunks)
     }
 
-    fn grow(&mut self, vm: &mut VMAllocator) {
+    fn grow(&mut self, vm: &mut VMAllocator) -> Option<()> {
         log!("Attempting to grow heap.");
-        let chunk = vm
-            .allocate(None, Self::HEAP_CHUNK_SIZE)
-            .expect("Failed to allocate memory for heap.");
+        let chunk = vm.allocate(None, Self::HEAP_CHUNK_SIZE).ok()?;
 
         self.backing_chunks.push(chunk);
         self.unused_chunks.insert(chunk);
+        Some(())
     }
 }
 
@@ -582,7 +572,7 @@ impl VMAllocator {
         address: Option<VAddr>,
         size: GuestUSize,
     ) -> Result<Chunk, VMAllocError> {
-        let size = size.next_multiple_of(PAGE_SIZE);
+        let size = size.checked_next_multiple_of(PAGE_SIZE).ok_or(VMAllocError::NoSpace)?;
         let chunk = match address {
             Some(address) => {
                 let address = address & !(PAGE_SIZE - 1);

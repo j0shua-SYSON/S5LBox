@@ -85,6 +85,12 @@ fn CGFontGetAscent(env: &mut Environment, font: CGFontRef) -> i32 {
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
     font.ascent_unscaled() as i32
 }
+fn CGFontGetCapHeight(env: &mut Environment, font: CGFontRef) -> i32 {
+    env.objc.borrow::<CGFontHostObject>(font).font.cap_height_unscaled()
+}
+fn CGFontGetXHeight(env: &mut Environment, font: CGFontRef) -> i32 {
+    env.objc.borrow::<CGFontHostObject>(font).font.x_height_unscaled()
+}
 fn CGFontGetDescent(env: &mut Environment, font: CGFontRef) -> i32 {
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
     font.descent_unscaled() as i32
@@ -191,6 +197,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGFontGetGlyphsForUnichars(_, _, _, _)),
     export_c_func!(CGFontGetUnitsPerEm(_)),
     export_c_func!(CGFontGetAscent(_)),
+    export_c_func!(CGFontGetCapHeight(_)),
+    export_c_func!(CGFontGetXHeight(_)),
     export_c_func!(CGFontGetDescent(_)),
     export_c_func!(CGFontGetLeading(_)),
     export_c_func!(CGFontGetFontBBox(_)),

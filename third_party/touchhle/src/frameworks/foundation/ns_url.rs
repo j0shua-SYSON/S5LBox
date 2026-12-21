@@ -416,3 +416,37 @@ pub fn to_rust_path(env: &mut Environment, url: id) -> Option<Cow<'static, Guest
         Cow::Owned(path_buf) => Cow::Owned(path_buf.into()),
     })
 }
+
+/// Some audio clients call URLWithString: with the absolute path from
+/// NSBundle. Accept that guest path without changing isFileURL semantics.
+pub(crate) fn audio_path(env: &mut Environment, url: id) -> Option<Cow<'static, GuestPath>> {
+    if let Some(path) = to_rust_path(env, url) {
+        return Some(path);
+    }
+    if url == nil {
+        return None;
+    }
+    let string: id = msg![env; url absoluteString];
+    if string == nil {
+        return None;
+    }
+    let raw = to_rust_string(env, string);
+    let path = absolute_media_path(&raw)?;
+    Some(Cow::Owned(path.into()))
+}
+
+fn absolute_media_path(raw: &str) -> Option<String> {
+    if !raw.starts_with('/') || raw.starts_with("//") {
+        return None;
+    }
+    let path = unescape(path_part(raw))?;
+    (!path.starts_with("//")).then_some(path)
+}
+
+#[test]
+fn audio_urls_only_accept_local_absolute_paths() {
+    assert_eq!(absolute_media_path("/App/A%20B.caf").as_deref(), Some("/App/A B.caf"));
+    for path in ["relative", "//remote/audio", "/%2fremote", "https://example.invalid/audio", "/bad%00"] {
+        assert!(absolute_media_path(path).is_none());
+    }
+}

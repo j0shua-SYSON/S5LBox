@@ -61,6 +61,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)retain {
     this // classes are not refcounted
 }
++ (id)copyWithZone:(MutVoidPtr)_zone {
+    // A class is an immutable singleton. NSDictionary copies its keys even
+    // when an app uses the class object itself as the key.
+    this
+}
 + (())release {
     // classes are not refcounted
 }
@@ -268,6 +273,18 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     }
     () = msg![env; this setValue:value forUndefinedKey:key];
+}
+
+- (())setValuesForKeysWithDictionary:(id)dictionary {
+    let keys: id = msg![env; dictionary allKeys];
+    let null: id = msg_class![env; NSNull null];
+    let count: NSUInteger = msg![env; keys count];
+    for i in 0..count {
+        let key: id = msg![env; keys objectAtIndex:i];
+        let value: id = msg![env; dictionary objectForKey:key];
+        let value = if value == null { nil } else { value };
+        () = msg![env; this setValue:value forKey:key];
+    }
 }
 
 - (())setValue:(id)value forKeyPath:(id)key_path {
