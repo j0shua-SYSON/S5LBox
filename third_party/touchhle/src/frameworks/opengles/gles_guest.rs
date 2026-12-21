@@ -13,15 +13,14 @@
 //! every time is never going to cause a problem in practice.
 
 use touchHLE_gl_bindings::gles11::{
-    ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER_BINDING, VERTEX_ARRAY_BUFFER_BINDING,
-    WRITE_ONLY_OES,
+    ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER_BINDING, WRITE_ONLY_OES,
 };
 
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::opengles::eagl::EAGLContextHostObject;
 use crate::gles::{gles11_raw as gles11, GLES}; // constants only
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestISize, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr};
-use crate::objc::nil;
+use crate::objc::id;
 use crate::Environment;
 
 use std::collections::HashMap;
@@ -707,9 +706,25 @@ fn glGenBuffers(env: &mut Environment, n: GLsizei, buffers: MutPtr<GLuint>) {
     })
 }
 fn glDeleteBuffers(env: &mut Environment, n: GLsizei, buffers: ConstPtr<GLuint>) {
+    if n < 0 {
+        gl_buffer_error(env, gles11::INVALID_VALUE);
+        return;
+    }
+    if n == 0 {
+        return;
+    }
+    if let Some(context) = *env
+        .framework_state
+        .opengles
+        .current_ctx_for_thread(env.current_thread)
+    {
+        for i in 0..n as u32 {
+            let name = env.mem.read(buffers + i);
+            drop_buffer_mapping(env, context, name);
+        }
+    }
     with_ctx_and_mem(env, |gles, mem| {
-        let n_usize: GuestUSize = n.try_into().unwrap();
-        let buffers = mem.ptr_at(buffers, n_usize);
+        let buffers = mem.ptr_at(buffers, n as u32);
         unsafe { gles.DeleteBuffers(n, buffers) }
     })
 }
@@ -723,6 +738,20 @@ fn glBufferData(
     data: ConstPtr<GLvoid>,
     usage: GLenum,
 ) {
+    if size < 0 {
+        gl_buffer_error(env, gles11::INVALID_VALUE);
+        return;
+    }
+    if !matches!(
+        usage,
+        gles11::STATIC_DRAW | gles11::DYNAMIC_DRAW | 0x88E0 /* STREAM_DRAW */
+    ) {
+        gl_buffer_error(env, gles11::INVALID_ENUM);
+        return;
+    }
+    let Some((context, name)) = bound_buffer(env, target) else {
+        return;
+    };
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let data = if data.is_null() {
             std::ptr::null()
@@ -731,7 +760,8 @@ fn glBufferData(
                 .cast()
         };
         gles.BufferData(target, size as HostGLsizeiptr, data, usage)
-    })
+    });
+    drop_buffer_mapping(env, context, name);
 }
 
 fn glBufferSubData(
@@ -741,6 +771,10 @@ fn glBufferSubData(
     size: GuestGLsizeiptr,
     data: ConstPtr<GLvoid>,
 ) {
+    if size < 0 || offset < 0 {
+        gl_buffer_error(env, gles11::INVALID_VALUE);
+        return;
+    }
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let data = if data.is_null() {
             std::ptr::null()
@@ -1482,7 +1516,11 @@ fn glRenderbufferStorageMultisampleAPPLE(
     let factor = env.options.scale_hack.get() as GLsizei;
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.RenderbufferStorageMultisampleAPPLE(
-            target, samples, internalformat, width.saturating_mul(factor), height.saturating_mul(factor),
+            target,
+            samples,
+            internalformat,
+            width.saturating_mul(factor),
+            height.saturating_mul(factor),
         )
     })
 }
@@ -1498,7 +1536,9 @@ fn glDiscardFramebufferEXT(
     attachments: ConstPtr<GLenum>,
 ) {
     // Only color, depth and stencil are meaningful in this GLES 1 context.
-    if !(1..=3).contains(&count) || attachments.is_null() { return; }
+    if !(1..=3).contains(&count) || attachments.is_null() {
+        return;
+    }
     let mut values = [0; 3];
     for index in 0..count as GuestUSize {
         values[index as usize] = env.mem.read(attachments + index);
@@ -1615,87 +1655,149 @@ fn glGetBufferParameteriv(
         gles.GetBufferParameteriv(target, pname, params)
     })
 }
-fn glMapBufferOES(env: &mut Environment, target: GLenum, access: GLenum) -> MutPtr<GLvoid> {
-    //  "glMapBuffer maps to the client's address space the entire data store
-    //  of the buffer object currently bound to target. The data can then be
-    //  directly read and/or written relative to the returned pointer,
-    //  depending on the specified access policy."
-    // https://docs.gl/gl2/glMapBuffer
-    //
-    // We have to make an address space in the guest and "forward" those
-    // reads/writes to the address space in the host, which is mapped to the
-    // target buffer.
-    // Since the mapped buffer can't be used until it's unmapped, we defer the
-    // "forwarding" of read/writes until the moment the buffer is unmapped.
-    assert!(matches!(target, ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER));
-    assert!(access == WRITE_ONLY_OES);
-    let buffer_object_name = _get_currently_bound_buffer_object_name(env, target);
-    let host_buffer = with_ctx_and_mem_no_skip(env, |gles, _mem| unsafe {
-        gles.MapBufferOES(target, access)
-    });
-    if host_buffer.is_null() {
-        nil.cast()
-    } else {
-        let buffer_size = _get_buffer_size(env, target) as u32;
-        let guest_buffer: MutVoidPtr = env.mem.alloc(buffer_size).cast();
-        // Copy host buffer to guest buffer
-        unsafe {
-            env.mem
-                .bytes_at_mut(guest_buffer.cast(), buffer_size)
-                .copy_from_slice(from_raw_parts(host_buffer as *mut u8, buffer_size as usize));
-        }
-
-        let current_ctx = env
-            .framework_state
-            .opengles
-            .current_ctx_for_thread(env.current_thread);
-        let current_ctx_host_object = env
-            .objc
-            .borrow_mut::<EAGLContextHostObject>(current_ctx.unwrap());
-        assert!(current_ctx_host_object
-            .mapped_buffers
-            .insert(buffer_object_name, (guest_buffer, host_buffer))
-            .is_none());
-
-        guest_buffer
-    }
+fn gl_buffer_error(env: &mut Environment, error: GLenum) {
+    with_client_arrays(env, |_, _, arrays| arrays.set_error(error));
 }
-fn glUnmapBufferOES(env: &mut Environment, target: GLenum) -> GLboolean {
-    //  "A mapped data store must be unmapped with glUnmapBuffer before its
-    //  buffer object is used. Otherwise an error will be generated by any GL
-    //  command that attempts to dereference the buffer object's data store.
-    //  When a data store is unmapped, the pointer to its data store becomes
-    //  invalid."
-    // https://docs.gl/gl2/glMapBuffer
-    //
-    // Since the mapped buffer can't be used until it's unmapped, we defer the
-    // "forwarding" of read/writes until the moment the buffer is unmapped.
-    // The guest buffer is deallocated here
-    let buffer_object_name = _get_currently_bound_buffer_object_name(env, target);
 
-    let current_ctx = env
+/// The map belongs to the object bound now. The binding captured by the
+/// last glVertexPointer call can refer to an entirely different object.
+fn bound_buffer(env: &mut Environment, target: GLenum) -> Option<(id, GLuint)> {
+    let context = (*env
         .framework_state
         .opengles
-        .current_ctx_for_thread(env.current_thread);
-    let current_ctx_host_object = env
-        .objc
-        .borrow_mut::<EAGLContextHostObject>(current_ctx.unwrap());
-
-    if let Some((guest_buffer, host_buffer)) = current_ctx_host_object
-        .mapped_buffers
-        .remove(&buffer_object_name)
-    {
-        let buffer_size = _get_buffer_size(env, target) as u32;
-        // Copy guest buffer to host buffer
-        unsafe {
-            host_buffer.copy_from(
-                env.mem.bytes_at(guest_buffer.cast(), buffer_size).as_ptr() as *mut GLvoid,
-                buffer_size as usize,
-            );
+        .current_ctx_for_thread(env.current_thread))?;
+    let pname = match target {
+        ARRAY_BUFFER => gles11::ARRAY_BUFFER_BINDING,
+        ELEMENT_ARRAY_BUFFER => ELEMENT_ARRAY_BUFFER_BINDING,
+        _ => {
+            gl_buffer_error(env, gles11::INVALID_ENUM);
+            return None;
         }
-        env.mem.free(guest_buffer);
+    };
+    let mut name = 0;
+    with_ctx_and_mem(env, |gles, _| unsafe { gles.GetIntegerv(pname, &mut name) });
+    if name == 0 {
+        gl_buffer_error(env, gles11::INVALID_OPERATION);
+        return None;
     }
-    with_ctx_and_mem(env, |gles, _mem| unsafe { gles.UnmapBufferOES(target) })
+    Some((context, name as GLuint))
+}
+
+fn drop_buffer_mapping(env: &mut Environment, context: id, name: GLuint) {
+    if let Some((ptr, _)) = env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .mapped_buffers
+        .borrow_mut()
+        .remove(&name)
+    {
+        env.mem.free(ptr);
+    }
+}
+
+fn glGetBufferPointervOES(
+    env: &mut Environment,
+    target: GLenum,
+    pname: GLenum,
+    params: MutPtr<MutVoidPtr>,
+) {
+    if pname != gles11::BUFFER_MAP_POINTER_OES {
+        gl_buffer_error(env, gles11::INVALID_ENUM);
+        return;
+    }
+    let Some((context, name)) = bound_buffer(env, target) else {
+        return;
+    };
+    let pointer = env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .mapped_buffers
+        .borrow()
+        .get(&name)
+        .map_or(MutVoidPtr::null(), |&(ptr, _)| ptr);
+    env.mem.write(params, pointer);
+}
+
+fn glMapBufferOES(env: &mut Environment, target: GLenum, access: GLenum) -> MutPtr<GLvoid> {
+    if access != WRITE_ONLY_OES {
+        gl_buffer_error(env, gles11::INVALID_ENUM);
+        return MutVoidPtr::null();
+    }
+    let Some((context, name)) = bound_buffer(env, target) else {
+        return MutVoidPtr::null();
+    };
+    if env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .mapped_buffers
+        .borrow()
+        .contains_key(&name)
+    {
+        gl_buffer_error(env, gles11::INVALID_OPERATION);
+        return MutVoidPtr::null();
+    }
+    let size = _get_buffer_size(env, target).max(0) as u32;
+    if size == 0 {
+        return MutVoidPtr::null();
+    }
+    let Some(guest) = env.mem.try_alloc_in_heap(None, size) else {
+        gl_buffer_error(env, gles11::OUT_OF_MEMORY);
+        return MutVoidPtr::null();
+    };
+    let host =
+        with_ctx_and_mem_no_skip(env, |gles, _| unsafe { gles.MapBufferOES(target, access) });
+    if host.is_null() {
+        env.mem.free(guest);
+        return MutVoidPtr::null();
+    }
+    // Keep current contents for guests that update a subset of the vertices.
+    unsafe {
+        env.mem
+            .bytes_at_mut(guest.cast(), size)
+            .copy_from_slice(from_raw_parts(host.cast::<u8>(), size as usize));
+    }
+    env.objc
+        .borrow::<EAGLContextHostObject>(context)
+        .mapped_buffers
+        .borrow_mut()
+        .insert(name, (guest, size));
+    guest
+}
+
+fn glUnmapBufferOES(env: &mut Environment, target: GLenum) -> GLboolean {
+    let Some((context, name)) = bound_buffer(env, target) else {
+        return 0;
+    };
+    let mapping = env
+        .objc
+        .borrow::<EAGLContextHostObject>(context)
+        .mapped_buffers
+        .borrow_mut()
+        .remove(&name);
+    let Some((guest, size)) = mapping else {
+        gl_buffer_error(env, gles11::INVALID_OPERATION);
+        return 0;
+    };
+    // Reacquire the driver pointer here. No host address is ever exposed to
+    // the guest or kept alive across a buffer deletion or reallocation.
+    let result = with_ctx_and_mem(env, |gles, mem| unsafe {
+        let mut host = std::ptr::null_mut();
+        gles.GetBufferPointervOES(target, gles11::BUFFER_MAP_POINTER_OES, &mut host);
+        if host.is_null() {
+            return 0;
+        }
+        let mut current = 0;
+        gles.GetBufferParameteriv(target, gles11::BUFFER_SIZE, &mut current);
+        if current != size as GLint {
+            gles.UnmapBufferOES(target);
+            return 0;
+        }
+        host.cast::<u8>()
+            .copy_from_nonoverlapping(mem.bytes_at(guest.cast(), size).as_ptr(), size as usize);
+        gles.UnmapBufferOES(target)
+    });
+    env.mem.free(guest);
+    result
 }
 
 /// If fog is enabled, check if the values for start and end distances
@@ -1891,22 +1993,10 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(glDeleteRenderbuffersOES(_, _)),
     export_c_func!(glGenerateMipmapOES(_)),
     export_c_func!(glGetBufferParameteriv(_, _, _)),
+    export_c_func!(glGetBufferPointervOES(_, _, _)),
     export_c_func!(glMapBufferOES(_, _)),
     export_c_func!(glUnmapBufferOES(_)),
 ];
-
-fn _get_currently_bound_buffer_object_name(env: &mut Environment, target: GLenum) -> GLuint {
-    with_ctx_and_mem(env, |gles, _mem| unsafe {
-        let pname = match target {
-            ARRAY_BUFFER => VERTEX_ARRAY_BUFFER_BINDING,
-            ELEMENT_ARRAY_BUFFER => ELEMENT_ARRAY_BUFFER_BINDING,
-            _ => panic!(),
-        };
-        let currently_bound_buffer_name: GLuint = 0;
-        gles.GetIntegerv(pname, &mut (currently_bound_buffer_name as GLint));
-        currently_bound_buffer_name
-    })
-}
 
 fn _get_buffer_size(env: &mut Environment, target: GLenum) -> GLint {
     with_ctx_and_mem(env, |gles, _mem| {

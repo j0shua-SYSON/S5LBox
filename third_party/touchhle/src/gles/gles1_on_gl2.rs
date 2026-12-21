@@ -2187,6 +2187,14 @@ impl GLES for GLES1OnGL2<'_> {
     unsafe fn GetBufferParameteriv(&mut self, target: GLenum, pname: GLenum, params: *mut GLint) {
         gl21::GetBufferParameteriv(target, pname, params)
     }
+    unsafe fn GetBufferPointervOES(
+        &mut self,
+        target: GLenum,
+        pname: GLenum,
+        params: *mut *mut GLvoid,
+    ) {
+        gl21::GetBufferPointerv(target, pname, params)
+    }
     unsafe fn MapBufferOES(&mut self, target: GLenum, access: GLenum) -> *mut GLvoid {
         gl21::MapBuffer(target, access)
     }

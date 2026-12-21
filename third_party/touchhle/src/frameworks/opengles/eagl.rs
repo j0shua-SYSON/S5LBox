@@ -66,7 +66,8 @@ pub(super) struct EAGLContextHostObject {
     renderbuffer_drawable_bindings: Rc<RefCell<HashMap<GLuint, id>>>,
     fps_counter: Option<FpsCounter>,
     next_frame_due: Option<Instant>,
-    pub mapped_buffers: HashMap<GLuint, (MutPtr<GLvoid>, *mut GLvoid)>,
+    // A buffer's mapping follows the object across bindings and shared contexts.
+    pub(super) mapped_buffers: Rc<RefCell<HashMap<GLuint, (MutPtr<GLvoid>, u32)>>>,
     pub(super) client_arrays: super::gles_guest::ClientArrays,
 }
 impl HostObject for EAGLContextHostObject {}
@@ -122,7 +123,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         renderbuffer_drawable_bindings: Rc::new(RefCell::new(HashMap::new())),
         fps_counter: None,
         next_frame_due: None,
-        mapped_buffers: HashMap::new(),
+        mapped_buffers: Default::default(),
         client_arrays: super::gles_guest::ClientArrays::default(),
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
@@ -189,6 +190,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.window.as_mut().unwrap().set_share_with_current_context(false);
 
     env.objc.borrow_mut::<EAGLContextHostObject>(this).renderbuffer_drawable_bindings = env.objc.borrow::<EAGLContextHostObject>(group).renderbuffer_drawable_bindings.clone();
+    env.objc.borrow_mut::<EAGLContextHostObject>(this).mapped_buffers = env.objc.borrow::<EAGLContextHostObject>(group).mapped_buffers.clone();
     this
 }
 
@@ -230,8 +232,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         env.framework_state.opengles.last_presented = None;
     }
     let host_obj = env.objc.borrow_mut::<EAGLContextHostObject>(this);
-    for &(guest_buf, _host_buf) in host_obj.mapped_buffers.values() {
-        env.mem.free(guest_buf);
+    if Rc::strong_count(&host_obj.mapped_buffers) == 1 {
+        for &(guest_buf, _) in host_obj.mapped_buffers.borrow().values() {
+            env.mem.free(guest_buf);
+        }
     }
     if Rc::strong_count(&host_obj.renderbuffer_drawable_bindings) == 1 {
         let bindings = std::mem::take(&mut host_obj.renderbuffer_drawable_bindings);

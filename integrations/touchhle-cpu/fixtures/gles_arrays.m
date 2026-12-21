@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 typedef unsigned int GLenum, GLuint;
 typedef int GLint, GLsizei;
 typedef struct { float x,y; } CGPoint;
@@ -23,6 +24,9 @@ extern void glGenBuffers(GLsizei,GLuint *);
 extern void glBindBuffer(GLenum,GLuint);
 extern void glBufferData(GLenum,int,const void *,GLenum);
 extern void glDeleteBuffers(GLsizei,const GLuint *);
+extern void *glMapBufferOES(GLenum,GLenum);
+extern unsigned char glUnmapBufferOES(GLenum);
+extern void glGetBufferPointervOES(GLenum,GLenum,void **);
 extern void glGenFramebuffersOES(GLsizei,GLuint *);
 extern void glDeleteFramebuffersOES(GLsizei,const GLuint *);
 extern void glRenderbufferStorageMultisampleAPPLE(GLenum,GLsizei,GLenum,GLsizei,GLsizei);
@@ -157,7 +161,38 @@ int main(void) {
     // Refreshing client arrays cannot change the caller's VBO binding or turn
     // a VBO offset into a guest memory access.
     GLuint buffer=0; glGenBuffers(1,&buffer); glBindBuffer(ARRAY_BUFFER,buffer);
-    glBufferData(ARRAY_BUFFER,sizeof(vertices),vertices,0x88e4);
+    glBufferData(ARRAY_BUFFER,sizeof(vertices),NULL,0x88e4);
+    // Mappings belong to buffer objects. The client's vertex pointer still
+    // points at ordinary memory, and is independent of both bindings.
+    enum {MAP_POINTER=0x88bd, WRITE_ONLY=0x88b9, INDEX_BUFFER=0x8893};
+    returned=vertices;
+    glGetBufferPointervOES(ARRAY_BUFFER,MAP_POINTER,&returned);
+    CHECK(returned==NULL && glGetError()==0);
+    void *mapped=glMapBufferOES(ARRAY_BUFFER,WRITE_ONLY);
+    CHECK(mapped && glGetError()==0);
+    if (!mapped) return 1;
+    memcpy(mapped,vertices,sizeof(vertices));
+    GLuint second=0; glGenBuffers(1,&second);
+    glBindBuffer(ARRAY_BUFFER,second);
+    glBufferData(ARRAY_BUFFER,sizeof(indices),NULL,0x88e8);
+    void *mappedIndices=glMapBufferOES(ARRAY_BUFFER,WRITE_ONLY);
+    CHECK(mappedIndices && mappedIndices!=mapped && glGetError()==0);
+    if (!mappedIndices) return 1;
+    memcpy(mappedIndices,indices,sizeof(indices));
+    glBindBuffer(ARRAY_BUFFER,buffer);
+    glBindBuffer(INDEX_BUFFER,second);
+    glGetBufferPointervOES(ARRAY_BUFFER,MAP_POINTER,&returned); CHECK(returned==mapped);
+    glGetBufferPointervOES(INDEX_BUFFER,MAP_POINTER,&returned); CHECK(returned==mappedIndices);
+    glGetBufferPointervOES(ARRAY_BUFFER,0x88bc,&returned);
+    CHECK(glGetError()==0x0500 && returned==mappedIndices);
+    CHECK(!glMapBufferOES(ARRAY_BUFFER,WRITE_ONLY) && glGetError()==0x0502);
+    CHECK(glUnmapBufferOES(INDEX_BUFFER) && glUnmapBufferOES(ARRAY_BUFFER));
+    glGetBufferPointervOES(ARRAY_BUFFER,MAP_POINTER,&returned);
+    CHECK(returned==NULL && glGetError()==0);
+    glVertexPointer(3,FLOAT,0,NULL);
+    glClear(0x4000); glDrawElements(TRIANGLES,3,UNSIGNED_BYTE,NULL); red_pixel();
+    glBindBuffer(INDEX_BUFFER,0);
+    glDeleteBuffers(1,&second);
     glVertexPointer(3,FLOAT,0,NULL);
     glClear(0x4000); glDrawArrays(TRIANGLES,0,3); red_pixel();
     GLint binding=0; glGetIntegerv(ARRAY_BINDING,&binding); CHECK(binding==(GLint)buffer);
