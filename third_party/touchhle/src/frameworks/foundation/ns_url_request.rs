@@ -10,7 +10,7 @@ use crate::frameworks::foundation::ns_string::to_rust_string;
 use crate::objc::{
     autorelease, id, nil, objc_classes, release, ClassExports, HostObject, NSZonePtr,
 };
-use crate::{msg, msg_class, todo_objc_setter};
+use crate::{msg, msg_class};
 
 type NSURLRequestCachePolicy = NSUInteger;
 const NSURLRequestUseProtocolCachePolicy: NSURLRequestCachePolicy = 0;
@@ -115,6 +115,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)URL {
     env.objc.borrow::<NSURLRequestHostObject>(this).url
 }
+- (NSTimeInterval)timeoutInterval {
+    env.objc.borrow::<NSURLRequestHostObject>(this).timeout_interval
+}
+- (NSURLRequestCachePolicy)cachePolicy {
+    env.objc.borrow::<NSURLRequestHostObject>(this).cache_policy
+}
+- (id)HTTPMethod {
+    env.objc.borrow::<NSURLRequestHostObject>(this).http_method
+}
+- (id)allHTTPHeaderFields {
+    let fields = env.objc.borrow::<NSURLRequestHostObject>(this).http_header_fields;
+    let copy: id = msg![env; fields copy];
+    autorelease(env, copy)
+}
+- (id)valueForHTTPHeaderField:(id)field {
+    let fields = env.objc.borrow::<NSURLRequestHostObject>(this).http_header_fields;
+    let Some(key) = header_key(env, fields, field) else { return nil };
+    msg![env; fields objectForKey:key]
+}
 - (id)HTTPBody {
     env.objc.borrow::<NSURLRequestHostObject>(this).http_body
 }
@@ -140,7 +159,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation NSMutableURLRequest: NSURLRequest
 
 - (())setCachePolicy:(NSURLRequestCachePolicy)cache_policy {
-    todo_objc_setter!(this, cache_policy);
+    env.objc.borrow_mut::<NSURLRequestHostObject>(this).cache_policy = cache_policy;
+}
+
+- (())setTimeoutInterval:(NSTimeInterval)timeout_interval {
+    env.objc.borrow_mut::<NSURLRequestHostObject>(this).timeout_interval = timeout_interval;
 }
 
 - (())setHTTPMethod:(id)http_method { // NSString *
@@ -172,20 +195,44 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setValue:(id)value // NSString *
     forHTTPHeaderField:(id)field { // NSString *
-    log_dbg!("[(NSURLRequest*){:?} setValue:'{}' forHTTPHeaderField:'{}']", this, to_rust_string(env, value), to_rust_string(env, field));
-    let http_header_fields = env.objc.borrow_mut::<NSURLRequestHostObject>(this).http_header_fields;
-    () = msg![env; http_header_fields setObject:value forKey:field];
+    let fields = env.objc.borrow::<NSURLRequestHostObject>(this).http_header_fields;
+    let key = header_key(env, fields, field).unwrap_or(field);
+    if value == nil {
+        () = msg![env; fields removeObjectForKey:key];
+    } else {
+        let copy: id = msg![env; value copy];
+        () = msg![env; fields setObject:copy forKey:key];
+        release(env, copy);
+    }
 }
 
 - (())addValue:(id)value // NSString *
     forHTTPHeaderField:(id)field { // NSString *
-    log_dbg!("[(NSURLRequest*){:?} addValue:'{}' forHTTPHeaderField:'{}']", this, to_rust_string(env, value), to_rust_string(env, field));
-    let http_header_fields = env.objc.borrow_mut::<NSURLRequestHostObject>(this).http_header_fields;
-    let existing: id = msg![env; http_header_fields objectForKey:field];
-    assert_eq!(existing, nil); // TODO: append values with comma
-    () = msg![env; http_header_fields setObject:value forKey:field];
+    if value == nil { return; }
+    let existing: id = msg![env; this valueForHTTPHeaderField:field];
+    if existing == nil {
+        () = msg![env; this setValue:value forHTTPHeaderField:field];
+    } else {
+        let combined = format!("{},{}",to_rust_string(env,existing),to_rust_string(env,value));
+        let combined = ns_string::from_rust_string(env,combined);
+        () = msg![env; this setValue:combined forHTTPHeaderField:field];
+        release(env,combined);
+    }
 }
 
 @end
 
 };
+
+// Preserve the spelling used by the first setter, including in allHTTPHeaderFields.
+fn header_key(env: &mut crate::Environment, fields: id, field: id) -> Option<id> {
+    let keys: id = msg![env; fields allKeys];
+    let count: NSUInteger = msg![env; keys count];
+    let wanted = to_rust_string(env, field);
+    (0..count).find_map(|i| {
+        let key: id = msg![env; keys objectAtIndex:i];
+        to_rust_string(env, key)
+            .eq_ignore_ascii_case(&wanted)
+            .then_some(key)
+    })
+}

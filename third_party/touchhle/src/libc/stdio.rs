@@ -11,7 +11,7 @@ use super::posix_io::{
 };
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::fs::GuestPath;
-use crate::libc::errno::{get_errno, set_errno, EBUSY, EEXIST};
+use crate::libc::errno::{get_errno, set_errno, EBUSY, EEXIST, EINVAL};
 use crate::libc::string::strlen;
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr, SafeRead};
 use crate::Environment;
@@ -27,6 +27,7 @@ pub mod printf;
 
 const EOF: i32 = -1;
 
+#[derive(Default)]
 struct FILEHostObject {
     /// `ungetc()` implementation
     pushbacks: Vec<u8>,
@@ -45,6 +46,7 @@ unsafe impl SafeRead for FILE {}
 #[derive(Default)]
 pub struct State {
     file_streams: HashMap<MutPtr<FILE>, FILEHostObject>,
+    redirected_stdout: Option<MutPtr<FILE>>,
 }
 impl State {
     fn get_mut(env: &mut Environment) -> &mut Self {
@@ -60,14 +62,8 @@ impl State {
             && !self.file_streams.contains_key(&file_ptr)
         {
             // Special case, need to do a lazy creation of host object
-            self.file_streams.insert(
-                file_ptr,
-                FILEHostObject {
-                    pushbacks: Vec::new(),
-                    lock_count: 0,
-                    owning_thread: None,
-                },
-            );
+            self.file_streams
+                .insert(file_ptr, FILEHostObject::default());
         }
         self.file_streams.get_mut(&file_ptr).unwrap()
     }
@@ -116,19 +112,21 @@ fn _touchHLE_check_file_object_lock(env: &mut Environment, file_ptr: MutPtr<FILE
 #[allow(non_camel_case_types)]
 type fpos_t = off_t;
 
-fn fopen(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> MutPtr<FILE> {
+fn open_stream(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> i32 {
     // Some testing on macOS suggests Apple's implementation will just ignore
     // flags it doesn't know about, and unfortunately real-world apps seem to
     // rely on this, e.g. using "wt" to mean open for writing in text mode,
     // even though that's not a real flag. The one thing that is required is for
     // a known basic mode (r/w/a) to come first.
 
+    if filename.is_null() || mode.is_null() {
+        set_errno(env, EINVAL);
+        return -1;
+    }
     let mode = env.mem.cstr_at(mode);
     let [basic_mode @ (b'r' | b'w' | b'a'), flags @ ..] = mode else {
-        panic!(
-            "Unexpected or missing fopen() mode first character: {:?}",
-            mode.first()
-        );
+        set_errno(env, EINVAL);
+        return -1;
     };
     let mut plus = false;
     for &flag in flags {
@@ -152,21 +150,54 @@ fn fopen(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> M
         _ => unreachable!(),
     };
 
-    match posix_io::open_direct(env, filename, flags) {
+    posix_io::open_direct(env, filename, flags)
+}
+
+fn fopen(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> MutPtr<FILE> {
+    match open_stream(env, filename, mode) {
         -1 => Ptr::null(),
         fd => {
             let res = env.mem.alloc_and_write(FILE { fd });
             assert!(!State::get_mut(env).file_streams.contains_key(&res));
-            State::get_mut(env).file_streams.insert(
-                res,
-                FILEHostObject {
-                    pushbacks: Vec::new(),
-                    lock_count: 0,
-                    owning_thread: None,
-                },
-            );
+            State::get_mut(env)
+                .file_streams
+                .insert(res, FILEHostObject::default());
             res
         }
+    }
+}
+
+fn freopen(
+    env: &mut Environment,
+    filename: ConstPtr<u8>,
+    mode: ConstPtr<u8>,
+    stream: MutPtr<FILE>,
+) -> MutPtr<FILE> {
+    if stream.is_null() {
+        set_errno(env, EINVAL);
+        return Ptr::null();
+    }
+    _touchHLE_check_file_object_lock(env, stream);
+    let previous = env.mem.read(stream).fd;
+    // Keep the FILE pointer (including the one in __stdoutp) stable. Only
+    // redirect inside the guest file service, never the host's descriptors.
+    posix_io::close(env, previous);
+    let fd = open_stream(env, filename, mode);
+    env.mem.write(stream, FILE { fd });
+    let state = State::get_mut(env);
+    state
+        .file_streams
+        .get_mut(&stream)
+        .unwrap()
+        .pushbacks
+        .clear();
+    if previous == STDOUT_FILENO {
+        state.redirected_stdout = Some(stream);
+    }
+    if fd == -1 {
+        Ptr::null()
+    } else {
+        stream
     }
 }
 
@@ -253,19 +284,13 @@ fn fgetc(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
     }
 
     let buffer = env.mem.alloc(1);
-
-    match posix_io::read(env, fd, buffer, 1) {
-        -1 => EOF,
-        bytes_read => {
-            let bytes_read: GuestUSize = bytes_read.try_into().unwrap();
-            if bytes_read < 1 {
-                EOF
-            } else {
-                let buf: MutPtr<u8> = buffer.cast();
-                env.mem.read(buf) as i32
-            }
-        }
-    }
+    let result = if posix_io::read(env, fd, buffer, 1) == 1 {
+        i32::from(env.mem.read(buffer.cast::<u8>()))
+    } else {
+        EOF
+    };
+    env.mem.free(buffer);
+    result
 }
 
 fn getc(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
@@ -488,7 +513,11 @@ fn fclose(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
             fd
         );
     }
-    assert!(State::get_mut(env).file_streams.remove(&file_ptr).is_some());
+    let state = State::get_mut(env);
+    if state.redirected_stdout == Some(file_ptr) {
+        state.redirected_stdout = None;
+    }
+    assert!(state.file_streams.remove(&file_ptr).is_some());
 
     env.mem.free(file_ptr.cast());
 
@@ -577,6 +606,14 @@ fn puts(env: &mut Environment, s: ConstPtr<u8>) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
 
+    if let Some(stream) = env.libc_state.stdio.redirected_stdout {
+        let len = strlen(env, s);
+        return if fwrite(env, s.cast(), 1, len, stream) == len && putchar(env, b'\n') != EOF {
+            0
+        } else {
+            EOF
+        };
+    }
     let _ = std::io::stdout().write_all(env.mem.cstr_at(s));
     let _ = std::io::stdout().write_all(b"\n");
     // TODO: I/O error handling
@@ -588,8 +625,18 @@ fn putchar(env: &mut Environment, c: u8) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    let _ = std::io::stdout().write(std::slice::from_ref(&c));
-    0
+    if let Some(stream) = env.libc_state.stdio.redirected_stdout {
+        return if fputc(env, c.into(), stream) == 1 {
+            c.into()
+        } else {
+            EOF
+        };
+    }
+    if std::io::stdout().write_all(&[c]).is_ok() {
+        c.into()
+    } else {
+        EOF
+    }
 }
 
 fn remove(env: &mut Environment, path: ConstPtr<u8>) -> i32 {
@@ -758,6 +805,7 @@ pub const CONSTANTS: ConstantExports = &[
 pub const FUNCTIONS: FunctionExports = &[
     // Standard C functions
     export_c_func!(fopen(_, _)),
+    export_c_func!(freopen(_, _, _)),
     export_c_func!(fread(_, _, _, _)),
     export_c_func!(fgetc(_)),
     export_c_func!(getc(_)),

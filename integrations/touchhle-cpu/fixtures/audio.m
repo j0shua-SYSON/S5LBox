@@ -33,6 +33,14 @@ extern OSStatus AudioFileGetProperty(AudioFileID,UInt32,UInt32 *,void *);
 extern OSStatus AudioFileReadPackets(AudioFileID,bool,UInt32 *,AudioStreamPacketDescription *,int64_t,UInt32 *,void *);
 extern OSStatus AudioFileReadPacketData(AudioFileID,bool,UInt32 *,AudioStreamPacketDescription *,int64_t,UInt32 *,void *);
 extern OSStatus AudioFileClose(AudioFileID);
+typedef void *AudioFileStreamID;
+extern OSStatus AudioFileStreamOpen(void *,void (*)(void *,AudioFileStreamID,UInt32,UInt32 *),
+    void (*)(void *,UInt32,UInt32,const void *,AudioStreamPacketDescription *),UInt32,AudioFileStreamID *);
+extern OSStatus AudioFileStreamParseBytes(AudioFileStreamID,UInt32,const void *,UInt32);
+extern OSStatus AudioFileStreamGetPropertyInfo(AudioFileStreamID,UInt32,UInt32 *,unsigned char *);
+extern OSStatus AudioFileStreamGetProperty(AudioFileStreamID,UInt32,UInt32 *,void *);
+extern OSStatus AudioFileStreamSeek(AudioFileStreamID,int64_t,int64_t *,UInt32 *);
+extern OSStatus AudioFileStreamClose(AudioFileStreamID);
 extern OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *,void (*)(void *,AudioQueueRef,AudioQueueBufferRef),void *,void *,id,UInt32,AudioQueueRef *);
 extern OSStatus AudioQueueAllocateBufferWithPacketDescriptions(AudioQueueRef,UInt32,UInt32,AudioQueueBufferRef *);
 extern OSStatus AudioQueueEnqueueBuffer(AudioQueueRef,AudioQueueBufferRef,UInt32,const AudioStreamPacketDescription *);
@@ -108,6 +116,92 @@ static OSStatus callback_read(void *ctx,int64_t pos,UInt32 request,void *buffer,
     memcpy(buffer,c->data+pos,*actual);
     return c->mode==4 && pos+*actual==c->size ? eofErr : 0;
 }
+typedef struct {
+    AudioFileStreamID stream;
+    AudioStreamBasicDescription format;
+    const unsigned char *expected;
+    UInt32 size, bytes, packets, ready;
+    bool closeOnReady;
+} StreamTest;
+
+static void stream_property(void *opaque,AudioFileStreamID stream,UInt32 key,UInt32 *flags) {
+    StreamTest *test=opaque;
+    CHECK(stream==test->stream && flags && *flags==0);
+    *flags=1;
+    if (key==kAudioFilePropertyDataFormat) {
+        UInt32 size=0;
+        unsigned char writable[2]={1,0xee};
+        CHECK(AudioFileStreamGetPropertyInfo(stream,key,&size,writable)==0);
+        CHECK(size==sizeof(test->format) && !writable[0] && writable[1]==0xee);
+        UInt32 shortSize=2, untouched=42;
+        CHECK(AudioFileStreamGetProperty(stream,key,&shortSize,&untouched)!=0);
+        CHECK(shortSize==size && untouched==42);
+        CHECK(AudioFileStreamGetProperty(stream,key,&size,&test->format)==0);
+    } else if (key==0x72656479) {
+        UInt32 ready=0, size=sizeof(ready);
+        CHECK(AudioFileStreamGetProperty(stream,key,&size,&ready)==0 && ready==1);
+        CHECK(test->format.mSampleRate!=0);
+        test->ready++;
+        CHECK(AudioFileStreamParseBytes(stream,0,NULL,0)!=0);
+        if (test->closeOnReady) CHECK(AudioFileStreamClose(stream)==0);
+    }
+}
+static void stream_packets(void *opaque,UInt32 bytes,UInt32 packets,const void *data,
+                           AudioStreamPacketDescription *descriptions) {
+    StreamTest *test=opaque;
+    CHECK(test->ready==1 && !test->closeOnReady && bytes && packets);
+    if (test->bytes>test->size || bytes>test->size-test->bytes) { failures++; return; }
+    CHECK(memcmp(test->expected+test->bytes,data,bytes)==0);
+    if (test->format.mBytesPerPacket) {
+        CHECK(descriptions==NULL && bytes==packets*test->format.mBytesPerPacket);
+    } else {
+        CHECK(descriptions!=NULL);
+        UInt32 position=0;
+        for (UInt32 i=0;descriptions && i<packets;i++) {
+            CHECK(descriptions[i].mStartOffset==position);
+            CHECK(descriptions[i].mDataByteSize==(((i+test->packets)&1) ? 522u : 417u));
+            position+=descriptions[i].mDataByteSize;
+        }
+        CHECK(position==bytes);
+    }
+    test->bytes+=bytes;
+    test->packets+=packets;
+}
+
+static void stream_smoke(const unsigned char *mp3,UInt32 length) {
+    StreamTest test={.expected=mp3,.size=length};
+    CHECK(AudioFileStreamOpen(&test,stream_property,stream_packets,0,&test.stream)==0);
+    for (UInt32 pos=0;pos<length;pos+=959) {
+        UInt32 n=length-pos>959 ? 959 : length-pos;
+        CHECK(AudioFileStreamParseBytes(test.stream,n,mp3+pos,0)==0);
+    }
+    CHECK(test.bytes==length && test.packets==12 && test.ready==1);
+    CHECK(test.format.mFormatID==kAudioFormatMPEGLayer3 && test.format.mSampleRate==44100);
+    CHECK(AudioFileStreamClose(test.stream)==0);
+    CHECK(AudioFileStreamClose(test.stream)!=0);
+    // CAF with two complete silent IMA4 packets and a four-byte edit count.
+    unsigned char caf[68+68]={'c','a','f','f',0,1,0,0,'d','e','s','c',
+        0,0,0,0,0,0,0,32,0x40,0xd5,0x88,0x80,0,0,0,0,'i','m','a','4',
+        0,0,0,0,0,0,0,34,0,0,0,64,0,0,0,1,0,0,0,0,'d','a','t','a',
+        0,0,0,0,0,0,0,72,0,0,0,0};
+    test=(StreamTest){.expected=caf+68,.size=68};
+    CHECK(AudioFileStreamOpen(&test,stream_property,stream_packets,0,&test.stream)==0);
+    CHECK(AudioFileStreamParseBytes(test.stream,67,caf,0)==0 && test.ready==0);
+    CHECK(AudioFileStreamParseBytes(test.stream,18,caf+67,0)==0 && test.ready==1 && !test.bytes);
+    CHECK(AudioFileStreamParseBytes(test.stream,68,caf+68,1)==0);
+    CHECK(test.bytes==68 && test.packets==2 && test.format.mSampleRate==22050);
+    CHECK(test.format.mFormatID==0x696d6134 && test.format.mFramesPerPacket==64);
+    int64_t offset=-1;
+    UInt32 flags=0xff;
+    CHECK(AudioFileStreamSeek(test.stream,1,&offset,&flags)==0 && offset==34 && flags==0);
+    CHECK(AudioFileStreamSeek(test.stream,3,&offset,&flags)!=0);
+    CHECK(AudioFileStreamClose(test.stream)==0);
+    test=(StreamTest){.closeOnReady=true};
+    CHECK(AudioFileStreamOpen(&test,stream_property,stream_packets,0,&test.stream)==0);
+    CHECK(AudioFileStreamParseBytes(test.stream,sizeof(caf),caf,0)==0);
+    CHECK(test.ready==1 && test.packets==0);
+    CHECK(AudioFileStreamParseBytes(test.stream,1,caf,0)!=0);
+}
 int main(void) {
     setbuf(stdout, NULL);
     puts("AUDIO fixture entered");
@@ -124,6 +218,7 @@ int main(void) {
     CHECK([data writeToFile:path atomically:NO]);
     NSURL *url = [NSURL fileURLWithPath:path];
     ReadContext input={[data bytes],[data length],0,0};
+    stream_smoke(input.data,(UInt32)input.size);
     AudioFileID callback_file=NULL;
     for (int mode=0; mode<5; mode++) {
         input.mode=mode; input.reads=0; callback_file=(void *)1;

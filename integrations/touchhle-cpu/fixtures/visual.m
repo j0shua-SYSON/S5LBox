@@ -3084,6 +3084,17 @@ static unsigned binary_heap_smoke(void) {
 
 @interface NSURLRequest : NSObject
 + (id)requestWithURL:(id)url;
+- (double)timeoutInterval;
+- (unsigned)cachePolicy;
+- (id)HTTPMethod;
+- (id)allHTTPHeaderFields;
+- (id)valueForHTTPHeaderField:(id)key;
+@end
+@interface NSMutableURLRequest : NSURLRequest
+- (void)setTimeoutInterval:(double)timeout;
+- (void)setCachePolicy:(unsigned)policy;
+- (void)setValue:(id)value forHTTPHeaderField:(id)key;
+- (void)addValue:(id)value forHTTPHeaderField:(id)key;
 @end
 @interface UIWebView : UIView
 - (void)setDelegate:(id)delegate;
@@ -3156,6 +3167,17 @@ static unsigned document_smoke(void) {
     failures += ![[NSString stringWithContentsOfURL:url] isEqualToString:fileText];
     [fileText release];
     id request=[NSURLRequest requestWithURL:url];
+    NSMutableURLRequest *edit=[NSMutableURLRequest requestWithURL:url];
+    failures += [edit timeoutInterval]!=60 || [edit cachePolicy]!=0 || ![[edit HTTPMethod] isEqualToString:@"GET"];
+    [edit setTimeoutInterval:12.25]; [edit setCachePolicy:2];
+    failures += [edit timeoutInterval]!=12.25 || [edit cachePolicy]!=2;
+    [edit setValue:@"en" forHTTPHeaderField:@"Accept-Language"];
+    [edit addValue:@"fr" forHTTPHeaderField:@"ACCEPT-LANGUAGE"];
+    failures += ![[edit valueForHTTPHeaderField:@"accept-language"] isEqualToString:@"en,fr"];
+    NSDictionary *snapshot=[edit allHTTPHeaderFields];
+    [edit setValue:0 forHTTPHeaderField:@"Accept-language"];
+    failures += [edit valueForHTTPHeaderField:@"Accept-Language"]!=0;
+    failures += ![[snapshot objectForKey:@"Accept-Language"] isEqualToString:@"en,fr"];
     [web loadRequest:request];
     failures += [web request]!=request || [scroll contentOffset].y!=0 || [scroll contentSize].height>=tall;
     failures += ![fm removeItemAtPath:path error:0];
@@ -3888,6 +3910,34 @@ static unsigned positional_format_smoke(void) {
     printf("S5LBOX-HLE-POSITIONAL-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+typedef struct { void *base; unsigned size; int flags; } HLESignalStack;
+extern int sigaltstack(const HLESignalStack *,HLESignalStack *);
+static unsigned runtime_io_smoke(void) {
+    unsigned failures=0;
+    HLESignalStack stack={malloc(32768),32768,0}, previous={0}, current={0};
+    HLESignalStack small={stack.base,127,0}, disabled={0,0,4};
+    failures += sigaltstack(&stack,&previous)!=0 || previous.flags!=4;
+    failures += sigaltstack(&small,0)!=-1 || sigaltstack(0,&current)!=0;
+    failures += current.base!=stack.base || current.size!=stack.size || current.flags!=0;
+    failures += sigaltstack(&disabled,&previous)!=0 || previous.base!=stack.base;
+    failures += sigaltstack(0,&current)!=0 || current.flags!=4;
+    free(stack.base);
+    char path[1024];
+    snprintf(path,sizeof path,"%s/Documents/stream-test.txt",getenv("HOME"));
+    FILE *stream=fopen(path,"w+");
+    if (!stream) return failures+1;
+    failures += fprintf(stream,"word %d",34)!=7;
+    failures += freopen(path,"r",stream)!=stream;
+    failures += fgetc(stream)!='w' || ungetc('x',stream)==EOF;
+    failures += freopen(path,"a",stream)!=stream;
+    failures += fputs("!",stream)==EOF;
+    failures += freopen(path,"rb",stream)!=stream;
+    char check[9]={0};
+    failures += fread(check,1,8,stream)!=8 || memcmp(check,"word 34!",8)!=0;
+    failures += fclose(stream)!=0 || remove(path)!=0;
+    printf("S5LBOX-HLE-RUNTIME-IO %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned foundation_compat_smoke(void) {
     UIScreen *screen=[UIScreen mainScreen];
     UIScreenMode *mode=[screen currentMode];
@@ -3900,6 +3950,7 @@ static unsigned foundation_compat_smoke(void) {
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();
+    failures += runtime_io_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

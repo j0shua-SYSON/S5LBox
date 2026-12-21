@@ -702,7 +702,7 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
     UIActivityIndicatorView *_loadingIndicator;
     UICollectionView *_collection;
     CGFloat _layoutWidth;
-    BOOL _loading;
+    BOOL _loading, _returningFromApp;
 }
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title=@"Apps";
@@ -739,7 +739,16 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
         [_machineButton.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
     _collection.backgroundView=background;
 }
-- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self refreshApps]; }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // Offline apps have write access only to their own data.
+    // Keep the grid, search query and scroll position when the player closes.
+    if (_returningFromApp) {
+        _returningFromApp=NO;
+        return;
+    }
+    [self refreshApps];
+}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     if (_layoutWidth!=_collection.bounds.size.width) { _layoutWidth=_collection.bounds.size.width; [_collection.collectionViewLayout invalidateLayout]; }
@@ -894,6 +903,7 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
     HLERunViewController *run=[HLERunViewController new]; run.offline=YES;
     run.instanceID=_instanceID; run.appIdentifier=app.identifier; run.appName=app.name;
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:run]; nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    _returningFromApp=YES;
     [self presentViewController:nav animated:YES completion:nil];
 }
 - (void)confirmClearCache:(VMGuestApplication *)app profile:(NSString *)identifier {

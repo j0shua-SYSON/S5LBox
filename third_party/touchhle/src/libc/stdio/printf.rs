@@ -691,6 +691,9 @@ fn vasprintf(
 }
 
 fn vprintf(env: &mut Environment, format: ConstPtr<u8>, arg: VaList) -> i32 {
+    if let Some(stream) = env.libc_state.stdio.redirected_stdout {
+        return vfprintf(env, stream, format, arg);
+    }
     // TODO: handle errno properly
     set_errno(env, 0);
 
@@ -910,19 +913,7 @@ fn vswprintf(
 }
 
 fn printf(env: &mut Environment, format: ConstPtr<u8>, args: DotDotDot) -> i32 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    log_dbg!(
-        "printf({:?} ({:?}), ...)",
-        format,
-        env.mem.cstr_at_utf8(format)
-    );
-
-    let res = printf_inner::<false, _>(env, |mem, idx| mem.read(format + idx), args.start());
-    // TODO: I/O error handling
-    let _ = std::io::stdout().write_all(&res);
-    res.len().try_into().unwrap()
+    vprintf(env, format, args.start())
 }
 
 // TODO: more printf variants
@@ -1434,8 +1425,10 @@ fn vfprintf(env: &mut Environment, stream: MutPtr<FILE>, format: ConstPtr<u8>, a
                 res.len() as GuestUSize,
                 stream,
             );
-            assert_eq!(result, res.len() as GuestUSize);
             env.mem.free(buf.cast());
+            if result != res.len() as GuestUSize {
+                return EOF;
+            }
         }
     }
     res.len().try_into().unwrap()
