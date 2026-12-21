@@ -477,6 +477,47 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_pmu_first_read(void) {
+    const uint32_t base = S5L8920_I2C_BASE;
+    arm_bus_t *b = &guest.bus;
+    s5l8920_i2c_t *i = &guest.board.i2c[0];
+    n88_options_t options = {.pmu0 = {.mode = N88_PMU0_SAMPLE}};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    options.sensors = true;
+    for (unsigned n = 0; n < 2; ++n) {
+        options.pmu0.sample = n ? 0xff : 0;
+        CHECK(n88_handoff_init(&guest, tree, used, &options));
+        b->write32(b->ctx, S5L8920_VIC_BASE + 0x10, 1u << S5L8920_I2C0_IRQ);
+        CHECK(!sensor_request(0x74, 0, -1) && !wait_for_sensor(2160, N88_TICK_OK));
+        CHECK(guest.pmu0_sequence == 1 && !i->active && guest.board.cpu.irq_line);
+        CHECK(b->read32(b->ctx, base + 0x20) == options.pmu0.sample);
+        b->write32(b->ctx, base + 12, 0x10);
+        CHECK(!sensor_request(0x74, 0, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+        CHECK(i->active && !i->rx_count && !i->status && !guest.board.cpu.irq_line);
+        CHECK(guest.pmu0_sequence == 1 && i->sequence == 2);
+        n88_handoff_free(&guest);
+    }
+    options.pmu0.mode = N88_PMU0_PENDING;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    options.pmu0.sample = 0;
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!sensor_request(0x74, 0, -1) && !wait_for_sensor(2160, N88_TICK_OK));
+    for (unsigned t = 0; t < 1000; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(guest.pmu0_sequence == 1 && i->active && !i->rx_count && !i->status);
+    CHECK(!guest.board.cpu.irq_line && guest.board.timebase_ticks == 3161);
+    n88_handoff_free(&guest);
+    options.pmu0.mode = N88_PMU0_SAMPLE;
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!sensor_request(0x74, 1, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+    CHECK(!guest.pmu0_sequence && i->active && !i->rx_count && !i->status);
+    n88_handoff_free(&guest);
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!sensor_request(0x74, 0, 4) && !wait_for_sensor(1620, N88_TICK_I2C0));
+    CHECK(!guest.pmu0_sequence && i->active && !i->status);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_nand_guards(void) {
     static const uint8_t empty_iboot[N88_IBOOT_SIZE], empty_llb[N88_LLB_SIZE];
     const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
@@ -801,6 +842,7 @@ int main(void) {
     CHECK(!test_dart());
     CHECK(!test_spi0());
     CHECK(!test_sensors());
+    CHECK(!test_pmu_first_read());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());

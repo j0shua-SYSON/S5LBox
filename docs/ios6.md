@@ -3209,6 +3209,23 @@ command. The application processor is waiting for an I2C0 byte from
 address `0x74`, register zero. This stage supplies no page, spare,
 ready-status or ECC data.
 
+## First N88 power-management read
+
+`--pmu-reg0 pending` or `--pmu-reg0 N` requires `--i2c0-sensors`.
+Omitting it retains the normal stop at the first unsupported transfer.
+The option only covers a single one-byte register-zero read at address
+`0x74` after its 400 kHz bus time. With `pending` the controller keeps
+the transaction active, with no receive data or completion interrupt.
+Other devices can continue. A decimal byte from 0 through 255 supplies
+one external sample through the ordinary controller completion path.
+Another request needs a new owner. No value is inferred for the device
+at power-on, and the sample is independent of the emulated chip revision.
+
+With both cold flash controllers selected, the IOP reaches a byte read
+of SDHC reset at `0x8000002f` even when this transfer remains pending.
+In separate host runs with samples 0 and 4 the IOP reaches the same
+register after the controller accepts the supplied byte.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

@@ -27,6 +27,13 @@ typedef struct {
     arm_status_t status;
 } n88_iop_t;
 
+/* Register 00 has no inferred power-on value. A caller can supply
+ * exactly one sample or explicitly keep the first read pending. */
+typedef struct {
+    enum { N88_PMU0_GUARDED, N88_PMU0_PENDING, N88_PMU0_SAMPLE } mode;
+    uint8_t sample;
+} n88_pmu0_t;
+
 typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
@@ -43,6 +50,8 @@ typedef struct {
     lis331dl_t accelerometer;
     ak8973_t compass;
     uint64_t i2c0_sequence, i2c0_remaining;
+    n88_pmu0_t pmu0;
+    uint64_t pmu0_sequence;
     uint64_t accel_transfers, compass_transfers, address_nacks;
     uint8_t unprepared[N88_TREE_CAPACITY];
     uint32_t blocked_address;
@@ -69,6 +78,7 @@ typedef struct {
     bool empty_config;
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
+    n88_pmu0_t pmu0;
     bool zero_backlight;
     bool no_device_keys; /* All hardware key slots unavailable. */
     bool nand_ordinary; /* Selected unchanged fields after non-toggle, non-PPN publication. */
