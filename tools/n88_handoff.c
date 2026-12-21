@@ -380,6 +380,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         (options && options->llb &&
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
+        (options && options->no_device_keys &&
+         !s5l8920_aes_key_disable_configure(&g->board, UINT16_MAX)) ||
         (options && options->audio_routes &&
          !n88_llb_audio_init(&g->board, options->llb, &a8, &g->audio_steps)) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||

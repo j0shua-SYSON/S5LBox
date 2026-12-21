@@ -477,6 +477,27 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_unavailable_slots(void) {
+    const n88_options_t options = {.no_device_keys = true};
+    s5l8920_t *m = &guest.board;
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!m->aes_key_disable.configured);
+    n88_handoff_free(&guest);
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(m->aes_key_disable.configured && m->aes_key_disable.value == UINT16_MAX);
+    CHECK(!m->cdma && !m->clock_gate[S5L8920_CDMA_GATE].configured);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_CDMA_GATE, 15));
+    arm_bus_t *b = &guest.bus;
+    CHECK(b->read32(b->ctx, S5L8920_AES_KEY_DISABLE) == UINT16_MAX);
+    b->write32(b->ctx, S5L8920_AES_KEY_DISABLE, 1);
+    CHECK(b->read32(b->ctx, S5L8920_AES_KEY_DISABLE) == UINT16_MAX);
+    CHECK(!arm_bus_access_failed(b) && !m->cpu.cycles);
+    CHECK(s5l8920_reset(m) && m->aes_key_disable.value == UINT16_MAX);
+    n88_handoff_free(&guest);
+    CHECK(!m->aes_key_disable.configured);
+    return 0;
+}
+
 static int test_audio_guards(void) {
     static const uint8_t empty[N88_LLB_SIZE];
     const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
@@ -673,6 +694,7 @@ int main(void) {
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());
     CHECK(!test_audio_guards());
+    CHECK(!test_unavailable_slots());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.

@@ -78,3 +78,6 @@ expect_failure("10B500 kernel" ${args} 1 --swi-idle --llb-clocks b "${unknown}" 
 expect_failure("Usage" ${args} 1 --llb-audio "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --llb-audio --llb-clocks b --llb-audio "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --llb-audio --llb-clocks b "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --no-device-keys "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --no-device-keys --llb-clocks a --no-device-keys "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --no-device-keys --llb-clocks a "${unknown}" "${unknown}")

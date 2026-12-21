@@ -3104,6 +3104,20 @@ request and programs three NCO words before reaching a read of
 earlier stop at `0x84304000`. These observations cover controller setup
 only. The test neither supplies a codec nor consumes a sample.
 
+## Unavailable device key slots
+
+`--no-device-keys` requires `--llb-clocks`. It starts the existing
+one-way hardware key-disable latch at `0xffff`, so every slot is disabled.
+This is an explicit test configuration for a host without device keys.
+No hardware secret, cryptographic operation or DMA completion is supplied.
+The gated register remains inaccessible if the option is omitted.
+
+With the preceding audio setup and other recorded inputs the next
+unhandled access is the I/O processor reset write at `0xbf100130`.
+The guest has read another 380 bytes from the selected NOR bank by then.
+These observations establish no physical key state or storage access
+beyond the modeled flash reads.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

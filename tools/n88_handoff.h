@@ -57,6 +57,7 @@ typedef struct {
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     bool zero_backlight;
+    bool no_device_keys; /* All hardware key slots unavailable. */
     bool audio_routes; /* Original LLB setup with three AudioComplex channels. */
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];

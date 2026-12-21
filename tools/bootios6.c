@@ -186,6 +186,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->zero_backlight = true;
         } else if (!strcmp(argv[i], "--iboot-dsim") && !paths->dsim) {
             paths->dsim = true;
+        } else if (!strcmp(argv[i], "--no-device-keys") && !options->no_device_keys) {
+            options->no_device_keys = true;
         } else if (!strcmp(argv[i], "--llb-audio") && !options->audio_routes) {
             options->audio_routes = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
@@ -212,7 +214,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            (!paths->dsim || (paths->iboot && paths->llb)) &&
            (!paths->readback || paths->dsim) &&
-           ((!paths->swi && !options->audio_routes) || paths->llb) &&
+           ((!paths->swi && !options->audio_routes && !options->no_device_keys) || paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
@@ -225,6 +227,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
+              "[--no-device-keys] "
               "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -386,6 +389,8 @@ int main(int argc, char **argv) {
     if (options.audio_routes)
         printf("LLB AudioComplex setup %u instructions, inferred three-channel request, "
                "I2S sources 1/3/5, no active streams\n", guest.audio_steps);
+    if (options.no_device_keys)
+        puts("All hardware key slots unavailable, explicit disable mask ffff");
     int result = run(&guest, steps);
     if (options.audio_routes)
         printf("AudioComplex request=%02x slots=%02x gate=%08" PRIx32 "\n",
