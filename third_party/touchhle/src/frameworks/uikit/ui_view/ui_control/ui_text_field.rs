@@ -319,7 +319,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)canBecomeFirstResponder {
-    msg![env; this isEditable]
+    msg![env; this isEnabled]
 }
 
 - (bool)becomeFirstResponder {
