@@ -3087,6 +3087,23 @@ transfer, interrupt, sample clock or playback follows from this request.
 Missing configuration, malformed requests and unsupported endpoints
 continue to stop the accessing CPU.
 
+## Loader programming before audio discovery
+
+`bootios6 --llb-audio` requires `--llb-clocks` and the verified N88 LLB.
+The host checks the two AudioComplex ranges and all three DMA descriptors
+in the device tree. It invokes the original leaf at `0x84009888` with the
+return address of the call at `0x84008174`. That call is isolated from
+the clock setup. Only its expected register writes reach the board.
+
+The leaf executes 27 instructions, disables the NCO, requests the three
+channels, routes sources 1, 3 and 5, and clears slot 3. The application
+processor then runs the kernel with these requests on the same board.
+With the earlier panel and SWI inputs, the kernel makes its own channel
+request and programs three NCO words before reaching a read of
+`0x87800000` at `0x808a2374`. Leaving the option off preserves the
+earlier stop at `0x84304000`. These observations cover controller setup
+only. The test neither supplies a codec nor consumes a sample.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

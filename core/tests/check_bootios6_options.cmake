@@ -75,3 +75,6 @@ expect_failure("10B500 kernel" ${args} 1 --pinot-id f ${panel_args} "${unknown}"
 expect_failure("Usage" ${args} 1 --swi-idle "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --swi-idle --llb-clocks b --swi-idle "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --swi-idle --llb-clocks b "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --llb-audio "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --llb-audio --llb-clocks b --llb-audio "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --llb-audio --llb-clocks b "${unknown}" "${unknown}")

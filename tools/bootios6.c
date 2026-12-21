@@ -186,6 +186,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->zero_backlight = true;
         } else if (!strcmp(argv[i], "--iboot-dsim") && !paths->dsim) {
             paths->dsim = true;
+        } else if (!strcmp(argv[i], "--llb-audio") && !options->audio_routes) {
+            options->audio_routes = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
             paths->swi = true;
         } else if (!strcmp(argv[i], "--spi0-sst") && !paths->spi0) {
@@ -210,7 +212,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            (!paths->dsim || (paths->iboot && paths->llb)) &&
            (!paths->readback || paths->dsim) &&
-           (!paths->swi || paths->llb) &&
+           ((!paths->swi && !options->audio_routes) || paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
@@ -222,7 +224,7 @@ int main(int argc, char **argv) {
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
-              "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
+              "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
               "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -381,7 +383,15 @@ int main(int argc, char **argv) {
                guest.display.panel_steps, guest.display.packets, guest.display.replies);
     if (paths.swi)
         puts("SWI powered idle 0/0, 24 MHz source, 77 divided cycles, no receiver");
+    if (options.audio_routes)
+        printf("LLB AudioComplex setup %u instructions, inferred three-channel request, "
+               "I2S sources 1/3/5, no active streams\n", guest.audio_steps);
     int result = run(&guest, steps);
+    if (options.audio_routes)
+        printf("AudioComplex request=%02x slots=%02x gate=%08" PRIx32 "\n",
+               (unsigned)guest.board.audio_routing.requested,
+               (unsigned)guest.board.audio_routing.programmed,
+               guest.board.clock_gate[S5L8920_AUDIO_GATE].value);
     if (paths.swi)
         printf("SWI programmed=%02x control=%08" PRIx32 " delay=%08" PRIx32
                " sequence=%" PRIu64 " pending=%u remaining=%" PRIu32 "\n",

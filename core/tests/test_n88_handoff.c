@@ -477,6 +477,26 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_audio_guards(void) {
+    static const uint8_t empty[N88_LLB_SIZE];
+    const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
+    const n88_options_t options = {.audio_routes = true};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.board.audio_routing.channels);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    unsigned steps = 19;
+    s5l8920_t *m = &guest.board;
+    CHECK(!n88_llb_audio_init(m, empty, &config, &steps));
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_AUDIO_GATE, 15));
+    CHECK(s5l8920_audio_configure_routes(m, 3));
+    CHECK(!n88_llb_audio_init(m, NULL, &config, &steps));
+    CHECK(!n88_llb_audio_init(m, empty, &config, &steps));
+    CHECK(steps == 19 && !m->audio_routing.requested && !m->audio_routing.programmed);
+    CHECK(!m->audio_nco.programmed && !m->bus_failure.reason && !m->cpu.cycles);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_swi(void) {
     CHECK(!n88_swi_attach(NULL));
     CHECK(n88_handoff_init(&guest, tree, used, NULL));
@@ -652,6 +672,7 @@ int main(void) {
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());
+    CHECK(!test_audio_guards());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.

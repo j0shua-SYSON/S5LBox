@@ -21,6 +21,7 @@ typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
     n88_clock_report_t clocks;
+    unsigned audio_steps;
     n88_display_t display;
     s5l8920_swi_t swi;
     sst25vf080b_t spi0_flash;
@@ -56,6 +57,7 @@ typedef struct {
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     bool zero_backlight;
+    bool audio_routes; /* Original LLB setup with three AudioComplex channels. */
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */

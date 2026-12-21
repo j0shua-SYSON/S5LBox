@@ -17,7 +17,8 @@ typedef struct {
     const uint8_t *image;
     uint8_t state[0x8c];
     uint8_t stack[1024];
-    bool refused;
+    bool refused, audio;
+    unsigned audio_writes;
     unsigned gate_writes, selector_writes, pll_writes, pll_reads, refresh_writes;
 } clock_call_t;
 
@@ -41,6 +42,10 @@ static bool failed(void *context) {
 static uint32_t read_value(void *context, uint32_t address, unsigned n) {
     clock_call_t *c = context;
     if (failed(c)) return 0;
+    if (c->audio && !within(address, n, IMAGE + 0x9888, 0x4a)) {
+        c->refused = true;
+        return 0;
+    }
     const uint8_t *p = writable(c, address, n);
     if (!p && within(address, n, IMAGE, N88_LLB_SIZE)) p = c->image + (address - IMAGE);
     if (p) {
@@ -62,6 +67,17 @@ static uint32_t read_value(void *context, uint32_t address, unsigned n) {
 static void write_value(void *context, uint32_t address, unsigned n, uint32_t value) {
     clock_call_t *c = context;
     if (failed(c)) return;
+    if (c->audio) {
+        if (n != 4 || (address & 3) ||
+            (address != S5L8920_AUDIO_NCO_BASE && address != S5L8920_AUDIO_AHB_REQUEST &&
+             !within(address, n, S5L8920_AUDIO_APB_BASE, 16))) {
+            c->refused = true;
+            return;
+        }
+        c->board->bus.write32(c->board->bus.ctx, address, value);
+        if (!failed(c)) ++c->audio_writes;
+        return;
+    }
     uint8_t *p = writable(c, address, n);
     if (p) {
         for (unsigned i = 0; i < n; ++i) p[i] = (uint8_t)(value >> (8 * i));
@@ -156,4 +172,34 @@ bool n88_llb_clock_init(s5l8920_t *board, const uint8_t *image,
     for (unsigned i = 0; i < 28; ++i)
         report->hz[i] = read_value(&call, CLOCK_STATE + 0x1c + 4 * i, 4);
     return !failed(&call);
+}
+
+bool n88_llb_audio_init(s5l8920_t *board, const uint8_t *image,
+                        const arm_a8_config_t *config, unsigned *steps) {
+    if (!board || !board->ram || !image || !config || !steps ||
+        board->audio_routing.channels != 3 || board->audio_routing.requested ||
+        board->audio_nco.programmed) return false;
+    clock_call_t call = {.board = board, .image = image, .audio = true};
+    arm_bus_t bus = {
+        .ctx = &call, .read8 = read8, .read16 = read16, .read32 = read32,
+        .write8 = write8, .write16 = write16, .write32 = write32,
+        .access_failed = failed
+    };
+    arm_cpu_t *cpu = calloc(1, sizeof *cpu);
+    if (!cpu) return false;
+    /* Direct call from 0x84008174. This leaf writes NCO control, the
+     * shared channel request and all four route slots, then returns. */
+    unsigned count = 0;
+    bool done = invoke(&call, cpu, &bus, config, IMAGE + 0x9888, IMAGE + 0x8178, 0, &count);
+    free(cpu);
+    if (!done || call.audio_writes != 6 || board->audio_routing.programmed != 15 ||
+        board->audio_routing.requested != 7 || board->audio_nco.programmed != 1 ||
+        board->audio_nco.control) return false;
+    for (unsigned slot = 0; slot < 3; ++slot) {
+        s5l8920_audio_route_t r;
+        if (!s5l8920_audio_requested_route(board, slot, &r) || r.source != 2 * slot + 1 ||
+            r.fifo_address != 0x84500000u + slot * 0x1004u) return false;
+    }
+    *steps = count;
+    return true;
 }

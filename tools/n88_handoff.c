@@ -85,6 +85,19 @@ static bool configure_resources(n88_handoff_t *g, const dt_t *dt, const dt_node_
 /* Nominal rates calculated by the N88 iBoot clock reader from the
  * matching iBSS PLL and divider configuration with a 24 MHz reference.
  * Its updater copies only the first 28 of the 32 property words. */
+static bool audio_channels(const dt_t *dt, const dt_node_t *audio) {
+    const uint8_t *p;
+    uint32_t n;
+    if (dt_property(dt, audio, "reg", &p, &n) != DT_OK || n != 16 ||
+        get32(p) != 0x4300000 || get32(p + 4) != 0x5000 ||
+        get32(p + 8) != 0x4400000 || get32(p + 12) != 0x1000 ||
+        dt_property(dt, audio, "dma-channels", &p, &n) != DT_OK || n != 48) return false;
+    for (unsigned i = 0; i < 3; ++i, p += 16)
+        if (get32(p) != 0x15 + i || get32(p + 4) != 0x84000000u + 4 * i ||
+            get32(p + 8) != 0x40002 || get32(p + 12)) return false;
+    return true;
+}
+
 static bool configure_io(n88_handoff_t *g, const dt_t *dt, const dt_node_t *root,
                          const n88_options_t *options) {
     static const uint32_t rates[] = {
@@ -99,6 +112,8 @@ static bool configure_io(n88_handoff_t *g, const dt_t *dt, const dt_node_t *root
     dt_node_t io, audio;
     if (dt_child(dt, root, "arm-io", &io) != DT_OK ||
         dt_child(dt, &io, "audio-complex", &audio) != DT_OK) return false;
+    if (options && options->audio_routes && (!options->llb || !audio_channels(dt, &audio) ||
+        !s5l8920_audio_configure_routes(&g->board, 3))) return false;
     uint8_t *array = prepare_prefix(g, dt, &io, "clock-frequencies", 128, sizeof rates);
     uint8_t *usb = prepare(g, dt, &io, "usbphy-frequency", 4);
     uint8_t *ref = prepare(g, dt, &audio, "ncoref-frequency", 4);
@@ -365,6 +380,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         (options && options->llb &&
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
+        (options && options->audio_routes &&
+         !n88_llb_audio_init(&g->board, options->llb, &a8, &g->audio_steps)) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         (options && options->dart && !configure_dart(&g->board, options->dart)) ||
         (options && options->sensors && !configure_sensors(g)) ||

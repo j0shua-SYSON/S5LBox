@@ -20,4 +20,8 @@ typedef struct {
  * No firmware or scratch storage is retained. Discard the board on failure. */
 bool n88_llb_clock_init(s5l8920_t *board, const uint8_t *image,
                         const arm_a8_config_t *config, n88_clock_report_t *report);
+/* Execute the corresponding audio setup after the gate and route
+ * configuration are available. On failure discard the board. */
+bool n88_llb_audio_init(s5l8920_t *board, const uint8_t *image,
+                        const arm_a8_config_t *config, unsigned *steps);
 #endif
