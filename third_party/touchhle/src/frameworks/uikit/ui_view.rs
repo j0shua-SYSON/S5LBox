@@ -72,6 +72,7 @@ pub struct State {
     pub(super) views: Vec<id>,
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
+    pub animations_disabled: bool,
 }
 
 pub(super) struct UIViewHostObject {
@@ -116,6 +117,7 @@ struct UIViewAnimationDelegateHostObject {
     total_animation_count: u32,
     started_animation_count: u32,
     finished_animation_count: u32,
+    interrupted: bool,
 }
 impl HostObject for UIViewAnimationDelegateHostObject {}
 
@@ -158,6 +160,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (Class)layerClass {
     env.objc.get_known_class("CALayer", &mut env.mem)
+}
+
++ (bool)areAnimationsEnabled {
+    !env.framework_state.uikit.ui_view.animations_disabled
+}
+
++ (())setAnimationsEnabled:(bool)enabled {
+    env.framework_state.uikit.ui_view.animations_disabled = !enabled;
 }
 
 + (())setAnimationDuration:(NSTimeInterval)duration {
@@ -249,6 +259,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     // TODO: What if there's interleaved UIView animations and CATransactions?
     let animations = ca_transaction::ThreadLocalState::get_current_transaction(env).unwrap().get_animations();
+    let mut immediate_delegate = nil;
 
     let delegate: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationDelegate))];
     if animations.is_empty() && delegate == nil {
@@ -281,13 +292,15 @@ pub const CLASSES: ClassExports = objc_classes! {
                 let did_stop_selector = env.objc.lookup_selector(&did_stop_selector).unwrap();
                 () = msg![env; animation_delegate setDidStopSelector:did_stop_selector];
             }
-            let total_animation_count = animations.len() as u32;
+            // A disabled or empty block has one immediate completion.
+            let total_animation_count = animations.len().max(1) as u32;
             () = msg![env; animation_delegate setTotalAnimationCount:total_animation_count];
             animation_delegate
         };
         let delay: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationDelay))];
         let repeat_count: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationRepeatCount))];
         let repeat_autoreverses: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationRepeatAutoreverses))];
+        let immediate = animations.is_empty();
         for (layer, animation) in animations {
             log_dbg!("[UIView commitAnimations] adding animation {:?} to layer {:?}", animation, layer);
             () = msg![env; animation setDelegate:animation_delegate];
@@ -307,11 +320,23 @@ pub const CLASSES: ClassExports = objc_classes! {
                 () = msg![env; animation setAutoreverses:repeat_autoreverses];
             }
         }
+        if immediate {
+            immediate_delegate = animation_delegate;
+        } else {
+            // CAAnimation retains its delegate.
+            release(env, animation_delegate);
+        }
     }
 
     () = msg_class![env; CATransaction commit];
 
     env.framework_state.uikit.ui_view.animation_block_count -= 1;
+    // A callback may start another animation. Pop the old transaction first.
+    if immediate_delegate != nil {
+        () = msg![env; immediate_delegate animationDidStart:nil];
+        () = msg![env; immediate_delegate animationDidStop:nil finished:true];
+        release(env, immediate_delegate);
+    }
 }
 
 // TODO: accessors etc
@@ -1024,15 +1049,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())animationDidStop:(id)animation // CAAnimation*
               finished:(bool)finished {
-    assert!(finished);
     let host_object = env.objc.borrow_mut::<UIViewAnimationDelegateHostObject>(this);
+    host_object.interrupted |= !finished;
     let finished_animation_count = host_object.finished_animation_count;
-    let new_finished_animation_count = finished_animation_count + finished as u32;
+    let new_finished_animation_count = finished_animation_count + 1;
     log_dbg!("[(_touchHLE_UIView_AnimationDelegate*){:?} animationDidStop:{:?} finished:{}] finished_animation_count {} -> {}", this, animation, finished, finished_animation_count, new_finished_animation_count);
     env.objc.borrow_mut::<UIViewAnimationDelegateHostObject>(this).finished_animation_count = new_finished_animation_count;
     let UIViewAnimationDelegateHostObject {
         total_animation_count,
         finished_animation_count,
+        interrupted,
         delegate,
         did_stop_selector,
         context,
@@ -1041,7 +1067,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = *env.objc.borrow::<UIViewAnimationDelegateHostObject>(this);
     if finished_animation_count == total_animation_count && delegate != nil && did_stop_selector.is_some() {
         let did_stop_selector = did_stop_selector.unwrap();
-        let finished: id = msg_class![env; NSNumber numberWithBool:finished];
+        let finished: id = msg_class![env; NSNumber numberWithBool:(!interrupted)];
         log_dbg!("Notifying delegate {:?} {:?} {} with args {:?}, {:?}, {:?}", delegate, did_stop_selector, did_stop_selector.as_str(&env.mem), animation_id, finished, context);
         () = msg_send(env, (delegate, did_stop_selector, animation_id, finished, context));
     }

@@ -23,16 +23,36 @@ use crate::frameworks::uikit::ui_device::{
     UIDeviceOrientationPortraitUpsideDown,
 };
 use crate::objc::{id, msg, msg_class, msg_super, nil, objc_classes, ClassExports};
+use std::collections::HashMap;
+
+const NORMAL: f32 = 0.0;
+const STATUS_BAR: f32 = 1000.0;
+pub(super) const ALERT: f32 = 2000.0;
 
 #[derive(Default)]
 pub struct State {
-    /// List of visible windows for internal purposes. Non-retaining!
+    /// All windows, back to front. Non-retaining.
     ///
     /// This is public because Core Animation also uses it.
     pub windows: Vec<id>,
+    levels: HashMap<id, f32>,
     /// The most recent window which received `makeKeyAndVisible` message.
     /// Non-retaining!
     pub key_window: Option<id>,
+}
+
+impl State {
+    fn level(&self, window: id) -> f32 {
+        self.levels.get(&window).copied().unwrap_or(NORMAL)
+    }
+
+    /// Drawing, hit testing and UIApplication.windows share this ordering.
+    fn bring_forward(&mut self, window: id) {
+        let level = self.level(window);
+        self.windows.retain(|&other| other != window);
+        let index = self.windows.partition_point(|&other| self.level(other) <= level);
+        self.windows.insert(index, window);
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -50,13 +70,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // a notification.
     () = msg_super![env; this setHidden:true];
 
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    list.push(this);
-    log_dbg!(
-        "New window: {:?}. New list of all windows: {:?}",
-        this,
-        list,
-    );
+    env.framework_state.uikit.ui_view.ui_window.bring_forward(this);
 
     this
 }
@@ -69,13 +83,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // a notification.
     () = msg_super![env; this setHidden:true];
 
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    list.push(this);
-    log_dbg!(
-        "New window: {:?}. New list of all windows: {:?}",
-        this,
-        list,
-    );
+    env.framework_state.uikit.ui_view.ui_window.bring_forward(this);
 
     this
 }
@@ -86,15 +94,22 @@ pub const CLASSES: ClassExports = objc_classes! {
             env.framework_state.uikit.ui_view.ui_window.key_window = None;
         }
     }
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    let idx = list.iter().position(|&w| w == this).unwrap();
-    list.remove(idx);
-    log_dbg!(
-        "Deallocating window {:?}. New list of all windows: {:?}",
-        this,
-        list,
-    );
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    state.windows.retain(|&window| window != this);
+    state.levels.remove(&this);
     msg_super![env; this dealloc]
+}
+
+- (f32)windowLevel {
+    env.framework_state.uikit.ui_view.ui_window.level(this)
+}
+
+- (())setWindowLevel:(f32)level {
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    if level.is_finite() && state.level(this) != level {
+        state.levels.insert(this, level);
+        if state.windows.contains(&this) { state.bring_forward(this); }
+    }
 }
 
 - (())setHidden:(bool)is_hidden {
@@ -125,7 +140,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: We don't currently have send any non-touch events to windows,
     // so there's no meaning in it yet.
 
-    // FIXME: This should also bump the window to the top of the list.
+    env.framework_state.uikit.ui_view.ui_window.bring_forward(this);
 
     () = msg![env; this makeKeyWindow];
 
@@ -260,6 +275,15 @@ pub const UIKeyboardDidHideNotification: &str = "UIKeyboardDidHideNotification";
 pub const UIKeyboardBoundsUserInfoKey: &str = "UIKeyboardBoundsUserInfoKey";
 
 pub const CONSTANTS: ConstantExports = &[
+    ("_UIWindowLevelNormal", HostConstant::Custom(|env| {
+        env.mem.alloc_and_write(NORMAL).cast_void().cast_const()
+    })),
+    ("_UIWindowLevelStatusBar", HostConstant::Custom(|env| {
+        env.mem.alloc_and_write(STATUS_BAR).cast_void().cast_const()
+    })),
+    ("_UIWindowLevelAlert", HostConstant::Custom(|env| {
+        env.mem.alloc_and_write(ALERT).cast_void().cast_const()
+    })),
     (
         "_UIWindowDidBecomeKeyNotification",
         HostConstant::NSString(UIWindowDidBecomeKeyNotification),

@@ -242,6 +242,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, array_imm)
 }
 
+- (id)sortedArrayUsingSelector:(SEL)comparator {
+    // NSMutableArray inherits this nonmutating operation from NSArray.
+    let array: id = msg![env; this mutableCopy];
+    () = msg![env; array sortUsingSelector:comparator];
+    let result: id = msg![env; array copy];
+    release(env, array);
+    autorelease(env, result)
+}
+
 - (id)sortedArrayUsingDescriptors:(id)descriptors {
     let array: id = msg![env; this mutableCopy];
     () = msg![env; array sortUsingDescriptors:descriptors];
@@ -495,12 +504,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     let res = from_vec(env, tmp);
     autorelease(env, res)
-}
-
-- (id)sortedArrayUsingSelector:(SEL)comparator {
-    let new = msg![env; this mutableCopy];
-    () = msg![env; new sortUsingSelector:comparator];
-    autorelease(env, new)
 }
 
 @end

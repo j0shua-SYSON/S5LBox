@@ -37,6 +37,8 @@ extern id NSCopyObject(id,unsigned,void *);
 typedef struct CGPoint { float x,y; } CGPoint;
 typedef struct CGSize { float width,height; } CGSize;
 typedef struct CGRect { CGPoint origin; CGSize size; } CGRect;
+typedef struct UIEdgeInsets { float top,left,bottom,right; } UIEdgeInsets;
+extern const UIEdgeInsets UIEdgeInsetsZero;
 extern id CGPointCreateDictionaryRepresentation(CGPoint);
 extern id CGSizeCreateDictionaryRepresentation(CGSize);
 extern id CGRectCreateDictionaryRepresentation(CGRect);
@@ -465,6 +467,7 @@ extern id CFUUIDCreate(void *allocator);
 extern id CFBundleCreate(void *,id);
 @interface NSBundle : NSObject
 + (id)bundleWithURL:(id)url;
+- (id)pathsForResourcesOfType:(id)extension inDirectory:(id)subdirectory;
 + (id)mainBundle;
 + (id)allBundles;
 + (id)bundleWithPath:(id)path;
@@ -582,6 +585,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
     return failures;
 }
 @interface NSUserDefaults : NSObject
+- (void)removeObjectForKey:(id)key;
 + (id)standardUserDefaults;
 - (int)integerForKey:(id)key;
 - (void)setInteger:(int)value forKey:(id)key;
@@ -592,6 +596,8 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (id)CGColor;
 @end
 @interface UIView : NSObject
++ (BOOL)areAnimationsEnabled;
++ (void)setAnimationsEnabled:(BOOL)enabled;
 - (void)setBounds:(CGRect)bounds;
 - (void)setClipsToBounds:(BOOL)clips;
 - (BOOL)clipsToBounds;
@@ -619,6 +625,22 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)touchesBegan:(id)touches withEvent:(id)event;
 @end
 @interface UIScrollView : UIView
+- (BOOL)isScrollEnabled;
+- (void)setScrollEnabled:(BOOL)value;
+- (BOOL)isTracking;
+- (BOOL)isDragging;
+- (BOOL)isDecelerating;
+- (void)touchesMoved:(id)touches withEvent:(id)event;
+- (void)touchesEnded:(id)touches withEvent:(id)event;
+- (void)touchesCancelled:(id)touches withEvent:(id)event;
+- (void)setDelegate:(id)delegate;
+- (void)setContentInset:(UIEdgeInsets)inset;
+- (UIEdgeInsets)contentInset;
+- (void)setScrollIndicatorInsets:(UIEdgeInsets)inset;
+- (UIEdgeInsets)scrollIndicatorInsets;
+- (void)setContentSize:(CGSize)size;
+- (void)setContentOffset:(CGPoint)offset animated:(BOOL)animated;
+- (void)scrollRectToVisible:(CGRect)rect animated:(BOOL)animated;
 - (CGSize)contentSize;
 - (CGPoint)contentOffset;
 - (void)setContentOffset:(CGPoint)offset;
@@ -703,6 +725,7 @@ extern id const kCATransition,kCATransitionFromRight,kCATransitionFromLeft,kCATr
 - (BOOL)containsObject:(id)object;
 - (id)objectAtIndex:(unsigned)index;
 - (id)sortedArrayUsingDescriptors:(id)descriptors;
+- (id)sortedArrayUsingSelector:(SEL)selector;
 @end
 @interface NSKeyedArchiver : NSObject
 + (id)archivedDataWithRootObject:(id)object;
@@ -967,6 +990,12 @@ static unsigned redraw_smoke(void) {
     [view setBounds:(CGRect){{4,37},{32,24}}];
     [view setNeedsDisplay]; [layer displayIfNeeded];
     failures += view->draws!=4 || view->drawn.origin.x!=4 || view->drawn.origin.y!=37;
+    [view setBounds:(CGRect){{0,0},{0,24}}];
+    [view setNeedsDisplay]; [layer displayIfNeeded];
+    failures += view->draws!=4;
+    [view setBounds:(CGRect){{0,0},{12,24}}];
+    [layer displayIfNeeded];
+    failures += view->draws!=5 || view->drawn.size.width!=12;
     [view release];
     failures += ![kCATransition isEqualToString:@"transition"];
     failures += ![kCATransitionFromRight isEqualToString:@"fromRight"];
@@ -978,7 +1007,10 @@ static unsigned redraw_smoke(void) {
 }
 @interface UIWindow : UIView
 - (void)makeKeyAndVisible;
+- (void)setWindowLevel:(float)level;
+- (float)windowLevel;
 @end
+extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAlert;
 @interface UIFont : NSObject
 - (float)pointSize;
 - (UIFont *)fontWithSize:(float)size;
@@ -1138,6 +1170,10 @@ static unsigned cell_background_smoke(void) {
 - (void)setHighlighted:(BOOL)highlighted;
 @end
 @interface UIButton : UIControl
+- (void)setContentEdgeInsets:(UIEdgeInsets)inset;
+- (void)setImageEdgeInsets:(UIEdgeInsets)inset;
+- (void)setTitleEdgeInsets:(UIEdgeInsets)inset;
+- (UIEdgeInsets)imageEdgeInsets;
 + (id)buttonWithType:(int)type;
 - (void)setTitle:(id)title forState:(unsigned)state;
 - (void)setImage:(id)image forState:(unsigned)state;
@@ -2296,6 +2332,11 @@ static unsigned sort_smoke(void) {
     // A second descriptor must resolve equal primary values.
     id byLength=[NSSortDescriptor sortDescriptorWithKey:@"length" ascending:1];
     NSArray *strings=[NSArray arrayWithObjects:@"bb",@"a",@"AA",0];
+    mutable=[strings mutableCopy];
+    sorted=[mutable sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
+    failures += ![[sorted objectAtIndex:0] isEqualToString:@"a"] || ![[sorted objectAtIndex:1] isEqualToString:@"AA"];
+    failures += ![[mutable objectAtIndex:0] isEqualToString:@"bb"];
+    [mutable release];
     sorted=[strings sortedArrayUsingDescriptors:[NSArray arrayWithObjects:byLength,text,0]];
     failures += ![[sorted objectAtIndex:0] isEqualToString:@"a"] || ![[sorted objectAtIndex:1] isEqualToString:@"AA"];
     [score release];
@@ -2425,6 +2466,8 @@ static unsigned scanner_string_smoke(void) {
 extern void *CGImageGetDataProvider(void *image);
 extern unsigned CGImageGetAlphaInfo(void *image);
 extern void *CGImageCreateWithImageInRect(void *image,CGRect rect);
+extern void *CGImageGetColorSpace(void *image);
+extern void *CGImageCreateCopyWithColorSpace(void *image,void *space);
 extern void *CGImageCreateCopyWithColorSpace(void *image,void *space);
 // Synthetic two-pixel RGB JPEG; no third-party artwork or metadata.
 static const unsigned char alpha_fixture_jpeg[]={
@@ -3092,6 +3135,8 @@ static unsigned bridge_smoke(void) {
     id location=[NSURL fileURLWithPath:[main bundlePath]];
     id ownedBundle=CFBundleCreate(NULL,location);
     failures += ownedBundle!=main || [NSBundle bundleWithURL:location]!=main;
+    failures += ![[main pathsForResourcesOfType:@"plist" inDirectory:0] count];
+    failures += [[main pathsForResourcesOfType:@"plist" inDirectory:@".."] count]!=0;
     if (ownedBundle) CFRelease(ownedBundle);
     failures += CFBundleCreate(NULL,[NSURL URLWithString:@"https://example.invalid/Bundle"])!=0;
     const char path[]="file://localhost/tmp/hello%20file";
@@ -3276,6 +3321,170 @@ static unsigned number_formatter_smoke(void) {
     return failures;
 }
 
+extern void *CGImageMaskCreate(unsigned,unsigned,unsigned,unsigned,unsigned,void *,const float *,BOOL);
+extern void *CGImageCreateWithMask(void *,void *);
+extern BOOL CGImageIsMask(void *);
+static unsigned bitmap_format_smoke(void) {
+    unsigned failures=0;
+    // BGRA pixels with four bytes of row padding. Snapshots are independent
+    // of later writes to the caller-owned buffer.
+    unsigned char pixels[16]={20,10,5,64, 1,2,3,4, 35,25,15,255, 5,6,7,8};
+    void *rgb=CGColorSpaceCreateDeviceRGB();
+    void *ctx=CGBitmapContextCreate(pixels,1,2,8,8,rgb,0x2002);
+    void *image=CGBitmapContextCreateImage(ctx);
+    pixels[2]=50;
+    failures += !ctx || !image || CGImageIsMask(image);
+    if (image) {
+        unsigned char expected[]={5,10,20,64,15,25,35,255};
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider(image));
+        failures += [data length]!=8 || memcmp([data bytes],expected,8);
+        [data release];
+        ProviderState state={0}; state.available=16;
+        DirectCallbacks cb={0,provider_pointer,provider_release_pointer,provider_read,provider_release_info};
+        void *provider=CGDataProviderCreateDirect(&state,16,&cb);
+        // The first two samples are ASCII '0' and '1'.
+        void *mask=CGImageMaskCreate(1,2,8,8,1,provider,0,0);
+        CGDataProviderRelease(provider);
+        failures += !mask || !CGImageIsMask(mask);
+        failures += CGImageGetColorSpace(mask)!=0 || !CGImageGetColorSpace(image);
+        failures += CGImageGetColorSpace(image)!=CGImageGetColorSpace(image);
+        void *copy=CGImageCreateCopyWithColorSpace(image,rgb);
+        failures += !copy || CGImageGetColorSpace(copy)!=rgb;
+        CGImageRelease(copy);
+        void *crop=CGImageCreateWithImageInRect(mask,(CGRect){{0,1},{1,1}});
+        failures += !crop || !CGImageIsMask(crop) || CGImageGetColorSpace(crop)!=0;
+        CGImageRelease(crop);
+        crop=CGImageCreateWithImageInRect(image,(CGRect){{5,5},{1,1}});
+        failures += crop!=0;
+        CGImageRelease(crop);
+        void *combined=CGImageCreateWithMask(image,mask);
+        CGImageRelease(mask);
+        if (combined) {
+            data=CGDataProviderCopyData(CGImageGetDataProvider(combined));
+            const unsigned char *bytes=[data bytes];
+            failures += [data length]!=8 || bytes[3]!=52 || bytes[7]!=206;
+            [data release];
+            CGImageRelease(combined);
+        } else { failures++; }
+        CGImageRelease(image);
+    }
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(rgb);
+    printf("S5LBOX-HLE-BITMAP-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+extern id NSUserDefaultsDidChangeNotification;
+@interface NSNotificationCenter : NSObject
++ (id)defaultCenter;
+- (void)addObserver:(id)target selector:(SEL)selector name:(id)name object:(id)object;
+- (void)removeObserver:(id)target;
+@end
+@interface ScrollAndDefaultsProbe : NSObject {
+@public unsigned changes,scrolls,ended,dragStarts,dragEnds;
+}
+- (void)changed:(id)notification;
+@end
+@implementation ScrollAndDefaultsProbe
+- (void)changed:(id)notification {
+    (void)notification;
+    changes++;
+}
+- (void)scrollViewDidScroll:(id)scroll { (void)scroll; scrolls++; }
+- (void)scrollViewDidEndScrollingAnimation:(id)scroll { (void)scroll; ended++; }
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scroll {
+    if ([scroll isDragging] && [scroll isTracking]) dragStarts++;
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)decelerate {
+    if (![scroll isDragging] && !decelerate) dragEnds++;
+}
+@end
+static unsigned offset_smoke(void) {
+    unsigned failures=0;
+    ScrollAndDefaultsProbe *probe=[[ScrollAndDefaultsProbe alloc] init];
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
+    [defaults removeObjectForKey:@"OffsetTest"];
+    [center addObserver:probe selector:@selector(changed:) name:NSUserDefaultsDidChangeNotification object:defaults];
+    [defaults setInteger:7 forKey:@"OffsetTest"];
+    [defaults removeObjectForKey:@"OffsetTest"];
+    [center removeObserver:probe];
+    failures += probe->changes!=2;
+    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:(CGRect){{0,0},{120,80}}];
+    [scroll setDelegate:probe];
+    [scroll setContentSize:(CGSize){200,300}];
+    UIEdgeInsets initial=UIEdgeInsetsZero;
+    initial.top=3; initial.bottom=7;
+    [scroll setContentInset:initial];
+    [scroll setScrollIndicatorInsets:initial];
+    CGPoint point=[scroll contentOffset];
+    failures += point.y!=-3 || [scroll contentInset].top!=3 || [scroll scrollIndicatorInsets].bottom!=7;
+    [scroll setContentOffset:(CGPoint){10,20} animated:0];
+    [scroll scrollRectToVisible:(CGRect){{180,250},{20,10}} animated:0];
+    failures += [scroll contentOffset].x!=80 || [scroll contentOffset].y!=187;
+    failures += probe->scrolls!=3;
+    failures += ![UIView areAnimationsEnabled];
+    [UIView setAnimationsEnabled:0];
+    failures += [UIView areAnimationsEnabled];
+    [scroll setContentOffset:(CGPoint){12,25} animated:1];
+    failures += [scroll contentOffset].y!=25 || probe->scrolls!=4 || probe->ended!=1;
+    [UIView setAnimationsEnabled:1];
+    failures += ![UIView areAnimationsEnabled] || ![scroll isScrollEnabled];
+    TableTouch *touch=[[TableTouch alloc] init];
+    NSSet *touches=[NSSet setWithObject:touch];
+    touch->point=(CGPoint){20,10}; touch->previous=(CGPoint){20,15};
+    [scroll touchesBegan:touches withEvent:0];
+    failures += ![scroll isTracking] || [scroll isDragging];
+    [scroll touchesMoved:touches withEvent:0];
+    [scroll touchesMoved:touches withEvent:0];
+    failures += ![scroll isDragging] || probe->dragStarts!=1 || [scroll contentOffset].y!=35;
+    [scroll touchesEnded:touches withEvent:0];
+    failures += [scroll isDragging] || [scroll isTracking] || [scroll isDecelerating] || probe->dragEnds!=1;
+    [scroll touchesBegan:touches withEvent:0];
+    [scroll touchesMoved:touches withEvent:0];
+    [scroll setScrollEnabled:0];
+    [scroll touchesCancelled:touches withEvent:0];
+    failures += [scroll isDragging] || [scroll isTracking] || probe->dragEnds!=2;
+    [touch release];
+    [scroll setDelegate:0]; [scroll release]; [probe release];
+    UIButton *b=[UIButton buttonWithType:0];
+    [b setFrame:(CGRect){{0,0},{120,50}}];
+    [b setContentEdgeInsets:initial];
+    UIEdgeInsets title={0,8,0,2};
+    [b setTitleEdgeInsets:title];
+    [b setImageEdgeInsets:title];
+    CGRect frame=[[b titleLabel] frame];
+    failures += frame.origin.x!=8 || frame.origin.y!=3 || frame.size.width!=110 || frame.size.height!=40;
+    failures += [b imageEdgeInsets].right!=2;
+    printf("S5LBOX-HLE-OFFSETS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+extern const unsigned char in6addr_any[16],in6addr_loopback[16];
+extern id kSecClass,kSecClassGenericPassword,kSecAttrService;
+extern int SecItemCopyMatching(id query,id *result);
+extern int SecItemAdd(id attributes,id *result);
+extern int SecItemUpdate(id query,id attributes);
+extern int SecItemDelete(id query);
+static unsigned system_symbol_smoke(void) {
+    unsigned failures=0;
+    for (unsigned i=0;i<16;i++) {
+        failures += in6addr_any[i]!=0 || in6addr_loopback[i]!=(i==15);
+    }
+    failures += UIWindowLevelNormal!=0 || UIWindowLevelStatusBar!=1000 || UIWindowLevelAlert!=2000;
+    UIWindow *window=[[UIWindow alloc] initWithFrame:(CGRect){{0,0},{32,32}}];
+    failures += [window windowLevel]!=UIWindowLevelNormal;
+    [window setWindowLevel:UIWindowLevelAlert+1];
+    failures += [window windowLevel]!=2001;
+    [window release];
+    failures += !kSecClass || !kSecClassGenericPassword || !kSecAttrService;
+    id query=[NSDictionary dictionaryWithObject:kSecClassGenericPassword forKey:kSecClass];
+    id result=query;
+    failures += SecItemCopyMatching(query,&result)!=-25291 || result!=0;
+    result=query;
+    failures += SecItemAdd(query,&result)!=-25291 || result!=0;
+    failures += SecItemUpdate(0,0)!=-25291 || SecItemDelete(0)!=-25291;
+    printf("S5LBOX-HLE-SYSTEM-SYMBOLS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned foundation_compat_smoke(void) {
     UIScreen *screen=[UIScreen mainScreen];
     UIScreenMode *mode=[screen currentMode];
@@ -3284,7 +3493,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
+    unsigned failures=system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

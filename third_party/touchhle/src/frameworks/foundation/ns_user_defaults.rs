@@ -9,6 +9,7 @@
 //! - Apple's [Preferences and Settings Programming Guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/UserDefaults/AboutPreferenceDomains/AboutPreferenceDomains.html).
 
 use super::{ns_string, NSInteger};
+use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::foundation::ns_string::to_rust_string;
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, release, Class, ClassExports, HostObject,
@@ -43,6 +44,18 @@ struct NSUserDefaultsHostObject {
     registration_domain_dict: id,
 }
 impl HostObject for NSUserDefaultsHostObject {}
+
+const NSUserDefaultsDidChangeNotification: &str = "NSUserDefaultsDidChangeNotification";
+pub const CONSTANTS: ConstantExports = &[(
+    "_NSUserDefaultsDidChangeNotification",
+    HostConstant::NSString(NSUserDefaultsDidChangeNotification),
+)];
+
+fn notify_change(env: &mut Environment, defaults: id) {
+    let center: id = msg_class![env; NSNotificationCenter defaultCenter];
+    let name = ns_string::get_static_str(env, NSUserDefaultsDidChangeNotification);
+    () = msg![env; center postNotificationName:name object:defaults];
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -178,13 +191,28 @@ pub const CLASSES: ClassExports = objc_classes! {
          forKey:(id)key { // NSString*
     // Only app domain gets affected!
     let dict = env.objc.borrow::<NSUserDefaultsHostObject>(this).app_domain_dict;
-    msg![env; dict setObject:object forKey:key]
+    if object == nil {
+        return msg![env; this removeObjectForKey:key];
+    }
+    let current: id = msg![env; dict objectForKey:key];
+    if current == object { return; }
+    // CFPreferences distinguishes booleans, integers and floating-point
+    // values even when NSNumber considers them equal.
+    let same_kind = super::ns_value::is_boolean(env, current) == super::ns_value::is_boolean(env, object)
+        && super::ns_value::is_floating_point(env, current) == super::ns_value::is_floating_point(env, object);
+    let equal: bool = same_kind && msg![env; current isEqual:object];
+    () = msg![env; dict setObject:object forKey:key];
+    if !equal { notify_change(env, this); }
 }
 
 - (())removeObjectForKey:(id)key {
     // Only app domain gets affected!
     let dict = env.objc.borrow::<NSUserDefaultsHostObject>(this).app_domain_dict;
-    msg![env; dict removeObjectForKey:key]
+    let current: id = msg![env; dict objectForKey:key];
+    if current != nil {
+        () = msg![env; dict removeObjectForKey:key];
+        notify_change(env, this);
+    }
 }
 
 - (id)dataForKey:(id)key {

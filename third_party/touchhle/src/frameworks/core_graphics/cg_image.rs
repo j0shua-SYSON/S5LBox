@@ -6,15 +6,15 @@
 //! `CGImage.h`
 
 use super::cg_color_space::{
-    kCGColorSpaceGenericRGB, kCGColorSpaceModelRGB, CGColorSpaceCreateWithName,
-    CGColorSpaceGetModel, CGColorSpaceRef,
+    kCGColorSpaceGenericGray, kCGColorSpaceGenericRGB, kCGColorSpaceModelRGB,
+    CGColorSpaceCreateDeviceRGB, CGColorSpaceGetModel, CGColorSpaceHostObject, CGColorSpaceRef,
+    CGColorSpaceRelease, CGColorSpaceRetain,
 };
 use super::cg_data_provider::{self, CGDataProviderRef};
 use super::cg_geometry::{CGPointZero, CGRectIntegral, CGRectIntersection, CGRectNull};
 use super::{CGFloat, CGRect, CGSize};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::{CFRelease, CFRetain, CFTypeRef};
-use crate::frameworks::foundation::ns_string;
 use crate::image::Image;
 use crate::mem::{ConstPtr, GuestUSize};
 use crate::objc::{autorelease, nil, objc_classes, ClassExports, HostObject, ObjC};
@@ -53,12 +53,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 // are just Objective-C types, so we need a class for it, but its name is not
 // visible anywhere.
 @implementation _touchHLE_CGImage: NSObject
+- (())dealloc {
+    let space = env.objc.borrow::<CGImageHostObject>(this).color_space;
+    CGColorSpaceRelease(env, space);
+    env.objc.dealloc_object(this, &mut env.mem)
+}
 @end
 
 };
 
 struct CGImageHostObject {
     image: Image,
+    is_mask: bool,
+    // Lazily created and owned by this image. CGImageGetColorSpace borrows it.
+    color_space: CGColorSpaceRef,
 }
 impl HostObject for CGImageHostObject {}
 
@@ -79,7 +87,11 @@ pub fn CGImageRetain(env: &mut Environment, c: CGImageRef) -> CGImageRef {
 /// Shortcut for use by `UIImage`: directly construct a `CGImage` instance from
 /// an [Image] instance.
 pub fn from_image(env: &mut Environment, image: Image) -> CGImageRef {
-    let host_obj = Box::new(CGImageHostObject { image });
+    let host_obj = Box::new(CGImageHostObject {
+        image,
+        is_mask: false,
+        color_space: nil,
+    });
     let class = env.objc.get_known_class("_touchHLE_CGImage", &mut env.mem);
     env.objc.alloc_object(class, host_obj, &mut env.mem)
 }
@@ -121,40 +133,157 @@ fn CGImageCreate(
         bytes_per_row,
         bitmap_info
     );
-    assert!(decode.is_null()); // TODO
-    assert_eq!(CGColorSpaceGetModel(env, colorspace), kCGColorSpaceModelRGB);
-    assert_eq!(bits_per_component, 8);
-    assert_eq!(bits_per_pixel, 32);
-    assert_eq!(width as u64 * 4, bytes_per_row as u64);
+    if !decode.is_null() || colorspace.is_null() || provider.is_null() || bits_per_component != 8 {
+        return nil;
+    }
+    let space = env.objc.borrow::<CGColorSpaceHostObject>(colorspace).name;
+    let components = match space {
+        kCGColorSpaceGenericRGB => super::cg_bitmap_context::components_for_rgb(bitmap_info),
+        kCGColorSpaceGenericGray => super::cg_bitmap_context::components_for_gray(bitmap_info),
+        _ => return nil,
+    };
+    if components.map(|n| n * 8) != Ok(bits_per_pixel) {
+        return nil;
+    }
+    let bytes = cg_data_provider::borrow_bytes(env, provider);
+    let Some(image) = super::cg_bitmap_context::image_from_bitmap(
+        width,
+        height,
+        bytes_per_row,
+        space,
+        bitmap_info,
+        bytes,
+    ) else {
+        return nil;
+    };
+    from_image(env, image)
+}
 
-    let mut pixels = cg_data_provider::borrow_bytes(env, provider).to_vec();
-    assert_eq!(pixels.len() as u64, width as u64 * height as u64 * 4);
-
-    let byte_order = bitmap_info & kCGBitmapByteOrderMask;
-    let alpha_info = bitmap_info & kCGBitmapAlphaInfoMask;
-    assert_eq!(alpha_info | byte_order, bitmap_info); // TODO
-    match byte_order {
-        kCGImageByteOrderDefault | kCGImageByteOrder32Big => {
-            assert_eq!(alpha_info, kCGImageAlphaPremultipliedLast); // TODO
+/// Decode the packed, high-bit-first samples of a Quartz image mask. A
+/// mask describes coverage inversely, unlike a normal grayscale image.
+fn mask_image(
+    width: u32,
+    height: u32,
+    bits: u32,
+    stride: u32,
+    samples: &[u8],
+    decode: [f32; 2],
+) -> Option<Image> {
+    if width == 0 || !matches!(bits, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let bytes = width.checked_mul(bits)?.div_ceil(8);
+    let required = height
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(bytes)?;
+    if bytes > stride || required as usize > samples.len() || !decode.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(width.checked_mul(height)?.checked_mul(4)? as usize)
+        .ok()?;
+    let max = (1 << bits) - 1;
+    for row in samples[..required as usize].chunks(stride as usize) {
+        for x in 0..width {
+            let bit = x * bits;
+            let sample = (u32::from(row[(bit / 8) as usize]) >> (8 - bits - bit % 8)) & max;
+            let t = sample as f32 / max as f32;
+            let a = ((1.0 - (decode[0] * (1.0 - t) + decode[1] * t)).clamp(0.0, 1.0) * 255.0)
+                .round() as u8;
+            pixels.extend_from_slice(&[a; 4]);
         }
-        kCGImageByteOrder32Little => {
-            assert_eq!(alpha_info, kCGImageAlphaNoneSkipFirst); // TODO
-            for chunk in pixels.as_chunks_mut::<4>().0 {
-                // XRGB in 32 little endian -> RGBX in 32 big endian
-                chunk.swap(0, 2);
-                // Assume opaque, even though it is undefined
-                chunk[3] = 0xFF;
+    }
+    Some(Image::from_pixel_vec(pixels, (width, height)))
+}
+
+fn CGImageMaskCreate(
+    env: &mut Environment,
+    width: GuestUSize,
+    height: GuestUSize,
+    bits_per_component: GuestUSize,
+    bits_per_pixel: GuestUSize,
+    bytes_per_row: GuestUSize,
+    provider: CGDataProviderRef,
+    decode: ConstPtr<CGFloat>,
+    _interpolate: bool,
+) -> CGImageRef {
+    if provider.is_null() || bits_per_component != bits_per_pixel {
+        return nil;
+    }
+    let range = if decode.is_null() {
+        [0.0, 1.0]
+    } else {
+        [env.mem.read(decode), env.mem.read(decode + 1)]
+    };
+    let samples = cg_data_provider::borrow_bytes(env, provider);
+    let Some(mask) = mask_image(
+        width,
+        height,
+        bits_per_component,
+        bytes_per_row,
+        samples,
+        range,
+    ) else {
+        return nil;
+    };
+    let image = from_image(env, mask);
+    env.objc.borrow_mut::<CGImageHostObject>(image).is_mask = true;
+    image
+}
+
+pub(super) fn CGImageIsMask(env: &mut Environment, image: CGImageRef) -> bool {
+    image != nil && env.objc.borrow::<CGImageHostObject>(image).is_mask
+}
+
+fn CGImageCreateWithMask(env: &mut Environment, image: CGImageRef, mask: CGImageRef) -> CGImageRef {
+    if image == nil || mask == nil || CGImageIsMask(env, image) {
+        return nil;
+    }
+    let channel = if CGImageIsMask(env, mask) { 3 } else { 0 };
+    let source = borrow_image(&env.objc, image);
+    let mask = borrow_image(&env.objc, mask);
+    let (w, h) = source.dimensions();
+    let (mw, mh) = mask.dimensions();
+    if w == 0 || h == 0 || mw == 0 || mh == 0 {
+        return nil;
+    }
+    let mut pixels = source.pixels().to_vec();
+    for (y, row) in pixels.chunks_exact_mut(w as usize * 4).enumerate() {
+        let my = (y as u64 * mh as u64 / h as u64) as usize;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let mx = (x as u64 * mw as u64 / w as u64) as usize;
+            let factor = mask.pixels()[(my * mw as usize + mx) * 4 + channel] as u16;
+            for component in px {
+                *component = ((*component as u16 * factor + 127) / 255) as u8;
             }
         }
-        _ => unimplemented!("{byte_order}"),
     }
+    from_image(env, Image::from_pixel_vec(pixels, (w, h)))
+}
 
-    let image = Image::from_pixel_vec_with_alpha(
-        pixels,
-        (width, height),
-        alpha_info != kCGImageAlphaNoneSkipFirst,
+#[test]
+fn packed_image_masks_respect_stride_and_decode_direction() {
+    let samples = [0b01100011, 0xff, 0b10000000];
+    let mask = mask_image(3, 2, 1, 2, &samples, [0.0, 1.0]).unwrap();
+    assert_eq!(
+        mask.pixels().iter().step_by(4).copied().collect::<Vec<_>>(),
+        [255, 0, 0, 0, 255, 255]
     );
-    from_image(env, image)
+    let inverted = mask_image(4, 1, 2, 1, &[0b00011011], [1.0, 0.0]).unwrap();
+    assert_eq!(
+        inverted
+            .pixels()
+            .iter()
+            .step_by(4)
+            .copied()
+            .collect::<Vec<_>>(),
+        [0, 85, 170, 255]
+    );
+    assert!(mask_image(9, 1, 1, 1, &samples, [0.0, 1.0]).is_none());
+    assert!(mask_image(8, 2, 8, 8, &samples, [0.0, 1.0]).is_none());
 }
 
 fn CGImageCreateCopyWithColorSpace(
@@ -162,14 +291,17 @@ fn CGImageCreateCopyWithColorSpace(
     image: CGImageRef,
     color_space: CGColorSpaceRef,
 ) -> CGImageRef {
-    let image_color_space = CGImageGetColorSpace(env, image);
-    assert_eq!(
-        CGColorSpaceGetModel(env, image_color_space),
-        CGColorSpaceGetModel(env, color_space)
-    );
-    // If color space matches, we could just create a copy.
+    // The backing pixels have already been expanded to RGBA.
+    if image == nil || CGImageIsMask(env, image) || color_space == nil
+        || CGColorSpaceGetModel(env, color_space) != kCGColorSpaceModelRGB
+    {
+        return nil;
+    }
     let new_image = env.objc.borrow::<CGImageHostObject>(image).image.clone();
-    from_image(env, new_image)
+    let copy = from_image(env, new_image);
+    let space = CGColorSpaceRetain(env, color_space);
+    env.objc.borrow_mut::<CGImageHostObject>(copy).color_space = space;
+    copy
 }
 
 fn CGImageCreateWithPNGDataProvider(
@@ -218,12 +350,17 @@ fn CGImageGetAlphaInfo(env: &mut Environment, image: CGImageRef) -> CGImageAlpha
     }
 }
 
-fn CGImageGetColorSpace(env: &mut Environment, _image: CGImageRef) -> CGColorSpaceRef {
-    // Caller must release
-    // FIXME: what if a loaded image is not sRGB?
-
-    let srgb_name = ns_string::get_static_str(env, kCGColorSpaceGenericRGB);
-    CGColorSpaceCreateWithName(env, srgb_name)
+fn CGImageGetColorSpace(env: &mut Environment, image: CGImageRef) -> CGColorSpaceRef {
+    if image == nil || CGImageIsMask(env, image) {
+        return nil;
+    }
+    let space = env.objc.borrow::<CGImageHostObject>(image).color_space;
+    if space != nil {
+        return space;
+    }
+    let space = CGColorSpaceCreateDeviceRGB(env);
+    env.objc.borrow_mut::<CGImageHostObject>(image).color_space = space;
+    space
 }
 
 pub fn CGImageGetWidth(env: &mut Environment, image: CGImageRef) -> GuestUSize {
@@ -275,6 +412,9 @@ fn CGImageCreateWithImageInRect(
     image: CGImageRef,
     rect: CGRect,
 ) -> CGImageRef {
+    if image == nil {
+        return nil;
+    }
     let (img_w, img_h) = borrow_image(&env.objc, image).dimensions();
     log_dbg!(
         "CGImageCreateWithImageInRect: rect {:?}, img dim {:?}",
@@ -293,7 +433,9 @@ fn CGImageCreateWithImageInRect(
             },
         },
     );
-    assert!(intersect != CGRectNull);
+    if intersect == CGRectNull || intersect.size.width <= 0.0 || intersect.size.height <= 0.0 {
+        return nil;
+    }
     let (x, y, w, h) = (
         intersect.origin.x as u32,
         intersect.origin.y as u32,
@@ -315,13 +457,24 @@ fn CGImageCreateWithImageInRect(
         (w, h),
         borrow_image(&env.objc, image).has_alpha(),
     );
-    from_image(env, new_img)
+    let crop = from_image(env, new_img);
+    let source = env.objc.borrow::<CGImageHostObject>(image);
+    let is_mask = source.is_mask;
+    let space = source.color_space;
+    let space = CGColorSpaceRetain(env, space);
+    let result = env.objc.borrow_mut::<CGImageHostObject>(crop);
+    result.is_mask = is_mask;
+    result.color_space = space;
+    crop
 }
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGImageRelease(_)),
     export_c_func!(CGImageRetain(_)),
     export_c_func!(CGImageCreate(_, _, _, _, _, _, _, _, _, _, _)),
+    export_c_func!(CGImageMaskCreate(_, _, _, _, _, _, _, _)),
+    export_c_func!(CGImageIsMask(_)),
+    export_c_func!(CGImageCreateWithMask(_, _)),
     export_c_func!(CGImageCreateCopyWithColorSpace(_, _)),
     export_c_func!(CGImageCreateWithPNGDataProvider(_, _, _, _)),
     export_c_func!(CGImageCreateWithJPEGDataProvider(_, _, _, _)),

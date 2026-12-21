@@ -18,7 +18,8 @@ use super::cg_image::{
     self, kCGBitmapAlphaInfoMask, kCGBitmapByteOrderMask, kCGImageAlphaFirst, kCGImageAlphaLast,
     kCGImageAlphaNone, kCGImageAlphaNoneSkipFirst, kCGImageAlphaNoneSkipLast, kCGImageAlphaOnly,
     kCGImageAlphaPremultipliedFirst, kCGImageAlphaPremultipliedLast, kCGImageByteOrder32Big,
-    kCGImageByteOrderDefault, CGBitmapInfo, CGImageAlphaInfo, CGImageRef,
+    kCGImageByteOrder32Little, kCGImageByteOrderDefault, CGBitmapInfo, CGImageAlphaInfo,
+    CGImageRef,
 };
 use super::{CGFloat, CGPoint, CGRect};
 use crate::dyld::{export_c_func, FunctionExports};
@@ -37,6 +38,7 @@ pub(super) struct CGBitmapContextData {
     bytes_per_row: GuestUSize,
     color_space: &'static str,
     alpha_info: CGImageAlphaInfo,
+    little_endian: bool,
 }
 
 pub fn CGBitmapContextCreate(
@@ -50,11 +52,18 @@ pub fn CGBitmapContextCreate(
     bitmap_info: u32,
 ) -> CGContextRef {
     // UIKit can ask for a bitmap before a view has a nonempty layout.
-    if width == 0 || height == 0 || bits_per_component != 8 || color_space.is_null() {
+    if width == 0 || height == 0 || bits_per_component != 8 {
         return Ptr::null();
     }
 
-    let color_space = env.objc.borrow::<CGColorSpaceHostObject>(color_space).name;
+    let color_space = if color_space.is_null() {
+        if bitmap_info != kCGImageAlphaOnly {
+            return Ptr::null();
+        }
+        kCGColorSpaceGenericGray
+    } else {
+        env.objc.borrow::<CGColorSpaceHostObject>(color_space).name
+    };
 
     let Ok(component_count) = (match color_space {
         kCGColorSpaceGenericRGB => components_for_rgb(bitmap_info),
@@ -94,6 +103,7 @@ pub fn CGBitmapContextCreate(
             bytes_per_row,
             color_space,
             alpha_info: bitmap_info & kCGBitmapAlphaInfoMask,
+            little_endian: bitmap_info & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
         }),
         // TODO: is this the correct default?
         rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
@@ -149,44 +159,133 @@ fn CGBitmapContextGetBytesPerRow(env: &mut Environment, context: CGContextRef) -
     bitmap_data.bytes_per_row
 }
 
+/// Convert provider data and bitmap contexts through the same path. Our
+/// renderer stores tightly packed, top-down premultiplied RGBA pixels.
+pub(super) fn image_from_bitmap(
+    width: u32,
+    height: u32,
+    stride: u32,
+    color_space: &'static str,
+    bitmap_info: CGBitmapInfo,
+    pixels: &[u8],
+) -> Option<Image> {
+    let layout = CGBitmapContextData {
+        width,
+        height,
+        data: Ptr::null(),
+        data_is_owned: false,
+        bits_per_component: 8,
+        bytes_per_row: stride,
+        color_space,
+        alpha_info: bitmap_info & kCGBitmapAlphaInfoMask,
+        little_endian: bitmap_info & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
+    };
+    let bpp = match color_space {
+        kCGColorSpaceGenericRGB => components_for_rgb(bitmap_info),
+        kCGColorSpaceGenericGray => components_for_gray(bitmap_info),
+        _ => return None,
+    }
+    .ok()?;
+    let row_bytes = width.checked_mul(bpp)?;
+    let required = (height.checked_sub(1)?)
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    if width == 0 || stride < row_bytes || required as usize > pixels.len() {
+        return None;
+    }
+    let nbytes = width.checked_mul(height)?.checked_mul(4)? as usize;
+    let (ri, gi, bi, ai) = pixel_offsets(&layout);
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(nbytes).ok()?;
+    let straight = matches!(layout.alpha_info, kCGImageAlphaFirst | kCGImageAlphaLast);
+    let copy_row = (ri, gi, bi) == (0, 1, 2) && bpp == 4 && !straight;
+    for row in pixels[..required as usize].chunks(stride as usize) {
+        let row = &row[..row_bytes as usize];
+        if copy_row {
+            rgba.extend_from_slice(row);
+            continue;
+        }
+        for px in row.chunks_exact(bpp as usize) {
+            let a = ai.map_or(255, |i| px[i]);
+            if layout.alpha_info == kCGImageAlphaOnly {
+                rgba.extend_from_slice(&[0, 0, 0, a]);
+                continue;
+            }
+            let component = |i: usize| {
+                if straight {
+                    ((px[i] as u16 * a as u16 + 127) / 255) as u8
+                } else {
+                    px[i]
+                }
+            };
+            rgba.extend_from_slice(&[component(ri), component(gi), component(bi), a]);
+        }
+    }
+    Some(Image::from_pixel_vec_with_alpha(
+        rgba,
+        (width, height),
+        ai.is_some(),
+    ))
+}
+
+#[test]
+fn bitmap_snapshots_normalize_padding_channel_order_and_alpha() {
+    let rgba = |fmt, bytes: &[u8]| {
+        image_from_bitmap(1, 1, 4, kCGColorSpaceGenericRGB, fmt, bytes).unwrap()
+    };
+    let bgra = kCGImageByteOrder32Little | kCGImageAlphaPremultipliedFirst;
+    assert_eq!(rgba(bgra, &[30, 20, 10, 40]).pixels(), [10, 20, 30, 40]);
+    assert_eq!(
+        rgba(kCGImageAlphaPremultipliedFirst, &[40, 10, 20, 30]).pixels(),
+        [10, 20, 30, 40]
+    );
+    assert_eq!(
+        rgba(kCGImageAlphaFirst, &[128, 255, 128, 0]).pixels(),
+        [128, 64, 0, 128]
+    );
+    let skip = rgba(kCGImageAlphaNoneSkipFirst, &[0, 10, 20, 30]);
+    assert_eq!(skip.pixels(), [10, 20, 30, 255]);
+    assert!(!skip.has_alpha());
+    let padded = image_from_bitmap(1, 2, 4, kCGColorSpaceGenericGray, 0, &[8, 7, 6, 5, 4]).unwrap();
+    assert_eq!(padded.pixels(), [8, 8, 8, 255, 4, 4, 4, 255]);
+    assert!(image_from_bitmap(2, 1, 4, kCGColorSpaceGenericRGB, bgra, &[0; 8]).is_none());
+    assert!(image_from_bitmap(1, 2, 4, kCGColorSpaceGenericRGB, bgra, &[0; 7]).is_none());
+}
+
 pub fn CGBitmapContextCreateImage(env: &mut Environment, context: CGContextRef) -> CGImageRef {
     if context.is_null() {
         return Ptr::null();
     }
-    // TODO: Image::from_pixel_vec() should not exist, and this function should
-    // support any bitmap format.
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
-    let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
-    assert!(
-        bitmap_data.bits_per_component == 8
-            && bitmap_data.bytes_per_row == bitmap_data.width * 4
-            && bitmap_data.color_space == kCGColorSpaceGenericRGB
-            && matches!(
-                bitmap_data.alpha_info,
-                kCGImageAlphaNoneSkipLast | kCGImageAlphaPremultipliedLast
-            )
-    );
+    let CGContextSubclass::CGBitmapContext(data) = host_obj.subclass;
+    let format = if data.little_endian {
+        data.alpha_info | kCGImageByteOrder32Little
+    } else {
+        data.alpha_info
+    };
     let pixels = env
         .mem
-        .bytes_at(
-            bitmap_data.data.cast(),
-            bitmap_data.bytes_per_row * bitmap_data.height,
-        )
-        .to_vec();
-    cg_image::from_image(
-        env,
-        Image::from_pixel_vec_with_alpha(
-            pixels,
-            (bitmap_data.width, bitmap_data.height),
-            bitmap_data.alpha_info != kCGImageAlphaNoneSkipLast,
-        ),
-    )
+        .bytes_at(data.data.cast(), data.bytes_per_row * data.height);
+    let Some(image) = image_from_bitmap(
+        data.width,
+        data.height,
+        data.bytes_per_row,
+        data.color_space,
+        format,
+        pixels,
+    ) else {
+        return Ptr::null();
+    };
+    cg_image::from_image(env, image)
 }
 
-fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
+pub(super) fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
     let byte_order = bitmap_info & kCGBitmapByteOrderMask;
-    if byte_order != kCGImageByteOrderDefault && byte_order != kCGImageByteOrder32Big {
-        return Err(()); // TODO: handle other byte orders
+    if !matches!(
+        byte_order,
+        kCGImageByteOrderDefault | kCGImageByteOrder32Big | kCGImageByteOrder32Little
+    ) {
+        return Err(());
     }
 
     let alpha_info = bitmap_info & kCGBitmapAlphaInfoMask;
@@ -194,19 +293,19 @@ fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
         return Err(()); // TODO: handle other cases (float)
     }
     match alpha_info & kCGBitmapAlphaInfoMask {
-        kCGImageAlphaNone => Ok(3), // RGB
+        kCGImageAlphaNone if byte_order != kCGImageByteOrder32Little => Ok(3), // RGB
         kCGImageAlphaPremultipliedLast
         | kCGImageAlphaPremultipliedFirst
         | kCGImageAlphaLast
         | kCGImageAlphaFirst
         | kCGImageAlphaNoneSkipLast
         | kCGImageAlphaNoneSkipFirst => Ok(4), // RGBA/ARGB/RGBX/XRGB
-        kCGImageAlphaOnly => Ok(1), // A
-        _ => Err(()),               // unknown values
+        kCGImageAlphaOnly if byte_order != kCGImageByteOrder32Little => Ok(1), // A
+        _ => Err(()),                                                          // unknown values
     }
 }
 
-fn components_for_gray(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
+pub(super) fn components_for_gray(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
     let byte_order = bitmap_info & kCGBitmapByteOrderMask;
     if byte_order != kCGImageByteOrderDefault && byte_order != kCGImageByteOrder32Big {
         return Err(()); // TODO: handle other byte orders
@@ -317,7 +416,7 @@ fn blend_premultiplied(
 
 /// per component offsets (r, g, b, a)
 fn pixel_offsets(data: &CGBitmapContextData) -> (usize, usize, usize, Option<usize>) {
-    match data.color_space {
+    let (r, g, b, a) = match data.color_space {
         kCGColorSpaceGenericRGB => {
             match data.alpha_info {
                 kCGImageAlphaNone => (0, 1, 2, None),
@@ -330,8 +429,6 @@ fn pixel_offsets(data: &CGBitmapContextData) -> (usize, usize, usize, Option<usi
             }
         }
         kCGColorSpaceGenericGray => {
-            // TODO: this is probably isn't doing RGB to grayscale conversion
-            // properly
             match data.alpha_info {
                 kCGImageAlphaNone => (0, 0, 0, None),
                 kCGImageAlphaPremultipliedLast | kCGImageAlphaLast => (0, 0, 0, Some(1)),
@@ -342,7 +439,12 @@ fn pixel_offsets(data: &CGBitmapContextData) -> (usize, usize, usize, Option<usi
                 _ => unreachable!(), // checked by bytes_per_pixel
             }
         }
-        _ => unimplemented!(),
+        _ => unreachable!(),
+    };
+    if data.little_endian {
+        (3 - r, 3 - g, 3 - b, a.map(|i| 3 - i))
+    } else {
+        (r, g, b, a)
     }
 }
 
@@ -412,10 +514,7 @@ fn put_pixel(
                 pixel.2,
                 pixel.3 + bg_pixel.3 * (1.0 - pixel.3),
             ),
-            _ => {
-                assert_eq!(blend_mode, kCGBlendModeNormal); // TODO
-                pixel
-            }
+            _ => blend_premultiplied(bg_pixel, pixel, blend_mode),
         }
     } else {
         pixel
@@ -429,9 +528,14 @@ fn put_pixel(
             pixels[first_component_idx] = (a * 255.0) as u8;
         }
         _ => {
-            pixels[first_component_idx + pixel_offset.0] = (r * 255.0) as u8;
-            pixels[first_component_idx + pixel_offset.1] = (g * 255.0) as u8;
-            pixels[first_component_idx + pixel_offset.2] = (b * 255.0) as u8;
+            if data.color_space == kCGColorSpaceGenericGray {
+                let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+                pixels[first_component_idx + pixel_offset.0] = (gray * 255.0).round() as u8;
+            } else {
+                pixels[first_component_idx + pixel_offset.0] = (r * 255.0) as u8;
+                pixels[first_component_idx + pixel_offset.1] = (g * 255.0) as u8;
+                pixels[first_component_idx + pixel_offset.2] = (b * 255.0) as u8;
+            }
             if let Some(alpha_offset) = pixel_offset.3 {
                 pixels[first_component_idx + alpha_offset] = (a * 255.0) as u8;
             }
@@ -584,6 +688,7 @@ fn test_iter_transformed_pixels() {
                 bytes_per_row: 3 * width,
                 color_space: "kCGColorSpaceGenericRGB",
                 alpha_info: 0,
+                little_endian: false,
             },
             rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
             blend_mode: kCGBlendModeNormal,

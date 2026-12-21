@@ -15,7 +15,9 @@ use crate::frameworks::core_graphics::cg_bitmap_context::{
     CGBitmapContextCreate, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
 };
 use crate::frameworks::core_graphics::cg_color::{CGColorHostObject, CGColorRef};
-use crate::frameworks::core_graphics::cg_color_space::CGColorSpaceCreateDeviceRGB;
+use crate::frameworks::core_graphics::cg_color_space::{
+    CGColorSpaceCreateDeviceRGB, CGColorSpaceRelease,
+};
 use crate::frameworks::core_graphics::cg_context::{
     CGContextClearRect, CGContextRef, CGContextRelease, CGContextTranslateCTM,
 };
@@ -61,6 +63,7 @@ pub(super) struct CALayerHostObject {
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
     pub(super) needs_display: bool,
+    pub(super) display_deferred: bool,
     pub(super) needs_display_on_bounds_change: bool,
     /// `CGImageRef*`
     pub(super) contents: id,
@@ -137,6 +140,7 @@ impl Default for CALayerHostObject {
             background_color: None,
             corner_radius: 0.0,
             needs_display: false,
+            display_deferred: false,
             needs_display_on_bounds_change: false,
             contents: nil,
             contents_scale: 1.0,
@@ -319,6 +323,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setBounds:(CGRect)bounds {
     let host_object = env.objc.borrow_mut::<CALayerHostObject>(this);
     let old_bounds = std::mem::replace(&mut host_object.bounds, bounds);
+    if host_object.display_deferred && bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+        host_object.needs_display = true;
+    }
     if is_implicit_animation_enabled(env, this) && old_bounds != bounds {
         let old_bounds: id = msg_class![env; NSValue valueWithCGRect:old_bounds];
         let bounds: id = msg_class![env; NSValue valueWithCGRect:bounds];
@@ -550,7 +557,12 @@ pub const CLASSES: ClassExports = objc_classes! {
             CGBitmapContextGetHeight(env, existing) != int_height
     );
     let cg_context = if need_new_context {
+        let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+        layer.cg_context = None;
         if let Some(old_context) = cg_context {
+            if layer.contents == nil && layer.presented_pixels.is_none() {
+                layer.gles_texture = None;
+            }
             CGContextRelease(env, old_context);
         }
 
@@ -564,11 +576,17 @@ pub const CLASSES: ClassExports = objc_classes! {
             int_width,
             int_height,
             8, // bpp
-            int_width.checked_mul(4).unwrap(),
+            0, // let Core Graphics choose and validate the stride
             color_space,
             kCGImageByteOrder32Big | kCGImageAlphaPremultipliedLast
         );
-        env.objc.borrow_mut::<CALayerHostObject>(this).cg_context = Some(cg_context);
+        CGColorSpaceRelease(env, color_space);
+        // A layer awaiting layout can have an empty drawable. A null context
+        // is not a backing store and must never reach drawing or texture upload.
+        let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+        layer.display_deferred = cg_context.is_null();
+        if layer.display_deferred { return; }
+        layer.cg_context = Some(cg_context);
         cg_context
     } else {
         cg_context.unwrap()
@@ -872,5 +890,6 @@ fn is_implicit_animation_enabled(env: &mut Environment, layer: id) -> bool {
     let delegate = msg![env; layer delegate];
     let uiview_class = env.objc.get_known_class("UIView", &mut env.mem);
     let delegate_is_uiview: bool = msg![env; delegate isKindOfClass:uiview_class];
-    !delegate_is_uiview || env.framework_state.uikit.ui_view.animation_block_count > 0
+    let state = &env.framework_state.uikit.ui_view;
+    !delegate_is_uiview || (!state.animations_disabled && state.animation_block_count > 0)
 }

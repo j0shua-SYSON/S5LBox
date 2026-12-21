@@ -10,6 +10,7 @@ use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
 use crate::frameworks::uikit::ui_font::UITextAlignmentCenter;
+use crate::frameworks::uikit::ui_geometry::UIEdgeInsets;
 use crate::objc::{
     autorelease, id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes,
     release, retain, todo_objc_setter, ClassExports, HostObject, NSZonePtr,
@@ -43,6 +44,9 @@ impl HostObject for UIButtonContentHostObject {}
 pub struct UIButtonHostObject {
     superclass: super::UIControlHostObject,
     type_: UIButtonType,
+    image_insets: UIEdgeInsets,
+    title_insets: UIEdgeInsets,
+    content_insets: UIEdgeInsets,
     /// `UILabel*`
     title_label: id,
     /// `UIImageView*`
@@ -66,6 +70,9 @@ impl Default for UIButtonHostObject {
         UIButtonHostObject {
             superclass: Default::default(),
             type_: UIButtonTypeCustom,
+            image_insets: UIEdgeInsets::default(),
+            title_insets: UIEdgeInsets::default(),
+            content_insets: UIEdgeInsets::default(),
             title_label: nil,
             image_view: nil,
             background_image_view: nil,
@@ -277,7 +284,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         title_colors_for_states,
         title_shadow_colors_for_states,
         images_for_states,
-        background_images_for_states
+        background_images_for_states,
+        ..
     } = std::mem::take(env.objc.borrow_mut(this));
 
     // UIView still owns the child views and layer. Preserve that state for
@@ -312,13 +320,48 @@ pub const CLASSES: ClassExports = objc_classes! {
     let bounds: CGRect = msg![env; this bounds];
 
     () = msg![env; background_image_view setFrame:bounds];
-    let image_frame: CGRect = msg![env; this imageRectForContentRect:bounds];
-    let title_frame: CGRect = msg![env; this titleRectForContentRect:bounds];
+    let content: CGRect = msg![env; this contentRectForBounds:bounds];
+    let image_frame: CGRect = msg![env; this imageRectForContentRect:content];
+    let title_frame: CGRect = msg![env; this titleRectForContentRect:content];
     () = msg![env; image_view setFrame:image_frame];
     () = msg![env; label setFrame:title_frame];
 }
-- (CGRect)imageRectForContentRect:(CGRect)bounds { content_frames(env, this, bounds).0 }
-- (CGRect)titleRectForContentRect:(CGRect)bounds { content_frames(env, this, bounds).1 }
+- (UIEdgeInsets)imageEdgeInsets { env.objc.borrow::<UIButtonHostObject>(this).image_insets }
+- (())setImageEdgeInsets:(UIEdgeInsets)insets {
+    let button = env.objc.borrow_mut::<UIButtonHostObject>(this);
+    if button.image_insets != insets {
+        button.image_insets = insets;
+        () = msg![env; this layoutSubviews];
+    }
+}
+- (CGRect)imageRectForContentRect:(CGRect)bounds {
+    let insets = env.objc.borrow::<UIButtonHostObject>(this).image_insets;
+    insets.inset(content_frames(env, this, bounds).0)
+}
+- (UIEdgeInsets)titleEdgeInsets { env.objc.borrow::<UIButtonHostObject>(this).title_insets }
+- (())setTitleEdgeInsets:(UIEdgeInsets)insets {
+    let button = env.objc.borrow_mut::<UIButtonHostObject>(this);
+    if button.title_insets != insets {
+        button.title_insets = insets;
+        () = msg![env; this layoutSubviews];
+    }
+}
+- (CGRect)titleRectForContentRect:(CGRect)bounds {
+    let insets = env.objc.borrow::<UIButtonHostObject>(this).title_insets;
+    insets.inset(content_frames(env, this, bounds).1)
+}
+- (UIEdgeInsets)contentEdgeInsets { env.objc.borrow::<UIButtonHostObject>(this).content_insets }
+- (())setContentEdgeInsets:(UIEdgeInsets)insets {
+    let button = env.objc.borrow_mut::<UIButtonHostObject>(this);
+    if button.content_insets != insets {
+        button.content_insets = insets;
+        () = msg![env; this layoutSubviews];
+    }
+}
+- (CGRect)contentRectForBounds:(CGRect)bounds {
+    let insets = env.objc.borrow::<UIButtonHostObject>(this).content_insets;
+    insets.inset(bounds)
+}
 - (())setFrame:(CGRect)frame {
     () = msg_super![env; this setFrame:frame];
     // UIView's initializer sets the frame before UIButton's subviews exist.

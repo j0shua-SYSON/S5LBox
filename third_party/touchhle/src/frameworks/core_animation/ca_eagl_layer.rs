@@ -51,8 +51,7 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
     }
 
     let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
-    // Assumes the windows in the list are ordered back-to-front.
-    // TODO: this may not be correct once we support windowLevel.
+    // UIWindow maintains the list in level order, back to front.
     let Some(top_window) = windows
         .into_iter()
         .rev()

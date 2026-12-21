@@ -221,8 +221,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         let touch: id = msg![env; touches_arr objectAtIndex:i];
         let &UITouchHostObject { location, .. } = env.objc.borrow(touch);
 
-        // Assumes the windows in the list are ordered back-to-front.
-        // TODO: this may not be correct once we support windowLevel.
+        // Hit test from the highest window level down.
         let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
         let Some((window, location_in_window)) = windows.into_iter().rev().find_map(|window| {
             if msg![env; window isHidden] {

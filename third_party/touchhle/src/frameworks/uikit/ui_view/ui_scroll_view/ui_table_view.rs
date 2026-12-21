@@ -418,9 +418,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg_super![env; this setContentOffset:offset];
     layout(env, this);
 }
-- (())setContentOffset:(CGPoint)offset animated:(bool)_animated {
-    () = msg![env; this setContentOffset:offset];
-}
 - (NSInteger)numberOfSections {
     layout(env, this);
     env.objc.borrow::<Table>(this).counts.len() as NSInteger
@@ -493,7 +490,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     };
     () = msg![env; this setContentOffset:(CGPoint { x: 0.0, y: y.min((size.height - bounds.size.height).max(0.0)).max(0.0) })];
 }
-- (())touchesBegan:(id)touches withEvent:(id)_event {
+- (())touchesBegan:(id)touches withEvent:(id)event {
+    () = msg_super![env; this touchesBegan:touches withEvent:event];
     let point = touch_location(env, touches, this);
     let t = env.objc.borrow_mut::<Table>(this); t.touch_start = Some(point); t.dragged = false;
 }
@@ -503,9 +501,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     if t.touch_start.is_some_and(|start| (point.x-start.x).abs() + (point.y-start.y).abs() > 6.0) { t.dragged = true; }
     if t.dragged { () = msg_super![env; this touchesMoved:touches withEvent:event]; }
 }
-- (())touchesEnded:(id)touches withEvent:(id)_event {
+- (())touchesEnded:(id)touches withEvent:(id)event {
     let t = env.objc.borrow_mut::<Table>(this);
     let select = t.touch_start.take().is_some() && !t.dragged && t.allows_selection;
+    () = msg_super![env; this touchesEnded:touches withEvent:event];
     if !select { return; }
     let point = touch_location(env, touches, this);
     let mut path: id = msg![env; this indexPathForRowAtPoint:point];
@@ -519,8 +518,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         () = msg![env; delegate tableView:this didSelectRowAtIndexPath:path];
     }
 }
-- (())touchesCancelled:(id)_touches withEvent:(id)_event {
+- (())touchesCancelled:(id)touches withEvent:(id)event {
     env.objc.borrow_mut::<Table>(this).touch_start = None;
+    () = msg_super![env; this touchesCancelled:touches withEvent:event];
 }
 - (())dealloc {
     let t = env.objc.borrow_mut::<Table>(this);

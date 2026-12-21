@@ -33,6 +33,7 @@ pub const EROFS: i32 = 30;
 pub const ERANGE: i32 = 34;
 pub const EAGAIN: i32 = 35;
 pub const EPROTONOSUPPORT: i32 = 43;
+pub const EAFNOSUPPORT: i32 = 47;
 pub const ENOTSUP: i32 = 45;
 pub const ECONNRESET: i32 = 54;
 pub const ETIMEDOUT: i32 = 60;
@@ -131,6 +132,7 @@ fn strerror(env: &mut Environment, err_num: i32) -> ConstPtr<u8> {
             EROFS => "Read-only file system",
             EAGAIN => "Resource temporarily unavailable",
             EPROTONOSUPPORT => "Protocol not supported",
+            EAFNOSUPPORT => "Address family not supported by protocol family",
             ENOTSUP => "Operation not supported",
             ECONNRESET => "Connection reset by peer",
             ETIMEDOUT => "Operation timed out",

@@ -21,7 +21,7 @@
 //! Useful resources:
 //! - [Beej's Guide to Network Programming](https://beej.us/guide/bgnet/html/index-wide.html)
 
-use crate::dyld::{export_c_func, FunctionExports};
+use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::libc::errno::{set_errno, EBADF, ECONNRESET, EINVAL, EPROTONOSUPPORT};
 use crate::libc::posix_io::{close, find_or_create_socket, is_socket, FileDescriptor};
 use crate::libc::time::timeval;
@@ -41,6 +41,21 @@ use std::time::Duration;
 pub const AF_INET: i32 = 2;
 pub const SOCK_STREAM: i32 = 1;
 pub const SOCK_DGRAM: i32 = 2;
+
+// Apps construct sockaddr_in6 values before checking whether IPv6 is available.
+// These symbols point to 16-byte structs, not to pointers to those structs.
+pub const CONSTANTS: ConstantExports = &[
+    ("_in6addr_any", HostConstant::Custom(|env| ipv6_address(env, 0))),
+    ("_in6addr_loopback", HostConstant::Custom(|env| ipv6_address(env, 1))),
+];
+
+fn ipv6_address(env: &mut Environment, last_byte: u8) -> ConstVoidPtr {
+    let address = env.mem.alloc(16);
+    let bytes = env.mem.bytes_at_mut(address.cast(), 16);
+    bytes.fill(0);
+    bytes[15] = last_byte;
+    address.cast_const()
+}
 
 const SOL_SOCKET: i32 = 0xffff;
 const SO_DEBUG: i32 = 0x1;
@@ -158,9 +173,14 @@ fn socket(env: &mut Environment, domain: i32, type_: i32, protocol: i32) -> File
         return -1;
     }
 
-    assert_eq!(domain, AF_INET);
-    assert!(type_ == SOCK_STREAM || type_ == SOCK_DGRAM);
-    assert!(protocol == IPPROTO_TCP || protocol == IPPROTO_UDP || protocol == 0);
+    if domain != AF_INET {
+        set_errno(env, crate::libc::errno::EAFNOSUPPORT);
+        return -1;
+    }
+    if !matches!((type_, protocol), (SOCK_STREAM, 0 | IPPROTO_TCP) | (SOCK_DGRAM, 0 | IPPROTO_UDP)) {
+        set_errno(env, EPROTONOSUPPORT);
+        return -1;
+    }
 
     let fd = find_or_create_socket(env);
     assert!(!State::get(env).sockets.contains_key(&fd));

@@ -75,6 +75,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, Box::new(object), &mut env.mem)
 }
 
++ (id)pathsForResourcesOfType:(id)extension inDirectory:(id)directory {
+    if directory == nil {
+        return msg_class![env; NSArray array];
+    }
+    let root = to_rust_string(env, directory);
+    let paths = resource_paths(env, &[root.into_owned()], extension);
+    autorelease(env, paths)
+}
+
 + (id)bundleWithURL:(id)url {
     let bundle: id = msg![env; this alloc];
     let bundle: id = msg![env; bundle initWithURL:url];
@@ -268,10 +277,56 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; NSURL fileURLWithPath:exec_path]
 }
 
+- (id)pathsForResourcesOfType:(id)extension inDirectory:(id)directory {
+    let path: id = msg![env; this resourcePath];
+    let root = to_rust_string(env, path);
+    let subdir = if directory == nil { String::new() } else { to_rust_string(env, directory).into_owned() };
+    // Localized resources follow the global resources. Use only one
+    // localization, respecting the user's preferred language order.
+    let mut roots = vec![root.to_string()];
+    let langs: id = msg_class![env; NSLocale preferredLanguages];
+    let count: NSUInteger = msg![env; langs count];
+    let mut locales = Vec::new();
+    for i in 0..count {
+        let lang: id = msg![env; langs objectAtIndex:i];
+        let lang = to_rust_string(env, lang);
+        if !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { continue; }
+        locales.push(format!("{lang}.lproj"));
+        let code = lang.split(['-', '_']).next().unwrap_or_default();
+        if let Some((_, names)) = LANG_ID_TO_LANG_PROJ.iter().find(|&&(candidate, _)| candidate == code) {
+            locales.extend(names.iter().map(|name| (*name).to_owned()));
+        }
+    }
+    locales.extend(["Base.lproj".to_string(), "en.lproj".to_string(), "English.lproj".to_string()]);
+    for name in locales {
+        let localized = format!("{root}/{name}");
+        if env.fs.is_dir(GuestPath::new(&localized)) {
+            roots.push(localized);
+            break;
+        }
+    }
+    if !subdir.is_empty() {
+        if subdir.starts_with('/') || subdir.split('/').any(|part| part=="..") {
+            return msg_class![env; NSArray array];
+        }
+        for dir in &mut roots {
+            dir.push('/');
+            dir.push_str(subdir.trim_end_matches('/'));
+        }
+    }
+    let paths = resource_paths(env, &roots, extension);
+    autorelease(env, paths)
+}
+
 - (id)pathForResource:(id)name // NSString*
                ofType:(id)extension // NSString*
           inDirectory:(id)directory { // NSString*
-    assert!(name != nil); // TODO
+    if name == nil {
+        let list: id = msg![env; this pathsForResourcesOfType:extension inDirectory:directory];
+        let count: NSUInteger = msg![env; list count];
+        if count == 0 { return nil; }
+        return msg![env; list objectAtIndex:0u32];
+    }
 
     // TODO: cache result of lookups
 
@@ -470,6 +525,38 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+fn resource_paths(env: &mut Environment, directories: &[String], extension: id) -> id {
+    let ext = if extension == nil {
+        String::new()
+    } else {
+        to_rust_string(env, extension).into_owned()
+    };
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for directory in directories {
+        let Ok(names) = env.fs.enumerate(GuestPath::new(directory)) else {
+            continue;
+        };
+        let mut names: Vec<_> = names
+            .filter(|name| {
+                !name.starts_with('.')
+                    && (ext.is_empty()
+                        || name
+                            .rsplit_once('.')
+                            .is_some_and(|(_, suffix)| suffix == ext))
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            if seen.insert(name.clone()) {
+                let path = format!("{}/{name}", directory.trim_end_matches('/'));
+                files.push(from_rust_string(env, path));
+            }
+        }
+    }
+    ns_array::from_vec(env, files)
+}
 
 fn path_for_resource_helper(
     env: &mut Environment,

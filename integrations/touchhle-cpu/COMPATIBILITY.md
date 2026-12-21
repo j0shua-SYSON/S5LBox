@@ -63,7 +63,7 @@ not establish functionality. Device results below identify their tested build.
 | Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | Desktop startup: missing NSNetServiceBrowser. |
 | Trism | 1.4 | Complete a puzzle session and retain progress | Desktop build 106a36be passes title shadows, parameterless delayed selectors and relative view insertion; startup now reaches missing NSNumberFormatter. |
 | Aqua Forest | 1.1.3 | Draw and interact with a physics scene; complete a level | Device build b6082ad3: category and level menus work; touch-tutorial scenes respond to swipes, and a drawing tutorial displays water drawn with a sustained stroke. The material picker opens but clips some labels. Level completion, saved progress, sustained frame pacing and audio remain unverified. |
-| Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | Device build ad3bdfa0 reaches the first mission and renders its world. Pause responds and save serialization progresses beyond the mutable-data and primitive-encoding failures. Displaying save slots now fails on missing NSDateFormatter setDateStyle:. Steering, mission completion and successful save/reload remain unverified. |
+| Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | Device build 52d6dcea renders the mission, saves to an empty slot, closes normally through Home and retains the slot after reopening. Loading that slot restores the rendered mission, and Resume responds. Save-slot dates display without the previous NSDateFormatter failure. Tilt steering, firing, mission completion and sustained play remain unverified. |
 | SPACE DEADBEEF | 1.01 | Sustained gameplay, firing, pause/resume and restart | Desktop startup: no crash during 25 seconds; functionality unverified. |
 | Trace | 1.3 | Draw paths, complete a stage and retain progress | Device build 23a5d292: orientation corrected, first two levels completed, platform drawing and jumping work. First-level completion time survives relaunch and app reinstall; longer play remains untested. |
 
@@ -378,13 +378,16 @@ explicit format fields, owns copied formats and retained timezones, and handles
 dates outside the 32-bit POSIX timestamp range. The local ARMv6 Foundation suite
 passes on 101c3562, including style changes, quoted literals, millisecond rollover
 and timezone ownership. Configurable locales/calendars and general timezone data
-remain outside this change. Chopper save/reload verification is pending.
+remain outside this change. Device build 52d6dcea verifies Chopper's save-slot
+display and save/load across closing and reopening the app, as recorded above.
 
 Image loading now preserves whether the source has an alpha channel. Opaque
 JPEGs and RGB/RGBX images report padding rather than premultiplied alpha;
 copies, crops and PNG exports retain that distinction. RGBX snapshots normalize
 unused bytes to opaque pixels without changing the caller's buffer. The change
 includes Rust decoding tests and an ARMv6 fixture for image metadata, copying,
-cropping, export and padding. Build and device verification are pending; this
-addresses Fieldrunners' image-format selection, not a complete compatibility
-claim.
+cropping, export and padding. Local image tests and the ARMv6 Foundation suite
+pass, and both core and touchHLE CI pass on 3f2ea14f. The updated device build
+still shows Fieldrunners' empty map chooser with existing app data. A fresh-cache
+comparison remains incomplete; this fixes the image metadata contract without
+establishing that it resolves the game's missing artwork.
