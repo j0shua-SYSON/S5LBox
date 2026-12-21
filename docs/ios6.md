@@ -3065,6 +3065,28 @@ It reaches an AudioComplex write of `7` to `0x84304000` at
 `0x8078b4d6` after 283,831,911 steps. This establishes controller
 programming only.
 
+## AudioComplex channel requests
+
+The optional S5L8920 route model records the programming shared by the
+loader and the kernel. In N88 build 10B500 the device tree lists three
+DMA slots. Both owners write `7` to `0x84304000`. In the earlier N88
+7E18 kernel the four advertised slots correspond to a write of `15`.
+The full channel mask is an inference from these callers. The effect of
+other masks and the hardware meaning of a repeated request remain open.
+
+With gate `0x18` open, an aligned word at `0x84400000 + 4 * slot`
+selects one of the six I2S sources using bit 16 and one source bit.
+The driver pairs each two sources with the same page. Its descriptor
+address is `0x84500000 + 4096 * (source / 2) + 4 * slot` using integer
+division. The loader clears the unused fourth slot in the three-channel
+configuration. The board retains requests with the clock closed and
+discards the route configuration at reset.
+
+The host can query a programmed slot. No guest register readback, FIFO
+transfer, interrupt, sample clock or playback follows from this request.
+Missing configuration, malformed requests and unsupported endpoints
+continue to stop the accessing CPU.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

@@ -79,6 +79,8 @@
 #define S5L8920_USB_CONTROL_COUNT 6u
 #define S5L8920_AUDIO_NCO_BASE UINT32_C(0x84300014)
 #define S5L8920_AUDIO_GATE 0x18u
+#define S5L8920_AUDIO_AHB_REQUEST UINT32_C(0x84304000)
+#define S5L8920_AUDIO_APB_BASE UINT32_C(0x84400000)
 #define S5L8920_CDMA_GATE 0x25u
 #define S5L8920_SDHC_GATE 0x23u /* Target device-clocks maps logical SDIO gate10 here. */
 #define S5L8920_AES_KEY_DISABLE UINT32_C(0x87800000)
@@ -201,6 +203,17 @@ typedef struct {
     uint8_t programmed; /* Control bit0, coefficient A bit1, B bit2. */
 } s5l8920_audio_nco_t;
 
+/* Software requests on the two AudioComplex windows. A selected source
+ * describes a FIFO address in the DMA descriptor, not an active stream. */
+typedef struct {
+    uint32_t route[4];
+    uint8_t channels, requested, programmed;
+} s5l8920_audio_routing_t;
+
+typedef struct {
+    uint32_t source, fifo_address;
+} s5l8920_audio_route_t;
+
 /* Key-disable latch only. No default fuse/handoff value or key material. */
 typedef struct {
     uint16_t initial, value;
@@ -292,7 +305,21 @@ typedef struct {
     s5l8920_swi_t *swi;
     s5l8920_fmi_t *fmi[S5L8920_FMI_COUNT];
     s5l8920_sdhc_t *sdhc;
+    s5l8920_audio_routing_t audio_routing;
 } s5l8920_t;
+
+/* Optional N88 route programming. Choose the three or four channels
+ * advertised by the corresponding tree before the first write. The
+ * ownership mask is inferred from matching driver and loader requests.
+ * Only complete masks, the observed inactive fourth slot clear, and
+ * one-hot selections of the six I2S sources are supported. Reads, FIFO
+ * contents, DMA completion, IRQs and audio output remain unavailable.
+ * Closing gate 0x18 retains requests. Board reset removes this option. */
+bool s5l8920_audio_configure_routes(s5l8920_t *m, unsigned channels);
+/* Inspect the driver's latest complete request for a slot. This passive
+ * host query does not implement register readback or consume data. */
+bool s5l8920_audio_requested_route(const s5l8920_t *m, unsigned slot,
+                                   s5l8920_audio_route_t *route);
 
 /* Requires a zero-initialized object, freed before reuse. Allocates the matching
  * iBoot RAM geometry and selects Cortex-A8. CPU identity/ECC configuration,

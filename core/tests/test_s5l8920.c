@@ -2777,6 +2777,100 @@ static void test_dmc_configuration(s5l8920_t *m) {
     CHECK(s5l8920_reset(m),"DMC final reset");
 }
 
+static void test_audio_routing(s5l8920_t *m) {
+    const uint32_t request=0x84304000u, apb=0x84400000u;
+    const uint32_t gate=S5L8920_CLOCK_GATE_BASE+4u*S5L8920_AUDIO_GATE;
+    CHECK(!s5l8920_audio_configure_routes(NULL,3) && !s5l8920_audio_configure_routes(m,3),
+          "audio routing on absent board");
+    CHECK(s5l8920_init(m),"audio board");
+    if (!m->ram) return;
+    CHECK(!s5l8920_audio_configure_routes(m,3),"routing without gate input");
+    CHECK(s5l8920_clock_gate_configure(m,S5L8920_AUDIO_GATE,0),"audio gate input");
+    for (unsigned count=3;count<=4;++count) {
+        uint32_t mask=(1u<<count)-1u;
+        s5l8920_audio_route_t route={0xdd,0xee};
+        CHECK(!s5l8920_audio_requested_route(m,0,&route),"route before setup");
+        CHECK(!s5l8920_audio_configure_routes(m,2) && !s5l8920_audio_configure_routes(m,5),
+              "unknown channel count");
+        CHECK(s5l8920_audio_configure_routes(m,count),"audio channel count");
+        m->bus.write32(m,request,mask);
+        CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED && !m->audio_routing.requested,
+              "mask allowed with gate closed");
+        s5l8920_clear_bus_failure(m);
+        m->bus.write32(m,gate,15);
+        m->bus.write32(m,apb,0x10002);
+        CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED && !m->audio_routing.programmed,
+              "route before channel mask");
+        s5l8920_clear_bus_failure(m);
+        for (unsigned value=0;value<32;++value) {
+            if (value==mask) continue;
+            m->bus.write32(m,request,value);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED && !m->audio_routing.requested,
+                  "partial or invalid mask");
+            s5l8920_clear_bus_failure(m);
+        }
+        m->bus.write32(m,request,mask);
+        CHECK(!m->bus_failure.reason && m->audio_routing.requested==mask,"driver startup mask");
+        CHECK(!s5l8920_audio_requested_route(m,0,&route) && route.source==0xdd && route.fifo_address==0xee,
+              "invented a request");
+        for (unsigned slot=0;slot<4;++slot) {
+            if (slot==count) {
+                m->bus.write32(m,apb+12,0);
+                CHECK(!m->bus_failure.reason && !s5l8920_audio_requested_route(m,3,&route),
+                      "inactive loader slot");
+                continue;
+            }
+            for (unsigned source=0;source<6;++source) {
+                m->bus.write32(m,apb+4*slot,0x10000u|(1u<<source));
+                CHECK(!m->bus_failure.reason && s5l8920_audio_requested_route(m,slot,&route),
+                      "one-hot source");
+                CHECK(route.source==source && route.fifo_address==0x84500000u+(source>>1)*4096+4*slot,
+                      "driver FIFO address");
+            }
+        }
+        CHECK(m->audio_routing.programmed==15 && !m->cpu.irq_line && !m->cpu.fiq_line &&
+              !m->audio_nco.programmed && !m->cpu.cycles,"route isolation");
+        s5l8920_audio_routing_t before=m->audio_routing;
+        CHECK(!s5l8920_audio_requested_route(m,4,&route) && !s5l8920_audio_requested_route(m,0,NULL),
+              "route result bounds");
+        const uint32_t invalid[]={0,1,3,0x10000,0x10003,0x10040,0x10080,0x30002,0xffffffff};
+        for (unsigned i=0;i<sizeof invalid/sizeof *invalid;++i) {
+            m->bus.write32(m,apb,invalid[i]);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"invalid audio source");
+            s5l8920_clear_bus_failure(m);
+        }
+        if (count==3) {
+            m->bus.write32(m,apb+12,0x10001);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"unavailable fourth channel");
+            s5l8920_clear_bus_failure(m);
+        }
+        for (unsigned index=0;index<5;++index) {
+            uint32_t a=index==4 ? request : apb+4*index;
+            (void)m->bus.read32(m,a);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"invented audio readback");
+            s5l8920_clear_bus_failure(m);
+            m->bus.write16(m,a,7);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_ACCESS_UNIMPLEMENTED,"audio halfword");
+            s5l8920_clear_bus_failure(m);
+            m->bus.write32(m,a+1,mask);
+            CHECK(m->bus_failure.reason==S5L8920_BUS_ACCESS_UNIMPLEMENTED,"unaligned audio write");
+            s5l8920_clear_bus_failure(m);
+        }
+        m->bus.write32(m,gate,0);
+        m->bus.write32(m,apb,0x10002);
+        CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"route while gated");
+        s5l8920_clear_bus_failure(m);
+        CHECK(s5l8920_audio_configure_routes(m,count) && !s5l8920_audio_configure_routes(m,7-count) &&
+              !memcmp(&before,&m->audio_routing,sizeof before),"preserve prior routing requests");
+        CHECK(s5l8920_reset(m) && !m->audio_routing.channels && !m->audio_routing.programmed &&
+              !m->audio_routing.requested,"audio routing reset");
+        m->bus.write32(m,request,mask);
+        CHECK(m->bus_failure.reason==S5L8920_BUS_UNMAPPED,"routing attached after reset");
+        s5l8920_clear_bus_failure(m);
+    }
+    s5l8920_free(m);
+}
+
 static void test_audio_nco(s5l8920_t *m) {
     const uint32_t base=0x84300014u;
     const unsigned gate=0x18u;
@@ -4545,6 +4639,7 @@ int main(void) {
     test_dsim_board();
     test_empty_nvram_proxy();
     s5l8920_t m = {0};
+    test_audio_routing(&m);
     if (!test_cpu_gate_setup(&m)) return 1;
     if (!test_cpu_idle_gate(&m)) return 1;
     test_pmu_pin_image(&m);

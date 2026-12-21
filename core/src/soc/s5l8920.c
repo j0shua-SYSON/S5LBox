@@ -23,9 +23,66 @@ static bool audio_nco_address(uint32_t address) {
     return address>=S5L8920_AUDIO_NCO_BASE && address-S5L8920_AUDIO_NCO_BASE<12u;
 }
 
-static bool audio_nco_enabled(const s5l8920_t *m) {
+static bool audio_gate_open(const s5l8920_t *m) {
     return m->clock_gate[S5L8920_AUDIO_GATE].configured &&
         (m->clock_gate[S5L8920_AUDIO_GATE].value&15u)==15u;
+}
+
+bool s5l8920_audio_configure_routes(s5l8920_t *m, unsigned channels) {
+    if (!m || !m->ram || (channels!=3u && channels!=4u) ||
+        !m->clock_gate[S5L8920_AUDIO_GATE].configured) return false;
+    if (m->audio_routing.channels) return m->audio_routing.channels==channels;
+    m->audio_routing.channels=(uint8_t)channels;
+    return true;
+}
+
+static bool audio_route_address(const s5l8920_t *m,uint32_t address) {
+    return m->audio_routing.channels &&
+        ((address>=S5L8920_AUDIO_AHB_REQUEST && address-S5L8920_AUDIO_AHB_REQUEST<4u) ||
+         (address>=S5L8920_AUDIO_APB_BASE && address-S5L8920_AUDIO_APB_BASE<16u));
+}
+
+static bool audio_source(uint32_t value,unsigned *source) {
+    for (unsigned i=0;i<6u;++i) {
+        if (value==(0x10000u|(1u<<i))) {
+            *source=i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool audio_route_write(s5l8920_audio_routing_t *r,uint32_t address,uint32_t value) {
+    if (address==S5L8920_AUDIO_AHB_REQUEST) {
+        /* 7E18 advertises four DMA slots and requests 0xf. In 10B500
+         * only three remain on AudioComplex, and both LLB and the
+         * driver request 7. No partial mask changes are inferred. */
+        if (value!=((1u<<r->channels)-1u)) return false;
+        r->requested=(uint8_t)value;
+        return true;
+    }
+    unsigned slot=(address-S5L8920_AUDIO_APB_BASE)/4u, source;
+    if (!r->requested || slot>=4u) return false;
+    if (r->requested&(1u<<slot)) {
+        if (!audio_source(value,&source)) return false;
+    } else if (value) return false;
+    r->route[slot]=value;
+    r->programmed|=(uint8_t)(1u<<slot);
+    return true;
+}
+
+bool s5l8920_audio_requested_route(const s5l8920_t *m, unsigned slot,
+                                   s5l8920_audio_route_t *route) {
+    if (!m || !m->ram || !route || slot>=4u) return false;
+    const s5l8920_audio_routing_t *r=&m->audio_routing;
+    unsigned source;
+    if (!(r->programmed&r->requested&(1u<<slot)) ||
+        !audio_source(r->route[slot],&source)) return false;
+    /* The N88 driver's descriptor groups each I2S source pair on one
+     * page and places the four candidate channel words at its start. */
+    route->source=source;
+    route->fifo_address=0x84500000u+(source/2u)*0x1000u+slot*4u;
+    return true;
 }
 
 static bool aes_key_disable_address(uint32_t address) {
@@ -551,11 +608,16 @@ static uint32_t read_value(s5l8920_t *m, uint32_t address, unsigned size) {
         else return m->aes_key_disable.value;
         return 0u;
     }
+    if (audio_route_address(m,address)) {
+        fail(m,size==4u && !(address&3u) ? S5L8920_BUS_REGISTER_REFUSED :
+             S5L8920_BUS_ACCESS_UNIMPLEMENTED,address,size,false,0u);
+        return 0u;
+    }
     if (audio_nco_address(address)) {
         unsigned index=(address-S5L8920_AUDIO_NCO_BASE)/4u;
         if (size!=4u || (address&3u))
             fail(m,S5L8920_BUS_ACCESS_UNIMPLEMENTED,address,size,false,0u);
-        else if (!audio_nco_enabled(m) || !index || !(m->audio_nco.programmed&(1u<<index)))
+        else if (!audio_gate_open(m) || !index || !(m->audio_nco.programmed&(1u<<index)))
             fail(m,S5L8920_BUS_REGISTER_REFUSED,address,size,false,0u);
         else return m->audio_nco.coefficient[index-1u];
         return 0u;
@@ -783,11 +845,18 @@ static void write_value(s5l8920_t *m, uint32_t address, unsigned size, uint32_t 
         else m->aes_key_disable.value|=(uint16_t)value;
         return;
     }
+    if (audio_route_address(m,address)) {
+        if (size!=4u || (address&3u))
+            fail(m,S5L8920_BUS_ACCESS_UNIMPLEMENTED,address,size,true,value);
+        else if (!audio_gate_open(m) || !audio_route_write(&m->audio_routing,address,value))
+            fail(m,S5L8920_BUS_REGISTER_REFUSED,address,size,true,value);
+        return;
+    }
     if (audio_nco_address(address)) {
         unsigned index=(address-S5L8920_AUDIO_NCO_BASE)/4u;
         if (size!=4u || (address&3u))
             fail(m,S5L8920_BUS_ACCESS_UNIMPLEMENTED,address,size,true,value);
-        else if (!audio_nco_enabled(m) || (!index && value!=0u && value!=0xd00u))
+        else if (!audio_gate_open(m) || (!index && value!=0u && value!=0xd00u))
             fail(m,S5L8920_BUS_REGISTER_REFUSED,address,size,true,value);
         else {
             if (!index) m->audio_nco.control=value;
@@ -1889,6 +1958,7 @@ bool s5l8920_reset(s5l8920_t *m) {
         m->clock_gate[gate].value=m->clock_gate[gate].initial;
     memset(m->clock_selector,0,sizeof m->clock_selector);
     memset(&m->audio_nco,0,sizeof m->audio_nco);
+    memset(&m->audio_routing,0,sizeof m->audio_routing);
     m->aes_key_disable.value=m->aes_key_disable.initial;
     memset(&m->dmc,0,sizeof m->dmc);
     m->dmc.state=S5L8920_DMC_CONFIG;
