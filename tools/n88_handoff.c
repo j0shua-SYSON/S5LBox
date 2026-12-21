@@ -307,6 +307,15 @@ static bool configure_dart(s5l8920_t *board, const n88_dart_inputs_t *inputs) {
     return true;
 }
 
+static bool configure_sensors(n88_handoff_t *g) {
+    /* N88 iBoot at 0x4ff04e24 writes zero to the auxiliary byte. The
+     * kernel uses this prior configuration without writing it again. */
+    g->board.bus.write8(g->board.bus.ctx, S5L8920_I2C_BASE + 0x14, 0);
+    return !arm_bus_access_failed(&g->board.bus) &&
+           lis331dl_init(&g->accelerometer, true, 1000000) &&
+           ak8973_init(&g->compass, true, false, NULL, 0);
+}
+
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                       const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
@@ -324,6 +333,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         !configure_tree(g, length, options) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         (options && options->dart && !configure_dart(&g->board, options->dart)) ||
+        (options && options->sensors && !configure_sensors(g)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;
@@ -345,13 +355,48 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     return false;
 }
 
+static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
+    s5l8920_t *m = &g->board;
+    const s5l8920_i2c_t *i = &m->i2c[0];
+    if (g->accelerometer.reboot_remaining && !lis331dl_advance(&g->accelerometer, ns))
+        return false;
+    if ((g->compass.powerdown_remaining || g->compass.eeprom_remaining) &&
+        !ak8973_advance(&g->compass, ns)) return false;
+    if (!i->active) return true;
+    if (i->sequence != g->i2c0_sequence) {
+        /* First tick observing the request. At 400 kHz each byte needs
+         * nine bit clocks, or 540 ticks, including ACK. Random reads
+         * send the slave address twice. No responder at address 1f. */
+        g->i2c0_sequence = i->sequence;
+        unsigned bytes = i->address == 0x1f ? 1u : i->length + (i->write ? 2u : 3u);
+        g->i2c0_remaining = 540u * bytes;
+        return true;
+    }
+    if (g->i2c0_remaining && --g->i2c0_remaining) return true;
+    if (i->address == 0x1d) {
+        if (!s5l8920_lis331dl_service(m, 0, i->sequence, &g->accelerometer)) return false;
+        ++g->accel_transfers;
+    } else if (i->address == g->compass.address) {
+        if (!s5l8920_ak8973_service(m, 0, i->sequence, &g->compass)) return false;
+        ++g->compass_transfers;
+    } else if (i->address == 0x1f) {
+        if (!s5l8920_i2c_complete(m, 0, i->sequence, false, NULL, 0)) return false;
+        ++g->address_nacks;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
     if (!g || !s5l8920_timebase_clock(&g->board, 1)) return N88_TICK_TIMEBASE;
     s5l8920_t *m = &g->board;
-    if (!m->spi_flash[0]) return N88_TICK_OK;
+    if (!m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
 
     /* At 24 MHz, three ticks deliver 41 + 42 + 42 nanoseconds. */
     unsigned ns = m->timebase_ticks % 3 == 1 ? 41 : 42;
+    if (g->accelerometer.initialized && !sensors_tick(g, ns)) return N88_TICK_I2C0;
+    if (!m->spi_flash[0]) return N88_TICK_OK;
     if (m->spi_flash[0] != &g->spi0_flash ||
         !sst25vf080b_advance(&g->spi0_flash, ns)) return N88_TICK_SPI0;
     const s5l8920_spi_t *s = &m->spi[0];

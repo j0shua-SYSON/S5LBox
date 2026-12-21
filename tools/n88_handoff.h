@@ -22,6 +22,10 @@ typedef struct {
     n88_clock_report_t clocks;
     sst25vf080b_t spi0_flash;
     uint64_t spi0_bytes;
+    lis331dl_t accelerometer;
+    ak8973_t compass;
+    uint64_t i2c0_sequence, i2c0_remaining;
+    uint64_t accel_transfers, compass_transfers, address_nacks;
     uint8_t unprepared[N88_TREE_CAPACITY];
     uint32_t blocked_address;
 } n88_handoff_t;
@@ -45,6 +49,7 @@ typedef struct {
     bool has_seed;
     uint16_t seed;
     bool empty_config;
+    bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     bool zero_backlight;
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
@@ -71,7 +76,8 @@ bool n88_spi0_attach(n88_handoff_t *guest);
 typedef enum {
     N88_TICK_OK,
     N88_TICK_TIMEBASE,
-    N88_TICK_SPI0
+    N88_TICK_SPI0,
+    N88_TICK_I2C0
 } n88_tick_result_t;
 
 /* Deliver one 24 MHz tick to the board and any attached device. A device

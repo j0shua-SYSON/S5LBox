@@ -143,7 +143,8 @@ static int run(n88_handoff_t *g, uint64_t budget) {
         if (phase >= 25) {
             n88_tick_result_t tick = n88_handoff_tick(g);
             if (tick != N88_TICK_OK) {
-                stop = tick == N88_TICK_SPI0 ? "spi0-stop" : "timebase-stop";
+                stop = tick == N88_TICK_SPI0 ? "spi0-stop" :
+                       tick == N88_TICK_I2C0 ? "i2c0-stop" : "timebase-stop";
                 break;
             }
             phase -= 25;
@@ -180,6 +181,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->zero_backlight = true;
         } else if (!strcmp(argv[i], "--spi0-sst") && !paths->spi0) {
             paths->spi0 = true;
+        } else if (!strcmp(argv[i], "--i2c0-sensors") && !options->sensors) {
+            options->sensors = true;
         } else {
             const char **path;
             if (!strcmp(argv[i], "--iboot")) path = &paths->iboot;
@@ -192,7 +195,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             *path = argv[++i];
         }
     }
-    return (!paths->gpio_levels || paths->iboot) &&
+    return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
            (!paths->spi0 || (paths->gpio_levels && paths->llb));
 }
 
@@ -203,7 +206,8 @@ int main(int argc, char **argv) {
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
-              "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] kernel.macho devicetree.bin\n"
+              "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] "
+              "[--i2c0-sensors] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -309,7 +313,18 @@ int main(int argc, char **argv) {
                (unsigned)guest.board.dart[1].table_input_mask);
     if (paths.spi0)
         puts("SPI0 cold SST25VF080B candidate without array, 24 MHz NCLK, GPIO 148, gate 9");
+    if (options.sensors)
+        puts("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e without EEPROM, 1f absent");
     int result = run(&guest, steps);
+    if (options.sensors) {
+        const s5l8920_i2c_t *bus = &guest.board.i2c[0];
+        printf("I2C0 accel=%" PRIu64 " compass=%" PRIu64 " nacks=%" PRIu64 "\n",
+               guest.accel_transfers, guest.compass_transfers, guest.address_nacks);
+        if (bus->active)
+            printf("I2C0 pending=%" PRIu64 " addr=%02x reg=%02x %s length=%u remaining=%" PRIu64 "\n",
+                   bus->sequence, (unsigned)bus->address, (unsigned)bus->subaddress,
+                   bus->write ? "write" : "read", (unsigned)bus->length, guest.i2c0_remaining);
+    }
     if (paths.spi0)
         printf("SPI0 bytes=%" PRIu64 " flash-sr=%02x selected=%u command=%02x address=%06" PRIx32 "\n",
                guest.spi0_bytes, (unsigned)guest.spi0_flash.status,

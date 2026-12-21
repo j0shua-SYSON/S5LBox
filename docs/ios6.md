@@ -2944,6 +2944,27 @@ identification bytes, interrupt delivery and refusal of the first
 unavailable array byte without a partial transfer. These checks do not
 identify a physical chip or establish the contents of its storage.
 
+### I2C0 during kernel entry
+
+`--i2c0-sensors` requires `--iboot`. It applies the zero byte written to
+the controller's auxiliary register by the N88 bootloader and enables
+two powered sensor models. The LIS331DL uses address `0x1d` and a 1 ms
+reload interval. A single AK8973 occupies `0x1e` without EEPROM data.
+The alternate compass address `0x1f` gets an address NACK. A missing
+calibration byte or a request for another device leaves the transfer
+pending and stops the runner.
+
+At the assumed 400 kHz each address or data byte, including ACK, takes
+540 timebase ticks. A one-byte random read takes 2,160 ticks after the
+first tick that observes the request. This lower bound omits stretching
+and extra time for start and stop conditions. Host tests exercise both
+interrupt delivery and acknowledgement.
+
+With the SPI0 option above the kernel requests register `0x0f` from
+`0x1d` and acknowledges completion. The next stop is the first missing
+NOR byte at `0x0fc000`, after 268,901,675 steps. The controller has
+exchanged 12 bytes at this point.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

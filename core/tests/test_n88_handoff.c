@@ -411,6 +411,72 @@ static int test_spi0(void) {
     return 0;
 }
 
+static int sensor_request(unsigned address, unsigned reg, int data) {
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_I2C_BASE;
+    b->write32(b->ctx, base, address);
+    b->write32(b->ctx, base + 8, 0xf0);
+    b->write32(b->ctx, base + 0x10, reg);
+    b->write32(b->ctx, base + 0x18, 1);
+    if (data >= 0) b->write32(b->ctx, base + 0x20, (unsigned)data);
+    b->write32(b->ctx, base + 0x24, data < 0 ? 4 : 5);
+    CHECK(!arm_bus_access_failed(b) && guest.board.i2c[0].active);
+    return 0;
+}
+
+static int wait_for_sensor(unsigned ticks, n88_tick_result_t result) {
+    s5l8920_i2c_t *i = &guest.board.i2c[0];
+    uint64_t start = guest.board.timebase_ticks;
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(guest.i2c0_sequence == i->sequence && guest.i2c0_remaining == ticks);
+    for (unsigned t = 1; t < ticks; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(i->active && !i->status && guest.i2c0_remaining == 1);
+    CHECK(n88_handoff_tick(&guest) == result);
+    CHECK(!guest.i2c0_remaining && guest.board.timebase_ticks == start + ticks + 1);
+    CHECK(!guest.board.cpu.cycles && !guest.board.bus_failure.reason);
+    return 0;
+}
+
+static int test_sensors(void) {
+    const n88_options_t options = {.sensors = true};
+    const uint32_t base = S5L8920_I2C_BASE;
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!m->i2c[0].programmed && !guest.accelerometer.initialized && !guest.compass.initialized);
+    n88_handoff_free(&guest);
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(m->i2c[0].programmed == 4 && !m->i2c[1].programmed && !m->i2c[2].programmed);
+    CHECK(guest.accelerometer.initialized && guest.compass.initialized && !guest.compass.eeprom_known);
+    b->write32(b->ctx, S5L8920_VIC_BASE + 0x10, 1u << S5L8920_I2C0_IRQ);
+    CHECK(!sensor_request(0x1d, 0xf, -1) && !wait_for_sensor(2160, N88_TICK_OK));
+    CHECK(!m->i2c[0].active && m->cpu.irq_line && !m->cpu.fiq_line);
+    CHECK(b->read32(b->ctx, base + 12) == 0x10 && b->read32(b->ctx, base + 0x20) == 0x3b);
+    b->write32(b->ctx, base + 12, 0x10);
+    CHECK(!m->cpu.irq_line && guest.accel_transfers == 1);
+    CHECK(!sensor_request(0x1f, 0xc0, -1) && !wait_for_sensor(540, N88_TICK_OK));
+    CHECK(m->cpu.irq_line && b->read32(b->ctx, base + 12) == 0x20 && !m->i2c[0].rx_count);
+    CHECK(guest.address_nacks == 1 && !guest.compass_transfers);
+    b->write32(b->ctx, base + 12, 0x20);
+
+    CHECK(!sensor_request(0x1e, 0xe0, 2) && !wait_for_sensor(1620, N88_TICK_OK));
+    CHECK(guest.compass_transfers == 1 && guest.compass.eeprom_remaining == AK8973_EEPROM_START_NS);
+    b->write32(b->ctx, base + 12, 0x10);
+    for (unsigned t = 0; t < 7200; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(!guest.compass.eeprom_remaining);
+    CHECK(!sensor_request(0x1e, 0x66, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+    CHECK(m->i2c[0].active && !m->i2c[0].status && !m->i2c[0].rx_count);
+    CHECK(!m->cpu.irq_line && guest.compass_transfers == 1);
+    n88_handoff_free(&guest);
+
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!sensor_request(0x74, 0, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+    CHECK(m->i2c[0].active && !m->i2c[0].status && !m->i2c[0].rx_count);
+    CHECK(!guest.address_nacks && !guest.compass_transfers && !guest.accel_transfers);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -438,6 +504,7 @@ int main(void) {
     CHECK(!test_gpio());
     CHECK(!test_dart());
     CHECK(!test_spi0());
+    CHECK(!test_sensors());
 
     /* The CLI validates the complete LLB before the isolated call.
      * An immediate return in a synthetic unit case cannot provide clocks. */
