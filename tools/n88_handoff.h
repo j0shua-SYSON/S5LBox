@@ -8,6 +8,7 @@
 
 #include "n88_clock.h"
 #include "n88_display.h"
+#include "n88_nand.h"
 
 #define N88_KERNEL_VA     UINT32_C(0x80000000)
 #define N88_ARGS_PA       UINT32_C(0x41000000)
@@ -30,6 +31,7 @@ typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
     n88_clock_report_t clocks;
+    n88_nand_report_t nand;
     unsigned audio_steps;
     n88_display_t display;
     s5l8920_swi_t swi;
@@ -72,6 +74,8 @@ typedef struct {
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
+    const n88_nand_inputs_t *nand; /* Cold ID scan and publication only. */
+    const uint8_t *nand_iboot; /* Matching verified iBoot for NAND discovery. */
     const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
     const uint8_t *panel_identity; /* PINOT_PANEL_ID_BYTES for the external panel. */
     const n88_dsim_inputs_t *readback; /* Optional DSIM observations. */

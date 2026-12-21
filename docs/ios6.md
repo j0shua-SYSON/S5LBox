@@ -3143,6 +3143,39 @@ interrupt entry. The AP then reached the still-guarded disk property
 `#ce` at PC `0x809e35ba`. NAND discovery and filesystem access remain
 separate dependencies.
 
+## N88 NAND discovery
+
+`--nand-ids FILE` requires the matching `--iboot` and `--llb-clocks`
+images. The 144-byte input describes two banks, in order. For each bank
+supply eight READID bytes for each chip select 0 through 7, then eight
+bytes sampled with no chip selected. The no-chip sample must be entirely
+zero or entirely `ff`. The caller supplies even the empty slots. No
+geometry or ready status is assumed for an unspecified chip.
+
+A separate cold board runs the LLB clock routines and selected original
+10B500 iBoot startup intervals. They establish banked stacks, clear BSS,
+set up page tables, derive clock rates, initialize the allocator and
+prepare interrupt handling. The complete discovery routine at
+`0x4ff02134` programs the two flash controllers. The endpoint accepts
+reset and zero-address READID only. Each instruction after early startup
+supplies one functional timer tick and one service opportunity per bank.
+That timing is a host assumption.
+
+The original tree registration, disk lookup and publisher at
+`0x4ff16974` run on that same temporary board. The host requires
+the original disk node, an ordinary non-toggle and non-PPN result,
+a chip count and bitmap consistent with the samples, and 25 distinct
+word writes to 24 blank properties. Only those 100 bytes enter the
+kernel tree. The temporary board is freed before kernel entry. This
+procedure does not preserve a continuous bootloader execution context.
+
+For example, with both banks using selects 0 and 2 and the matching
+eight-byte ID record at iBoot offset `0x2b514`, either idle pattern
+produced four chips and bitmap `0x0505`. The kernel consumed the count,
+bitmap and data-bus count before its first unresolved differential
+signal setting. No physical geometry, page contents, ECC results or
+filesystem mount are established by this experiment.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

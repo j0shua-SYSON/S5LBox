@@ -212,6 +212,18 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
             memcpy(g->spi0_storage + 0xfe000, bank, S5L8920_NVRAM_PROXY_SIZE);
         }
     }
+    if (options && options->nand) {
+        /* The publisher resolved all 24 names against this exact tree.
+         * The caller discards the board if any field is no longer blank. */
+        for (unsigned i = 0; i < N88_NAND_WORDS; ++i) {
+            uint32_t offset = g->nand.offset[i];
+            if (length < 4 || offset > length - 4) return false;
+            for (unsigned j = 0; j < 4; ++j)
+                if (!g->unprepared[offset + j]) return false;
+            put32(g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE) + offset, g->nand.value[i]);
+            memset(g->unprepared + offset, 0, 4);
+        }
+    }
     if (options && options->has_seed) {
         uint8_t *field = prepare(g, &dt, &chosen, "random-seed", 2);
         if (!field) return false;
@@ -368,8 +380,13 @@ static bool configure_display(n88_handoff_t *g, size_t length, const n88_options
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                       const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
-    if (!g || !tree || !length || length > N88_TREE_CAPACITY ||
-        !s5l8920_init(&g->board)) return false;
+    if (!g || !tree || !length || length > N88_TREE_CAPACITY) return false;
+    n88_nand_report_t nand = {0};
+    if (options && (options->nand || options->nand_iboot) &&
+        !n88_nand_discover(options->nand, options->nand_iboot, options->llb, tree, length,
+                           &a8, &nand)) return false;
+    if (!s5l8920_init(&g->board)) return false;
+    g->nand = nand;
     g->bus = (arm_bus_t){
         .ctx = g, .read8 = read8, .read16 = read16, .read32 = read32,
         .write8 = write8, .write16 = write16, .write32 = write32,

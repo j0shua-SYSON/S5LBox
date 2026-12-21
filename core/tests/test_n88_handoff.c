@@ -477,6 +477,28 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_nand_guards(void) {
+    static const uint8_t empty_iboot[N88_IBOOT_SIZE], empty_llb[N88_LLB_SIZE];
+    const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
+    n88_nand_inputs_t samples = {0};
+    n88_nand_report_t result = {.steps = 77};
+    n88_options_t options = {.nand = &samples};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    options.nand_iboot = empty_iboot;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    options.llb = empty_llb;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    options.nand = NULL;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.bus.ctx && !guest.nand.steps);
+    CHECK(!n88_nand_discover(&samples, empty_iboot, empty_llb, tree, used, &config, &result));
+    CHECK(result.steps == 77 && !result.irqs);
+    samples.id[0][8][1] = 42;
+    CHECK(!n88_nand_discover(&samples, empty_iboot, empty_llb, tree, used, &config, &result));
+    CHECK(result.steps == 77 && !result.reads[0]);
+    return 0;
+}
+
 static int test_iop(void) {
     const uint32_t reset = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_RESET_GATE;
     const uint32_t clock = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_DEPENDENCY_GATE;
@@ -746,6 +768,7 @@ int main(void) {
     CHECK(!test_audio_guards());
     CHECK(!test_unavailable_slots());
     CHECK(!test_iop());
+    CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.
