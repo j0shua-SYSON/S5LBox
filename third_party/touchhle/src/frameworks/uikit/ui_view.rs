@@ -8,6 +8,7 @@
 //! Useful resources:
 //! - Apple's [View Programming Guide for iOS](https://developer.apple.com/library/archive/documentation/WindowsViews/Conceptual/ViewPG_iPhoneOS/Introduction/Introduction.html)
 
+mod text_input;
 pub mod ui_alert_view;
 pub mod ui_control;
 pub mod ui_image_view;
@@ -911,19 +912,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 // Ending a view-editing session
 
 - (bool)endEditing:(bool)force {
-    assert!(force);
     let responder: id = env.framework_state.uikit.ui_responder.first_responder;
-    let class = msg![env; responder class];
-    let ui_text_field_class = env.objc.get_known_class("UITextField", &mut env.mem);
-    if responder != nil && env.objc.class_is_subclass_of(class, ui_text_field_class) {
-        // we need to check if text field is in the current view hierarchy
-        let mut to_find = responder;
-        while to_find != nil {
-            if to_find == this {
-                return msg![env; responder resignFirstResponder];
-            }
-            to_find = msg![env; to_find superview];
+    let mut ancestor = responder;
+    while ancestor != nil {
+        if ancestor == this {
+            if !force { return msg![env; responder resignFirstResponder]; }
+            let class = msg![env; responder class];
+            let text_view = env.objc.get_known_class("UITextView", &mut env.mem);
+            return if env.objc.class_is_subclass_of(class, text_view) {
+                ui_scroll_view::ui_text_view::resign(env, responder, true)
+            } else {
+                ui_control::ui_text_field::resign(env, responder, true)
+            };
         }
+        ancestor = msg![env; ancestor superview];
     }
     false
 }

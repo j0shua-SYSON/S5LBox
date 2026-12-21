@@ -77,7 +77,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)isFirstResponder {
-    false
+    env.framework_state.uikit.ui_responder.first_responder == this
 }
 - (bool)canBecomeFirstResponder {
     false

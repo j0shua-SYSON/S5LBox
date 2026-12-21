@@ -14,6 +14,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct ControlState {
+    keyboard: KeyboardTraits,
     paused: bool,
     stopped: bool,
     // Guarded by the same mutex as pause/stop. Removal precedes destruction,
@@ -25,6 +26,27 @@ impl ControlState {
         for &device in &self.audio_devices {
             crate::audio::openal::set_device_paused(device as *mut _, self.paused || self.stopped);
         }
+    }
+}
+
+/// Only keyboard configuration crosses the display boundary. Text and
+/// selection remain in the guest's own UIKit objects.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct KeyboardTraits {
+    pub kind: i32,
+    pub appearance: i32,
+    pub return_key: i32,
+    pub capitalization: i32,
+    pub correction: i32,
+    pub automatic_return: bool,
+    pub secure: bool,
+    pub has_text: bool,
+}
+
+pub(crate) fn set_keyboard_traits(traits: KeyboardTraits) {
+    if let Some(control) = control() {
+        control.state.lock().unwrap_or_else(|e| e.into_inner()).keyboard = traits;
     }
 }
 
@@ -437,6 +459,14 @@ unsafe fn run_boundary(
 #[no_mangle]
 pub extern "C" fn s5lbox_hle_control_create() -> *const Control {
     Arc::into_raw(Arc::new(Control::default()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s5lbox_hle_control_keyboard(control: *const Control) -> KeyboardTraits {
+    let Some(control) = (unsafe { control.as_ref() }) else {
+        return KeyboardTraits::default();
+    };
+    control.state.lock().unwrap_or_else(|e| e.into_inner()).keyboard
 }
 
 #[no_mangle]

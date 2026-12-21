@@ -2011,7 +2011,98 @@ typedef struct { unsigned location,length; } NSRange;
 - (void)setText:(id)text;
 - (id)text;
 - (BOOL)resignFirstResponder;
+- (void)setPlaceholder:(id)text;
+- (id)placeholder;
+- (void)setSecureTextEntry:(BOOL)value;
+- (BOOL)isSecureTextEntry;
+- (void)insertText:(id)text;
+- (void)deleteBackward;
+- (BOOL)hasText;
+- (BOOL)becomeFirstResponder;
+- (BOOL)isFirstResponder;
 @end
+@interface UITextView : UIScrollView
+- (void)setEditable:(BOOL)editable;
+- (BOOL)isEditable;
+- (void)setText:(id)text;
+- (id)text;
+- (void)setSelectedRange:(NSRange)selection;
+- (NSRange)selectedRange;
+- (void)setKeyboardType:(int)type;
+- (int)keyboardType;
+- (void)setReturnKeyType:(int)type;
+- (int)returnKeyType;
+- (BOOL)becomeFirstResponder;
+- (BOOL)isFirstResponder;
+- (BOOL)endEditing:(BOOL)force;
+- (void)insertText:(id)text;
+- (void)deleteBackward;
+@end
+@interface EditingProbe : NSObject {
+@public unsigned began,changed,ended;
+    NSRange last;
+    BOOL holdFocus;
+}
+@end
+@implementation EditingProbe
+- (BOOL)textView:(id)view shouldChangeTextInRange:(NSRange)range replacementText:(id)input {
+    (void)view;
+    last=range;
+    return ![input isEqualToString:@"!"];
+}
+- (void)textViewDidBeginEditing:(id)view { (void)view; began++; }
+- (void)textViewDidChange:(id)view { (void)view; changed++; }
+- (BOOL)textViewShouldEndEditing:(id)view { (void)view; return !holdFocus; }
+- (void)textViewDidEndEditing:(id)view { (void)view; ended++; }
+@end
+static unsigned text_input_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    EditingProbe *probe=[[EditingProbe alloc] init];
+    CGRect frame={{0,0},{160,48}};
+    UITextView *view=[[UITextView alloc] initWithFrame:frame];
+    UITextField *field=[[UITextField alloc] initWithFrame:frame];
+    [view setDelegate:probe];
+    [view setKeyboardType:7];
+    [view setReturnKeyType:9];
+    failures += [view keyboardType]!=7 || [view returnKeyType]!=9 || ![view isEditable];
+    [view setEditable:0];
+    failures += [view becomeFirstResponder];
+    [view insertText:@"x"];
+    failures += ![[view text] isEqualToString:@""];
+    [view setEditable:1];
+    failures += ![view becomeFirstResponder] || ![view isFirstResponder] || probe->began!=1;
+    [view setText:@"a\U0001f600b"];
+    [view setSelectedRange:(NSRange){1,2}];
+    [view insertText:@"!"];
+    failures += probe->changed!=0 || ![[view text] isEqualToString:@"a\U0001f600b"];
+    [view insertText:@"e\u0301"];
+    failures += [view selectedRange].location!=3 || [view selectedRange].length!=0;
+    failures += probe->last.location!=1 || probe->last.length!=2;
+    [view deleteBackward];
+    failures += ![[view text] isEqualToString:@"ab"] || probe->changed!=2;
+    [view insertText:@"\n"];
+    failures += ![[view text] isEqualToString:@"a\nb"] || [view selectedRange].location!=2;
+    probe->holdFocus=1;
+    failures += [view endEditing:0] || [field becomeFirstResponder] || ![view isFirstResponder];
+    failures += ![view endEditing:1] || [view isFirstResponder] || probe->ended!=1;
+    [field setPlaceholder:@"Name"];
+    [field setSecureTextEntry:1];
+    failures += ![field isSecureTextEntry] || ![[field placeholder] isEqualToString:@"Name"] || [field hasText];
+    failures += ![field becomeFirstResponder];
+    [field insertText:@"z\U0001f600"];
+    [field deleteBackward];
+    failures += ![[field text] isEqualToString:@"z"] || ![field hasText];
+    [field deleteBackward]; [field deleteBackward];
+    failures += [field hasText];
+    failures += ![view becomeFirstResponder] || [field isFirstResponder];
+    [view setEditable:0];
+    failures += [view isFirstResponder] || probe->ended!=2;
+    [view setDelegate:0]; [field release]; [view release]; [probe release];
+    [pool release];
+    printf("S5LBOX-HLE-TEXT-INPUT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 @interface UISwitch : UIControl @end
 static unsigned view_order_smoke(void) {
     unsigned failures=0;
@@ -4154,7 +4245,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

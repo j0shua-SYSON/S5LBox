@@ -8,53 +8,83 @@
 //! Useful resources:
 //! - [UITextFieldDelegate overview](https://developer.apple.com/documentation/uikit/uitextfielddelegate?language=objc)
 
+use super::super::text_input;
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
-use crate::frameworks::foundation::ns_string::to_rust_string;
-use crate::frameworks::foundation::{ns_string, NSInteger, NSRange, NSUInteger};
+use crate::frameworks::foundation::{ns_string, NSInteger, NSUInteger};
 use crate::frameworks::uikit::ui_font::{UITextAlignment, UITextAlignmentLeft};
-use crate::frameworks::uikit::ui_view::ui_window::{
-    UIKeyboardDidHideNotification, UIKeyboardDidShowNotification, UIKeyboardWillHideNotification,
-    UIKeyboardWillShowNotification,
-};
+use crate::host::KeyboardTraits;
 use crate::impl_HostObject_with_superclass;
 use crate::objc::{
-    id, msg, msg_class, msg_super, nil, objc_classes, release, todo_objc_setter, ClassExports,
-    NSZonePtr, SEL,
+    id, msg, msg_class, msg_super, nil, objc_classes, release, retain, todo_objc_setter, ClassExports,
+    NSZonePtr,
 };
 use crate::Environment;
-use unicode_segmentation::UnicodeSegmentation;
 
-type UIKeyboardAppearance = NSInteger;
-type UIKeyboardType = NSInteger;
-pub type UIReturnKeyType = NSInteger;
-type UITextAutocapitalizationType = NSInteger;
-type UITextAutocorrectionType = NSInteger;
-
+const UITextFieldTextDidBeginEditingNotification: &str = "UITextFieldTextDidBeginEditingNotification";
+const UITextFieldTextDidEndEditingNotification: &str = "UITextFieldTextDidEndEditingNotification";
 const UITextFieldTextDidChangeNotification: &str = "UITextFieldTextDidChangeNotification";
 
-/// `NSNotificationName` values.
-pub const CONSTANTS: ConstantExports = &[(
-    "_UITextFieldTextDidChangeNotification",
-    HostConstant::NSString(UITextFieldTextDidChangeNotification),
-)];
+pub const CONSTANTS: ConstantExports = &[
+    ("_UITextFieldTextDidBeginEditingNotification", HostConstant::NSString(UITextFieldTextDidBeginEditingNotification)),
+    ("_UITextFieldTextDidEndEditingNotification", HostConstant::NSString(UITextFieldTextDidEndEditingNotification)),
+    ("_UITextFieldTextDidChangeNotification", HostConstant::NSString(UITextFieldTextDidChangeNotification)),
+];
 
 struct UITextFieldHostObject {
     superclass: super::UIControlHostObject,
     delegate: id,
-    editing: bool,
     text_label: id,
+    text: id,
+    placeholder: id,
+    color: id,
+    traits: KeyboardTraits,
+    clear_on_begin: bool,
+    clear_button_mode: NSInteger,
+    border_style: NSInteger,
 }
 impl_HostObject_with_superclass!(UITextFieldHostObject);
 impl Default for UITextFieldHostObject {
     fn default() -> Self {
-        UITextFieldHostObject {
+        Self {
             superclass: Default::default(),
             delegate: nil,
-            editing: false,
             text_label: nil,
+            text: nil,
+            placeholder: nil,
+            color: nil,
+            traits: KeyboardTraits::default(),
+            clear_on_begin: false,
+            clear_button_mode: 0,
+            border_style: 0,
         }
     }
+}
+
+fn update_label(env: &mut Environment, this: id) {
+    let &UITextFieldHostObject { text_label, text, placeholder, traits, color, .. } = env.objc.borrow(this);
+    let length: NSUInteger = msg![env; text length];
+    if length == 0 && placeholder != nil {
+        let gray: id = msg_class![env; UIColor lightGrayColor];
+        () = msg![env; text_label setTextColor:gray];
+        () = msg![env; text_label setText:placeholder];
+    } else {
+        let display = text_input::display_text(env, text, traits.secure);
+        () = msg![env; text_label setTextColor:color];
+        () = msg![env; text_label setText:display];
+        release(env, display);
+    }
+}
+
+fn add_label(env: &mut Environment, this: id) {
+    let label: id = msg_class![env; UILabel new];
+    let clear: id = msg_class![env; UIColor clearColor];
+    () = msg![env; label setBackgroundColor:clear];
+    () = msg![env; label setUserInteractionEnabled:false];
+    () = msg![env; label setTextAlignment:UITextAlignmentLeft];
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label = label;
+    () = msg![env; this addSubview:label];
+    () = msg![env; this setTextColor:nil];
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -63,10 +93,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @implementation UITextField: UIControl
 
-// TODO: additional rendering (e.g. placeholder, border, clear button, etc.)
-// TODO: more properties
-// TODO: notifications
-
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::<UITextFieldHostObject>::default();
     env.objc.alloc_object(this, host_object, &mut env.mem)
@@ -74,109 +100,135 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)initWithFrame:(CGRect)frame {
     let this: id = msg_super![env; this initWithFrame:frame];
-
     () = msg![env; this setOpaque:true];
     let bg_color: id = msg_class![env; UIColor whiteColor];
     () = msg![env; this setBackgroundColor:bg_color];
-
-    let text_label: id = msg_class![env; UILabel new];
-    () = msg![env; text_label setBackgroundColor:bg_color];
-    () = msg![env; text_label setTextAlignment:UITextAlignmentLeft];
-
-    let text_color: id = msg_class![env; UIColor blackColor];
-    () = msg![env; text_label setTextColor:text_color];
-
-    let host_obj = env.objc.borrow_mut::<UITextFieldHostObject>(this);
-    host_obj.text_label = text_label;
-
-    () = msg![env; this addSubview:text_label];
-
+    add_label(env, this);
     this
 }
 
 - (id)initWithCoder:(id)coder {
-    let this: id = msg_super![env; this initWithCoder: coder];
-
-    // TODO: actual decoding of properties
-
-    let text_label: id = msg_class![env; UILabel new];
-
-    let host_obj = env.objc.borrow_mut::<UITextFieldHostObject>(this);
-    host_obj.text_label = text_label;
-
-    () = msg![env; this addSubview:text_label];
-
+    let this: id = msg_super![env; this initWithCoder:coder];
+    let traits = text_input::decode_traits(env, coder, KeyboardTraits::default());
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).traits = traits;
+    add_label(env, this);
+    let key = ns_string::get_static_str(env, "UIPlaceholder");
+    let placeholder: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setPlaceholder:placeholder];
+    let key = ns_string::get_static_str(env, "UITextColor");
+    let color: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setTextColor:color];
+    let key = ns_string::get_static_str(env, "UIText");
+    let text: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setText:text];
+    let key = ns_string::get_static_str(env, "UITextAlignment");
+    let alignment: NSInteger = msg![env; coder decodeIntForKey:key];
+    () = msg![env; this setTextAlignment:(alignment as UITextAlignment)];
     this
 }
 
 - (())dealloc {
-    let text_label = std::mem::replace(
-        &mut env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label, nil);
-
+    text_input::detach(env, this);
+    let &UITextFieldHostObject { text_label, text, placeholder, color, .. } = env.objc.borrow(this);
     release(env, text_label);
+    release(env, text);
+    release(env, placeholder);
+    release(env, color);
     msg_super![env; this dealloc]
 }
 
 - (())layoutSubviews {
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
     let bounds: CGRect = msg![env; this bounds];
-
-    () = msg![env; text_label setFrame:bounds];
+    () = msg![env; label setFrame:bounds];
 }
 
 - (id)text {
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    msg![env; text_label text]
+    env.objc.borrow::<UITextFieldHostObject>(this).text
 }
-- (())setText:(id)text { // NSString*
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    () = msg![env; text_label setText:text];
-
-    // This will work only if all the text changes will call setText:!
-    // This is the case right now.
-    // (see `handle_text` and `handle_backspace` helper functions below)
-    // TODO: actually check if setText: send this notif on each change
-    // (e.g. does it send the notif if text hasn't changed)
-    let center: id = msg_class![env; NSNotificationCenter defaultCenter];
-    let name = ns_string::get_static_str(env, UITextFieldTextDidChangeNotification);
-    // TODO: userInfo
-    let _: () = msg![env; center postNotificationName:name object:this userInfo:nil];
+- (())setText:(id)text {
+    let text: id = msg![env; text copy];
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    let old = std::mem::replace(&mut state.text, text);
+    let traits = state.traits;
+    release(env, old);
+    update_label(env, this);
+    text_input::refresh(env, this, traits);
 }
 
-- (())setTextColor:(id)color { // UIColor*
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    msg![env; text_label setTextColor:color]
+- (id)placeholder {
+    env.objc.borrow::<UITextFieldHostObject>(this).placeholder
+}
+- (())setPlaceholder:(id)placeholder {
+    let placeholder: id = msg![env; placeholder copy];
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    let old = std::mem::replace(&mut state.placeholder, placeholder);
+    release(env, old);
+    update_label(env, this);
 }
 
-- (())setTextAlignment:(UITextAlignment)text_alignment {
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    () = msg![env; text_label setTextAlignment:text_alignment];
+- (id)textColor {
+    env.objc.borrow::<UITextFieldHostObject>(this).color
+}
+- (())setTextColor:(id)color {
+    let color: id = if color == nil { msg_class![env; UIColor blackColor] } else { color };
+    retain(env, color);
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    let old = std::mem::replace(&mut state.color, color);
+    release(env, old);
+    update_label(env, this);
 }
 
-- (())setFont:(id)new_font { // UIFont*
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    msg![env; text_label setFont:new_font]
+- (UITextAlignment)textAlignment {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    msg![env; label textAlignment]
+}
+- (())setTextAlignment:(UITextAlignment)value {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    () = msg![env; label setTextAlignment:value];
+}
+- (id)font {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    msg![env; label font]
+}
+- (())setFont:(id)value {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    () = msg![env; label setFont:value];
+}
+- (CGFloat)minimumFontSize {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    msg![env; label minimumFontSize]
+}
+- (())setMinimumFontSize:(CGFloat)value {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    () = msg![env; label setMinimumFontSize:value];
+}
+- (bool)adjustsFontSizeToFitWidth {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    msg![env; label adjustsFontSizeToFitWidth]
+}
+- (())setAdjustsFontSizeToFitWidth:(bool)value {
+    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
+    () = msg![env; label setAdjustsFontSizeToFitWidth:value];
 }
 
-- (())setMinimumFontSize:(CGFloat)size {
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    () = msg![env; text_label setMinimumFontSize:size];
+- (bool)clearsOnBeginEditing {
+    env.objc.borrow::<UITextFieldHostObject>(this).clear_on_begin
 }
-
-- (())setClearsOnBeginEditing:(bool)clear {
-    todo_objc_setter!(this, clear);
+- (())setClearsOnBeginEditing:(bool)value {
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).clear_on_begin = value;
 }
-
-- (())setClearButtonMode:(NSInteger)mode {
-    todo_objc_setter!(this, mode);
+- (NSInteger)clearButtonMode {
+    env.objc.borrow::<UITextFieldHostObject>(this).clear_button_mode
 }
-
-- (())setSecureTextEntry:(bool)secure {
-    todo_objc_setter!(this, secure);
+- (())setClearButtonMode:(NSInteger)value {
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).clear_button_mode = value;
 }
-
-- (())setPlaceholder:(id)placeholder { // NSString*
-    todo_objc_setter!(this, to_rust_string(env, placeholder));
+- (NSInteger)borderStyle {
+    env.objc.borrow::<UITextFieldHostObject>(this).border_style
+}
+- (())setBorderStyle:(NSInteger)value {
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).border_style = value;
 }
 
 - (())setPosition:(CGPoint)position {
@@ -193,272 +245,163 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow::<UITextFieldHostObject>(this).delegate
 }
 
-// UITextInputTraits implementation
-- (())setAutocapitalizationType:(UITextAutocapitalizationType)type_ {
-    todo_objc_setter!(this, type_);
+- (NSInteger)keyboardType {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.kind
 }
-- (())setAutocorrectionType:(UITextAutocorrectionType)type_ {
-    todo_objc_setter!(this, type_);
+- (())setKeyboardType:(NSInteger)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.kind = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
 }
-- (())setReturnKeyType:(UIReturnKeyType)type_ {
-    todo_objc_setter!(this, type_);
+- (NSInteger)keyboardAppearance {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.appearance
 }
-- (())setKeyboardAppearance:(UIKeyboardAppearance)appearance {
-    todo_objc_setter!(this, appearance);
+- (())setKeyboardAppearance:(NSInteger)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.appearance = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
 }
-- (())setKeyboardType:(UIKeyboardType)type_ {
-    todo_objc_setter!(this, type_);
+- (NSInteger)returnKeyType {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.return_key
 }
-- (())setBorderStyle:(NSInteger)style {
-    todo_objc_setter!(this, style);
+- (())setReturnKeyType:(NSInteger)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.return_key = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
 }
-- (())setEnablesReturnKeyAutomatically:(bool)enables {
-    todo_objc_setter!(this, enables);
+- (NSInteger)autocapitalizationType {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.capitalization
+}
+- (())setAutocapitalizationType:(NSInteger)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.capitalization = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
+}
+- (NSInteger)autocorrectionType {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.correction
+}
+- (())setAutocorrectionType:(NSInteger)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.correction = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
+}
+- (bool)enablesReturnKeyAutomatically {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.automatic_return
+}
+- (())setEnablesReturnKeyAutomatically:(bool)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.automatic_return = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
+}
+- (bool)isSecureTextEntry {
+    env.objc.borrow::<UITextFieldHostObject>(this).traits.secure
+}
+- (())setSecureTextEntry:(bool)value {
+    let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
+    state.traits.secure = value;
+    let traits = state.traits;
+    text_input::refresh(env, this, traits);
+    update_label(env, this);
 }
 
-- (())touchesBegan:(id)_touches // NSSet* of UITouch*
-         withEvent:(id)_event { // UIEvent*
+- (())touchesBegan:(id)_touches withEvent:(id)_event {
     let _: bool = msg![env; this becomeFirstResponder];
 }
 
 - (bool)isEditing {
-    env.objc.borrow::<UITextFieldHostObject>(this).editing
+    text_input::active(env, this)
+}
+
+- (bool)canBecomeFirstResponder {
+    msg![env; this isEditable]
 }
 
 - (bool)becomeFirstResponder {
-    log_dbg!("becomeFirstResponder");
-
-    if env.objc.borrow::<UITextFieldHostObject>(this).editing {
-        return true;
-    }
-
-    let delegate: id = env.objc.borrow::<UITextFieldHostObject>(this).delegate;
-    let sel: SEL = env.objc.register_host_selector("textFieldShouldBeginEditing:".to_string(), &mut env.mem);
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    if delegate != nil && responds && !msg![env; delegate textFieldShouldBeginEditing:this] {
+    if text_input::active(env, this) { return true; }
+    if !msg![env; this canBecomeFirstResponder] { return false; }
+    let delegate: id = msg![env; this delegate];
+    if text_input::responds(env, delegate, "textFieldShouldBeginEditing:") && !msg![env; delegate textFieldShouldBeginEditing:this] {
         return false;
     }
-
-    // If text is nil, it becomes an empty string
-    // on becoming the first responder.
-    // This behaviour was validated on the Aspen Simulator
-    let text_label = env
-        .objc
-        .borrow_mut::<UITextFieldHostObject>(this)
-        .text_label;
-    let curr_text: id = msg![env; text_label text];
-    if curr_text == nil {
+    let traits = env.objc.borrow::<UITextFieldHostObject>(this).traits;
+    if !text_input::begin(env, this, traits) { return false; }
+    let state = env.objc.borrow::<UITextFieldHostObject>(this);
+    if state.text == nil || (state.clear_on_begin && (!text_input::responds(env, delegate, "textFieldShouldClear:") || msg![env; delegate textFieldShouldClear:this])) {
         let empty = ns_string::get_static_str(env, "");
-        () = msg![env; text_label setText:empty];
+        () = msg![env; this setText:empty];
     }
-
-    let center: id = msg_class![env; NSNotificationCenter defaultCenter];
-    let name = ns_string::get_static_str(env, UIKeyboardWillShowNotification);
-    // TODO: userInfo
-    let _: () = msg![env; center postNotificationName:name object:this userInfo:nil];
-
-    env.framework_state.uikit.ui_responder.first_responder = this;
-    env.on_parent_stack_in_coroutine(|window, _| window.start_text_input());
-
-    let name = ns_string::get_static_str(env, UIKeyboardDidShowNotification);
-    // TODO: userInfo
-    let _: () = msg![env; center postNotificationName:name object:this userInfo:nil];
-
-    // TODO: is it the right spot?
-    env.objc.borrow_mut::<UITextFieldHostObject>(this).editing = true;
-
-    let sel: SEL = env.objc.register_host_selector("textFieldDidBeginEditing:".to_string(), &mut env.mem);
-    if msg![env; delegate respondsToSelector:sel] {
+    update_label(env, this);
+    if text_input::responds(env, delegate, "textFieldDidBeginEditing:") {
         () = msg![env; delegate textFieldDidBeginEditing:this];
     }
-
+    text_input::notify(env, this, UITextFieldTextDidBeginEditingNotification);
     true
 }
 
 - (bool)resignFirstResponder {
-    log_dbg!("resignFirstResponder");
+    resign(env, this, false)
+}
 
-    if !env.objc.borrow::<UITextFieldHostObject>(this).editing {
-        return true;
-    }
+- (bool)hasText {
+    let text: id = msg![env; this text];
+    let length: NSUInteger = msg![env; text length];
+    length != 0
+}
 
-    let delegate: id = env.objc.borrow::<UITextFieldHostObject>(this).delegate;
-    let sel: SEL = env.objc.register_host_selector("textFieldShouldEndEditing:".to_string(), &mut env.mem);
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    if delegate != nil && responds && !msg![env; delegate textFieldShouldEndEditing:this] {
-        return false;
-    }
+- (())insertText:(id)text {
+    if text != nil { edit(env, this, text, false); }
+}
 
-    let center: id = msg_class![env; NSNotificationCenter defaultCenter];
-    let name = ns_string::get_static_str(env, UIKeyboardWillHideNotification);
-    // TODO: userInfo
-    let _: () = msg![env; center postNotificationName:name object:this userInfo:nil];
-
-    env.framework_state.uikit.ui_responder.first_responder = nil;
-    env.on_parent_stack_in_coroutine(|window, _| window.stop_text_input());
-
-    let name = ns_string::get_static_str(env, UIKeyboardDidHideNotification);
-    // TODO: userInfo
-    let _: () = msg![env; center postNotificationName:name object:this userInfo:nil];
-
-    // TODO: is it the right spot?
-    env.objc.borrow_mut::<UITextFieldHostObject>(this).editing = false;
-
-    let sel: SEL = env.objc.register_host_selector("textFieldDidEndEditing:".to_string(), &mut env.mem);
-    if msg![env; delegate respondsToSelector:sel] {
-        () = msg![env; delegate textFieldDidEndEditing:this];
-    }
-
-    true
+- (())deleteBackward {
+    let empty = ns_string::get_static_str(env, "");
+    edit(env, this, empty, true);
 }
 
 @end
 
 };
 
-pub fn handle_text(env: &mut Environment, text_field: id, text: String) {
-    if text.is_empty() {
-        return;
+pub(crate) fn resign(env: &mut Environment, this: id, force: bool) -> bool {
+    if !text_input::active(env, this) { return true; }
+    let delegate: id = msg![env; this delegate];
+    if !force && text_input::responds(env, delegate, "textFieldShouldEndEditing:") && !msg![env; delegate textFieldShouldEndEditing:this] {
+        return false;
     }
-    log_dbg!("Calling handle_text for {:?} with '{}'", text_field, text);
-    let txt = ns_string::from_rust_string(env, text);
-
-    let text_label = env
-        .objc
-        .borrow_mut::<UITextFieldHostObject>(text_field)
-        .text_label;
-    let mut curr_text = msg![env; text_label text];
-    if curr_text == nil {
-        curr_text = ns_string::get_static_str(env, "");
+    text_input::end(env, this);
+    update_label(env, this);
+    if text_input::responds(env, delegate, "textFieldDidEndEditing:") {
+        () = msg![env; delegate textFieldDidEndEditing:this];
     }
-    log_dbg!(
-        "handle_text, curr_text: {}",
-        ns_string::to_rust_string(env, curr_text)
-    );
-
-    let len = msg![env; curr_text length];
-    let range = NSRange {
-        location: len,
-        length: 0,
-    };
-
-    let delegate: id = env
-        .objc
-        .borrow::<UITextFieldHostObject>(text_field)
-        .delegate;
-    let sel: SEL = env.objc.register_host_selector(
-        "textField:shouldChangeCharactersInRange:replacementString:".to_string(),
-        &mut env.mem,
-    );
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    let should = delegate == nil
-        || !responds
-        || msg![env; delegate textField:text_field shouldChangeCharactersInRange:range replacementString:txt];
-    if should {
-        let new_text: id = msg![env; curr_text stringByAppendingString:txt];
-        log_dbg!(
-            "handle_text, new_text: {}",
-            ns_string::to_rust_string(env, new_text)
-        );
-        update_edited_text(env, text_field, new_text);
-        release(env, new_text);
-    }
-    release(env, txt);
+    text_input::notify(env, this, UITextFieldTextDidEndEditingNotification);
+    true
 }
 
-/// UIKit delegate ranges use UTF-16 offsets, not UTF-8 bytes or scalar counts.
-/// Delete the last composed character as a unit so a backspace cannot leave an
-/// unpaired surrogate (or half of a combining/emoji sequence) in the field.
-fn backspace_range(text: &str) -> NSRange {
-    let len = text.encode_utf16().count() as NSUInteger;
-    let tail = text
-        .graphemes(true)
-        .next_back()
-        .map_or(0, |last| last.encode_utf16().count() as NSUInteger);
-    NSRange {
-        location: len - tail,
-        length: tail,
-    }
-}
-
-fn update_edited_text(env: &mut Environment, text_field: id, text: id) {
-    () = msg![env; text_field setText:text];
-    () = msg![env; text_field setNeedsDisplay];
-    super::send_actions(env, text_field, nil, super::UIControlEventEditingChanged);
-}
-
-pub fn handle_backspace(env: &mut Environment, text_field: id) {
-    log_dbg!("Calling handle_backspace for {:?}", text_field);
-    let text_label = env
-        .objc
-        .borrow_mut::<UITextFieldHostObject>(text_field)
-        .text_label;
-    let curr_text: id = msg![env; text_label text];
-
-    let len: NSUInteger = msg![env; curr_text length];
-    if len == 0 {
-        return;
-    }
-    let range = backspace_range(&ns_string::to_rust_string(env, curr_text));
-    let prefix_len = range.location;
-    let empty = ns_string::get_static_str(env, "");
-
-    let delegate: id = env
-        .objc
-        .borrow::<UITextFieldHostObject>(text_field)
-        .delegate;
-    let sel: SEL = env.objc.register_host_selector(
-        "textField:shouldChangeCharactersInRange:replacementString:".to_string(),
-        &mut env.mem,
-    );
-    let responds: bool = msg![env; delegate respondsToSelector:sel];
-    let should = delegate == nil
-        || !responds
-        || msg![env; delegate textField:text_field shouldChangeCharactersInRange:range replacementString:empty];
-    if should {
-        let new_text: id = msg![env; curr_text substringToIndex:prefix_len];
-        log_dbg!(
-            "handle_backspace, new_text: {}",
-            ns_string::to_rust_string(env, new_text)
-        );
-        update_edited_text(env, text_field, new_text);
-        release(env, new_text);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::backspace_range;
-
-    #[test]
-    fn backspace_preserves_utf16_and_composed_characters() {
-        for (text, location, length) in [
-            ("", 0, 0),
-            ("abc", 2, 1),
-            ("a\u{1f600}", 1, 2),
-            ("\u{1f600}x", 2, 1),
-            ("a\u{301}", 0, 2),
-            ("x\u{1f1fa}\u{1f1f8}", 1, 4),
-            ("x\u{1f469}\u{200d}\u{1f4bb}", 1, 5),
-            ("x\u{1100}\u{1161}", 1, 2),
-        ] {
-            let range = backspace_range(text);
-            assert_eq!((range.location, range.length), (location, length));
+fn edit(env: &mut Environment, this: id, input: id, backspace: bool) {
+    if !msg![env; this isEnabled] { return; }
+    let delegate: id = msg![env; this delegate];
+    let text: id = msg![env; this text];
+    let text = text_input::string(env, text);
+    let replacement = text_input::string(env, input);
+    if !backspace && replacement == "\n" {
+        if text.is_empty() && env.objc.borrow::<UITextFieldHostObject>(this).traits.automatic_return { return; }
+        if text_input::responds(env, delegate, "textFieldShouldReturn:") {
+            let _: bool = msg![env; delegate textFieldShouldReturn:this];
         }
+        return;
     }
-}
-
-pub fn handle_return(env: &mut Environment, text_field: id) {
-    log_dbg!("Calling handle_return for {:?}", text_field);
-    let delegate: id = env
-        .objc
-        .borrow::<UITextFieldHostObject>(text_field)
-        .delegate;
-    let sel: SEL = env
-        .objc
-        .register_host_selector("textFieldShouldReturn:".to_string(), &mut env.mem);
-    if msg![env; delegate respondsToSelector:sel] {
-        log_dbg!("handle_return");
-        () = msg![env; delegate textFieldShouldReturn:text_field];
+    let (bytes, range) = text_input::selection(&text, u32::MAX, 0, backspace);
+    if bytes.is_empty() && replacement.is_empty() { return; }
+    if text_input::responds(env, delegate, "textField:shouldChangeCharactersInRange:replacementString:")
+        && !msg![env; delegate textField:this shouldChangeCharactersInRange:range replacementString:input] {
+        return;
     }
+    text_input::replace(env, this, text, bytes, &replacement);
+    super::send_actions(env, this, nil, super::UIControlEventEditingChanged);
+    text_input::notify(env, this, UITextFieldTextDidChangeNotification);
 }

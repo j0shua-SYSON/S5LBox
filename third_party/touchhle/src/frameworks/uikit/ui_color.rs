@@ -78,19 +78,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, result)
 }
 
-- (id)initWithPatternImage:(id)image {
-    let cg: id = msg![env; image CGImage];
-    if cg == nil {
-        () = msg![env; this release];
-        return nil;
-    }
-    let source = cg_image::borrow_image(&env.objc, cg);
-    let image = Image::from_pixel_vec(source.pixels().to_vec(), source.dimensions());
-    let color = cg_color::from_pattern(env, std::rc::Rc::new(image), 1.0);
-    env.objc.borrow_mut::<UIColorHostObject>(this).cg_color = color;
-    this
-}
-
 + (id)colorWithRed:(CGFloat)r
              green:(CGFloat)g
               blue:(CGFloat)b
@@ -135,6 +122,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)yellowColor   { get_standard_color(env, _cmd, 1.0, 1.0, 0.0, 1.0) }
 
 // TODO: more initializers, set methods, more accessors
+
+- (id)initWithPatternImage:(id)image {
+    let cg: id = msg![env; image CGImage];
+    if cg == nil {
+        () = msg![env; this release];
+        return nil;
+    }
+    let source = cg_image::borrow_image(&env.objc, cg);
+    let image = Image::from_pixel_vec(source.pixels().to_vec(), source.dimensions());
+    let color = cg_color::from_pattern(env, std::rc::Rc::new(image), 1.0);
+    env.objc.borrow_mut::<UIColorHostObject>(this).cg_color = color;
+    this
+}
 
 - (id)initWithCGColor:(CGColorRef)cg_color {
     CGColorRetain(env, cg_color);

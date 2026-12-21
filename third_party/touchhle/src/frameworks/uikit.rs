@@ -86,6 +86,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ui_device::CONSTANTS,
         ui_geometry::CONSTANTS,
         ui_view::ui_control::ui_text_field::CONSTANTS,
+        ui_view::ui_scroll_view::ui_text_view::CONSTANTS,
         ui_view::ui_window::CONSTANTS,
     ],
     function_exports: &[
@@ -163,20 +164,18 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
             }
             Event::TextInput(text_event) => {
                 let responder = env.framework_state.uikit.ui_responder.first_responder;
-                let class = msg![env; responder class];
-                let ui_text_field_class = env.objc.get_known_class("UITextField", &mut env.mem);
-                if !responder.is_null() && env.objc.class_is_subclass_of(class, ui_text_field_class)
-                {
-                    match text_event {
-                        TextInputEvent::Text(text) => {
-                            ui_view::ui_control::ui_text_field::handle_text(env, responder, text)
-                        }
-                        TextInputEvent::Backspace => {
-                            ui_view::ui_control::ui_text_field::handle_backspace(env, responder)
-                        }
-                        TextInputEvent::Return => {
-                            ui_view::ui_control::ui_text_field::handle_return(env, responder)
-                        }
+                if responder.is_null() { continue; }
+                use crate::frameworks::foundation::ns_string;
+                match text_event {
+                    TextInputEvent::Text(text) => {
+                        let text = ns_string::from_rust_string(env, text);
+                        () = msg![env; responder insertText:text];
+                        crate::objc::release(env, text);
+                    }
+                    TextInputEvent::Backspace => () = msg![env; responder deleteBackward],
+                    TextInputEvent::Return => {
+                        let newline = ns_string::get_static_str(env, "\n");
+                        () = msg![env; responder insertText:newline];
                     }
                 }
             }

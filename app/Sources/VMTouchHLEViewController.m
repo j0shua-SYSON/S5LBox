@@ -55,6 +55,14 @@ static NSError *HLEError(NSString *message) {
 @interface HLEDisplayView : UIView <UIKeyInput>
 @property(nonatomic,weak) VMTouchHLESurface *surface;
 @property(nonatomic) BOOL inputEnabled;
+@property(nonatomic) UIKeyboardType keyboardType;
+@property(nonatomic) UIKeyboardAppearance keyboardAppearance;
+@property(nonatomic) UIReturnKeyType returnKeyType;
+@property(nonatomic) UITextAutocapitalizationType autocapitalizationType;
+@property(nonatomic) UITextAutocorrectionType autocorrectionType;
+@property(nonatomic) BOOL enablesReturnKeyAutomatically;
+@property(nonatomic,getter=isSecureTextEntry) BOOL secureTextEntry;
+- (void)applyKeyboard:(s5lbox_hle_keyboard_traits)traits;
 - (void)showFrame:(NSData *)data;
 @end
 static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
@@ -62,8 +70,25 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 @implementation HLEDisplayView {
     NSMutableDictionary<NSNumber *,NSValue *> *_pressed;
+    s5lbox_hle_keyboard_traits _keyboard;
 }
 @synthesize inputEnabled=_inputEnabled;
+- (void)applyKeyboard:(s5lbox_hle_keyboard_traits)t {
+    BOOL changed=_keyboard.kind!=t.kind || _keyboard.return_key!=t.return_key ||
+        _keyboard.appearance!=t.appearance || _keyboard.capitalization!=t.capitalization ||
+        _keyboard.correction!=t.correction || _keyboard.automatic_return!=t.automatic_return ||
+        _keyboard.secure!=t.secure || (t.automatic_return && _keyboard.has_text!=t.has_text);
+    _keyboard=t;
+    if (!changed) return;
+    self.keyboardType=(t.kind>=0 && t.kind<=UIKeyboardTypeASCIICapableNumberPad)?(UIKeyboardType)t.kind:UIKeyboardTypeDefault;
+    self.keyboardAppearance=(t.appearance>=0 && t.appearance<=UIKeyboardAppearanceLight)?(UIKeyboardAppearance)t.appearance:UIKeyboardAppearanceDefault;
+    self.returnKeyType=(t.return_key>=0 && t.return_key<=UIReturnKeyContinue)?(UIReturnKeyType)t.return_key:UIReturnKeyDefault;
+    self.autocapitalizationType=(t.capitalization>=0 && t.capitalization<=UITextAutocapitalizationTypeAllCharacters)?(UITextAutocapitalizationType)t.capitalization:UITextAutocapitalizationTypeNone;
+    self.autocorrectionType=(t.correction>=0 && t.correction<=UITextAutocorrectionTypeYes)?(UITextAutocorrectionType)t.correction:UITextAutocorrectionTypeDefault;
+    self.enablesReturnKeyAutomatically=t.automatic_return;
+    self.secureTextEntry=t.secure;
+    if (self.isFirstResponder) [self reloadInputViews];
+}
 - (void)setInputEnabled:(BOOL)enabled {
     if (_inputEnabled==enabled) return;
     if (!enabled) {
@@ -114,7 +139,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self touches:touches kind:3]; }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self touches:touches kind:9]; }
 - (BOOL)canBecomeFirstResponder { return _inputEnabled; }
-- (BOOL)hasText { return YES; }
+- (BOOL)hasText { return _keyboard.has_text; }
 - (void)deleteBackward { if (!_inputEnabled) return; s5lbox_hle_input_event event={0}; event.kind=5; [self.surface enqueueInput:event]; }
 - (void)insertText:(NSString *)text {
     if (!_inputEnabled) return;
@@ -251,7 +276,10 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     __weak HLERunViewController *weakSelf=self;
     _surface.textInputChanged=^(BOOL enabled) {
         HLERunViewController *owner=weakSelf;
-        if (!owner) return;
+        if (!owner || owner->_finished || owner->_closing) return;
+        if (enabled && owner->_control) {
+            [owner->_display applyKeyboard:s5lbox_hle_control_keyboard(owner->_control)];
+        }
         owner->_wantsTextInput=enabled;
         [owner updateInputState];
     };
@@ -350,6 +378,8 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     });
 }
 - (void)frame {
+    if (_wantsTextInput && _control && _display.inputEnabled)
+        [_display applyKeyboard:s5lbox_hle_control_keyboard(_control)];
     CMAccelerometerData *sample=_motion.accelerometerData;
     if (sample && !_tiltPad && !_paused && !_inactive && !_closing && !_finished) {
         CMAcceleration a=sample.acceleration;

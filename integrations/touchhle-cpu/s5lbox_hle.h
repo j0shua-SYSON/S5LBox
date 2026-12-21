@@ -86,6 +86,11 @@ int32_t s5lbox_hle_run_presented(const s5lbox_hle_config *, const s5lbox_hle_liv
  * have finished. Stop wakes a paused/sleeping interpreter; it is cooperative
  * and does not interrupt an in-progress native I/O call. */
 const s5lbox_hle_control *s5lbox_hle_control_create(void);
+typedef struct {
+    int32_t kind, appearance, return_key, capitalization, correction;
+    bool automatic_return, secure, has_text;
+} s5lbox_hle_keyboard_traits;
+s5lbox_hle_keyboard_traits s5lbox_hle_control_keyboard(const s5lbox_hle_control *);
 void s5lbox_hle_control_release(const s5lbox_hle_control *);
 void s5lbox_hle_control_stop(const s5lbox_hle_control *);
 void s5lbox_hle_control_pause(const s5lbox_hle_control *, bool);
