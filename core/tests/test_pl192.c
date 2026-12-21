@@ -263,7 +263,39 @@ static void test_cortex_a8_guest_interrupt_flow(void) {
     CHECK(rd(&m.vic[2], PL192_RAWINTR) == (1u << 7) && rd(&m.vic[2], PL192_INTENABLE) == 0u);
 }
 
+/* A withdrawn source leaves the previous vector latched. Sweep every
+ * local position, including 31, against equal and higher-priority daisy
+ * requests and the empty, soft, FIQ-only and in-service cases. */
+static void test_sparse_interrupts(void) {
+    for (unsigned i = 0; i < 32; ++i) {
+        pl192_t v;
+        pl192_reset(&v);
+        uint32_t bit = 1u << i, local = 0x1000u + 4u * i;
+        wr(&v, PL192_VECTADDR0 + 4u * i, local);
+        wr(&v, PL192_VECTPRIORITY0 + 4u * i, 8);
+        wr(&v, PL192_PRIORITYDAISY, 8);
+        wr(&v, PL192_INTENABLE, bit);
+        wr(&v, PL192_SOFTINT, bit);
+        pl192_set_daisy(&v, true, false, 0x100);
+        CHECK(pl192_irq(&v) && pl192_vector(&v) == local);
+        CHECK(rd(&v, PL192_ADDRESS) == local && v.in_service == (1u << 8));
+        CHECK(!pl192_irq(&v));
+        wr(&v, PL192_PRIORITYDAISY, 7);
+        CHECK(pl192_irq(&v) && pl192_vector(&v) == 0x100);
+        pl192_set_daisy(&v, false, false, 0);
+        wr(&v, PL192_SOFTINTCLEAR, bit);
+        wr(&v, PL192_ADDRESS, 0);
+        CHECK(!pl192_irq(&v) && !v.in_service && pl192_vector(&v) == 0x100);
+        wr(&v, PL192_INTSELECT, bit);
+        CHECK(pl192_set_line(&v, i, true));
+        CHECK(!pl192_irq(&v) && pl192_fiq(&v) && pl192_vector(&v) == 0x100);
+        wr(&v, PL192_INTSELECT, 0);
+        CHECK(pl192_irq(&v) && !pl192_fiq(&v) && pl192_vector(&v) == local);
+    }
+}
+
 int main(void) {
+    test_sparse_interrupts();
     test_reset_and_source_routing();
     test_priorities_vectors_and_nesting();
     test_checked_access();

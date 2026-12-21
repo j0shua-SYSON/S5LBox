@@ -9,17 +9,26 @@ static uint32_t pending(const pl192_t *v) { return v->input | v->soft; }
  * only among simultaneously eligible requests, with daisy after source31. */
 static unsigned candidate(const pl192_t *v, unsigned *level) {
     unsigned ceiling = 16u, source = 33u;
-    for (unsigned p = 0; p < 16u; p++) {
-        if (v->in_service & (1u << p)) { ceiling = p; break; }
+    /* The AP and IOP sample several controllers on each tick. Avoid
+     * scanning empty levels and stop at the last possible source. */
+    if (v->in_service) {
+        for (unsigned p = 0; p < 16u; p++) {
+            if (v->in_service & (1u << p)) { ceiling = p; break; }
+        }
     }
     uint32_t irq = pending(v) & v->enable & ~v->select;
-    for (unsigned i = 0; i < 33u; i++) {
-        unsigned p = i == 32u ? v->daisy_priority : v->priority[i];
-        bool requested = i == 32u ? v->daisy_irq : (irq & (1u << i)) != 0u;
-        if (requested && p < ceiling && (v->software_mask & (1u << p))) {
+    for (unsigned i = 0; irq && ceiling; i++, irq >>= 1) {
+        if (!(irq & 1u)) continue;
+        unsigned p = v->priority[i];
+        if (p < ceiling && (v->software_mask & (1u << p))) {
             source = i;
             ceiling = p;
         }
+    }
+    if (v->daisy_irq && v->daisy_priority < ceiling &&
+        (v->software_mask & (1u << v->daisy_priority))) {
+        source = 32u;
+        ceiling = v->daisy_priority;
     }
     *level = ceiling;
     return source;
