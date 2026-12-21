@@ -306,6 +306,7 @@ typedef struct {
     s5l8920_fmi_t *fmi[S5L8920_FMI_COUNT];
     s5l8920_sdhc_t *sdhc;
     s5l8920_audio_routing_t audio_routing;
+    uint32_t iop_reserved_base,iop_reserved_size;
 } s5l8920_t;
 
 /* Optional N88 route programming. Choose the three or four channels
@@ -853,6 +854,12 @@ bool s5l8920_sdhc_clock_board_service(s5l8920_t *m,bool source_available);
  * Reset/free detach the peer; no RAM/owner pointer survives service. The
  * owner must reset and reattach explicitly. No component or image by default. */
 bool s5l8920_iop_attach(s5l8920_t *m,s5l8920_iop_t *iop);
+/* Withhold an optional physical interval from every IOP backing request,
+ * including RUN validation, cache fills and writebacks. This is an owner
+ * restriction for partially prepared memory. The AP retains its existing
+ * bus. Pass 0,0 for ordinary attachment. Fixed until board reset. */
+bool s5l8920_iop_attach_guarded(s5l8920_t *m,s5l8920_iop_t *iop,
+                                uint32_t base,uint32_t size);
 arm_status_t s5l8920_iop_board_service(s5l8920_t *m);
 
 /* Supply timebase source ticks explicitly, modulo 2^64, and advance the enabled

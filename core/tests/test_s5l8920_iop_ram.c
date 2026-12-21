@@ -17,14 +17,15 @@ static bool try_reentry;
 #define CHECK(x) do {if(x)passed++;else {failed++;printf("FAIL %s:%d: %s\n",__func__,__LINE__,#x);}} while(0)
 static void wr(uint32_t a,uint32_t v){board.bus.write32(&board,a,v);}
 static uint32_t rd(uint32_t a){return board.bus.read32(&board,a);}
-static void init(bool mapped,unsigned capacity){
+static void init_guarded(bool mapped,unsigned capacity,uint32_t base,uint32_t size){
     s5l8920_free(&board);CHECK(s5l8920_init(&board));s5l8920_iop_init(&iop);
     deny=UINT32_MAX;last_physical=0;try_reentry=false;
     if(mapped)CHECK(s5l8920_iop_ram_configure(&iop,S5L8920_RAM_SIZE));
     if(capacity)CHECK(s5l8920_iop_cache_configure(&iop,lines,capacity));
     CHECK(s5l8920_clock_gate_configure(&board,S5L8920_IOP_RESET_GATE,15));
     CHECK(s5l8920_clock_gate_configure(&board,S5L8920_IOP_DEPENDENCY_GATE,15));
-    CHECK(s5l8920_iop_attach(&board,&iop));wr(RESET,0x8000000fu);wr(RESET,15);
+    CHECK(s5l8920_iop_attach_guarded(&board,&iop,base,size));
+    wr(RESET,0x8000000fu);wr(RESET,15);
     wr(FW,0xe5801000u);wr(FW+4,0xe5901000u); /* STR/LDR r1,[r0]. */
     wr(FW+8,0xe5c01000u);wr(FW+12,0xe5d01000u); /* STRB/LDRB. */
     wr(FW+16,0xe8a00006u); /* STMIA r0!,{r1,r2}. */
@@ -35,6 +36,7 @@ static void init(bool mapped,unsigned capacity){
     wr(S5L8920_IOP_BASE+0x114,0x3ffff000u);wr(CTRL,1);
     CHECK(!board.bus_failure.reason && iop.running);
 }
+static void init(bool mapped,unsigned capacity){init_guarded(mapped,capacity,0,0);}
 static arm_status_t execute(unsigned pc,uint32_t a,uint32_t v){
     iop.cpu.r[15]=pc;iop.cpu.r[0]=a;iop.cpu.r[1]=v;
     return s5l8920_iop_board_service(&board);
@@ -171,7 +173,39 @@ static void test_halfword_backing(void){
         CHECK(rd(PHYS(a))==0xa5a58080u);
     }
 }
+static void test_guarded_aperture(void){
+    uint32_t base=PHYS(HEAP);
+    init_guarded(true,0,base,4);
+    CHECK(s5l8920_iop_attach_guarded(&board,&iop,base,4));
+    CHECK(!s5l8920_iop_attach(&board,&iop));
+    CHECK(!s5l8920_iop_attach_guarded(&board,&iop,base+4,4));
+    wr(base,0x88776655);store(HEAP-4,0x12345678);store(HEAP+4,0xabcdef01);
+    CHECK(load(HEAP-4)==0x12345678 && load(HEAP+4)==0xabcdef01);
+    CHECK(execute(0,HEAP,1)==ARM_HALT && iop.failure.reason==S5L8920_IOP_MEMORY_UNAVAILABLE);
+    CHECK(rd(base)==0x88776655 && !board.bus_failure.reason && iop.bytes_written==8);
+    init_guarded(true,0,base+3,1);
+    CHECK(execute(4,HEAP,0)==ARM_HALT && iop.failure.address==HEAP && !iop.failure.write);
+    init_guarded(true,16,base+15,1);enable();
+    CHECK(execute(4,HEAP,0)==ARM_HALT && iop.failure.reason==S5L8920_IOP_MEMORY_UNAVAILABLE);
+    CHECK(iop.failure.size==16 && iop.failure.address==HEAP && !board.bus_failure.reason);
+    CHECK(s5l8920_reset(&board) && !board.iop && !board.iop_reserved_size && !board.iop_reserved_base);
+    s5l8920_iop_init(&iop);
+    CHECK(!s5l8920_iop_attach_guarded(&board,&iop,FW,0));
+    CHECK(!s5l8920_iop_attach_guarded(&board,&iop,1,1));
+    CHECK(!s5l8920_iop_attach_guarded(&board,&iop,FW,UINT32_MAX));
+    CHECK(!s5l8920_iop_attach_guarded(&board,&iop,PHYS(S5L8920_RAM_SIZE-1),2));
+    CHECK(!board.iop && !board.iop_reserved_size && !board.iop_reserved_base);
+    CHECK(s5l8920_iop_attach_guarded(&board,&iop,FW+0xfff,1));
+    wr(RESET,0x8000000fu);wr(RESET,15);
+    wr(S5L8920_IOP_BASE+0x118,S5L8920_IOP_BASE);wr(S5L8920_IOP_BASE+0x110,FW);
+    wr(S5L8920_IOP_BASE+0x114,0x3ffff000u);wr(CTRL,1);
+    CHECK(board.bus_failure.reason && board.bus_failure.address==CTRL && !iop.running);
+    CHECK(!iop.cpu.cycles && !iop.failure.reason && !iop.bytes_written);
+    CHECK(s5l8920_reset(&board));s5l8920_iop_init(&iop);
+    CHECK(s5l8920_iop_attach(&board,&iop));
+}
 int main(void){
+    test_guarded_aperture();
     test_selection();test_shared_mapping();test_failures();test_cache_and_aliases();
     test_halfword_backing();
     s5l8920_free(&board);printf("s5l8920_iop_ram: %u passed, %u failed\n",passed,failed);return failed?1:0;

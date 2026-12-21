@@ -24,7 +24,7 @@ typedef struct {
     const char *dart;
     const char *readback;
     const char *panel;
-    bool spi0, dsim, swi;
+    bool spi0, dsim, swi, iop;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -147,7 +147,8 @@ static int run(n88_handoff_t *g, uint64_t budget) {
                 stop = tick == N88_TICK_SPI0 ? "spi0-stop" :
                        tick == N88_TICK_I2C0 ? "i2c0-stop" :
                        tick == N88_TICK_DISPLAY ? "display-stop" :
-                       tick == N88_TICK_SWI ? "swi-stop" : "timebase-stop";
+                       tick == N88_TICK_SWI ? "swi-stop" :
+                       tick == N88_TICK_IOP ? "iop-stop" : "timebase-stop";
                 break;
             }
             phase -= 25;
@@ -190,6 +191,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->no_device_keys = true;
         } else if (!strcmp(argv[i], "--llb-audio") && !options->audio_routes) {
             options->audio_routes = true;
+        } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
+            paths->iop = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
             paths->swi = true;
         } else if (!strcmp(argv[i], "--spi0-sst") && !paths->spi0) {
@@ -214,7 +217,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            (!paths->dsim || (paths->iboot && paths->llb)) &&
            (!paths->readback || paths->dsim) &&
-           ((!paths->swi && !options->audio_routes && !options->no_device_keys) || paths->llb) &&
+           ((!paths->swi && !paths->iop && !options->audio_routes && !options->no_device_keys) ||
+            paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
@@ -227,7 +231,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] "
+              "[--no-device-keys] [--iop] "
               "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -335,6 +339,7 @@ int main(int argc, char **argv) {
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  (!paths.swi || n88_swi_attach(&guest)) &&
+                 (!paths.iop || n88_iop_attach(&guest)) &&
                  load_kernel(&guest, kernel);
     free(panel);
     free(llb);
@@ -391,7 +396,23 @@ int main(int argc, char **argv) {
                "I2S sources 1/3/5, no active streams\n", guest.audio_steps);
     if (options.no_device_keys)
         puts("All hardware key slots unavailable, explicit disable mask ffff");
+    if (paths.iop)
+        printf("ARMv4T IOP, one instruction per tick while running, %u cache lines, "
+               "256 MiB window excluding handoff, VIC and timer\n", N88_IOP_CACHE_LINES);
     int result = run(&guest, steps);
+    if (paths.iop) {
+        const s5l8920_iop_t *iop = &guest.iop->core;
+        const s5l8920_iop_failure_t *f = &iop->failure;
+        printf("IOP reset=%u held=%u run=%u retired=%" PRIu64 " ip=%08" PRIx32
+               " outcome=%u written=%" PRIu64 " base=%08" PRIx32 " length=%" PRIu32 "\n",
+               (unsigned)iop->reset_seen, (unsigned)iop->reset_asserted, (unsigned)iop->running,
+               iop->cpu.cycles, iop->cpu.r[15], (unsigned)guest.iop->status, iop->bytes_written,
+               iop->firmware_base, iop->firmware_size);
+        if (f->reason)
+            printf("IOP failure=%u %s address=%08" PRIx32 " width=%u at=%08" PRIx32
+                   " data=%08" PRIx32 "\n", (unsigned)f->reason, f->write ? "write" : "read",
+                   f->address, f->size, f->pc, f->value);
+    }
     if (options.audio_routes)
         printf("AudioComplex request=%02x slots=%02x gate=%08" PRIx32 "\n",
                (unsigned)guest.board.audio_routing.requested,

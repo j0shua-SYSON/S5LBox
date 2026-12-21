@@ -416,6 +416,24 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     return false;
 }
 
+bool n88_iop_attach(n88_handoff_t *g) {
+    if (!g || !g->board.ram || g->board.timebase_ticks || g->iop || g->board.iop) return false;
+    n88_iop_t *p = calloc(1, sizeof *p);
+    if (!p) return false;
+    s5l8920_iop_init(&p->core);
+    if (!s5l8920_iop_ram_configure(&p->core, S5L8920_RAM_SIZE) ||
+        !s5l8920_iop_cache_configure(&p->core, p->lines, N88_IOP_CACHE_LINES) ||
+        !s5l8920_iop_vic_configure(&p->core) || !s5l8920_iop_timer_configure(&p->core) ||
+        /* Match the direct RAM exclusion in plain_ram(). */
+        !s5l8920_iop_attach_guarded(&g->board, &p->core, N88_ARGS_PA,
+                                     N88_TREE_PA + N88_TREE_CAPACITY - N88_ARGS_PA)) {
+        free(p);
+        return false;
+    }
+    g->iop = p;
+    return true;
+}
+
 bool n88_swi_attach(n88_handoff_t *g) {
     /* Explicit nonbusy inputs, 77 divided clocks to receiver eligibility.
      * No request can complete without an actual receiver. */
@@ -461,6 +479,13 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
 n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
     if (!g || !s5l8920_timebase_clock(&g->board, 1)) return N88_TICK_TIMEBASE;
     s5l8920_t *m = &g->board;
+    if (m->iop) {
+        if (!g->iop || m->iop != &g->iop->core) return N88_TICK_IOP;
+        if (m->iop->running) {
+            g->iop->status = s5l8920_iop_board_service(m);
+            if (g->iop->status != ARM_OK) return N88_TICK_IOP;
+        }
+    }
     if (m->swi && (m->swi != &g->swi || !s5l8920_swi_board_source_clock(m, 1))) return N88_TICK_SWI;
     if (!m->dsim && !m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
 
@@ -491,6 +516,7 @@ void n88_handoff_free(n88_handoff_t *g) {
     if (!g) return;
     s5l8920_free(&g->board);
     if (!g->board.ram) {
+        free(g->iop);
         free(g->spi0_storage);
         memset(g, 0, sizeof *g);
     }

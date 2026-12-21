@@ -3118,6 +3118,31 @@ The guest has read another 380 bytes from the selected NOR bank by then.
 These observations establish no physical key state or storage access
 beyond the modeled flash reads.
 
+## Optional I/O processor during kernel entry
+
+`--iop` requires `--llb-clocks`. It connects an ARMv4T interpreter,
+interrupt controllers and a timer. The kernel must release reset, load
+the firmware into physical memory, describe its mapping and request RUN.
+The host never supplies a second firmware image. The direct IOP memory
+provider withholds the same boot-argument and tree interval as the AP
+fast RAM provider. Overlap at RUN, on a shared access or during a cache
+transfer fails. Resetting the board detaches the IOP and clears that
+reservation. Ordinary board attachment retains the full RAM window.
+
+The timing assumption is at most one IOP instruction per 24 MHz tick
+when both gates are open. The timer receives elapsed ticks even while
+the CPU is held. The functional cache has room for 4096 lines of 16
+bytes. This budget bounds the experiment. It does not establish hardware
+capacity or execution speed. A failed IOP service stops the host with
+`iop-stop` and reports the peer's PC and access separately from AP state.
+
+With the preceding 10B500 inputs, the kernel selects `0x40a1f000` and
+a 256 KiB firmware window. A host trace compared 51,629 instruction
+fetches against the embedded `IOP_s5l8920x` image and observed one
+interrupt entry. The AP then reached the still-guarded disk property
+`#ce` at PC `0x809e35ba`. NAND discovery and filesystem access remain
+separate dependencies.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

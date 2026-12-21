@@ -477,6 +477,56 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_iop(void) {
+    const uint32_t reset = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_RESET_GATE;
+    const uint32_t clock = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_DEPENDENCY_GATE;
+    const uint32_t image = 0x40800000u;
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(!n88_iop_attach(NULL) && !n88_iop_attach(&guest));
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!n88_iop_attach(&guest) && !m->iop && !guest.iop);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_IOP_RESET_GATE, 15));
+    CHECK(!n88_iop_attach(&guest) && !m->iop && !guest.iop);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_IOP_DEPENDENCY_GATE, 15));
+    CHECK(n88_iop_attach(&guest) && !n88_iop_attach(&guest));
+    s5l8920_iop_t *p = m->iop;
+    CHECK(p == &guest.iop->core && !p->reset_seen && p->cpu.arch == ARM_ARCH_V4T);
+    CHECK(m->iop_reserved_base == N88_ARGS_PA &&
+          m->iop_reserved_base + m->iop_reserved_size == N88_TREE_PA + N88_TREE_CAPACITY);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && !p->cpu.cycles);
+    b->write32(b->ctx, reset, 0x8000000fu);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && p->reset_asserted && !p->cpu.cycles);
+    b->write32(b->ctx, reset, 15);
+    b->write32(b->ctx, image, 0xe3a0002au);      /* mov r0, #42 */
+    b->write32(b->ctx, image + 4, 0xe3a01102u);  /* mov r1, #0x80000000 */
+    b->write32(b->ctx, image + 8, 0xe5912000u);  /* ldr r2, [r1] */
+    b->write32(b->ctx, S5L8920_IOP_BASE + 0x100, 0x10);
+    b->write32(b->ctx, S5L8920_IOP_BASE + 0x118, S5L8920_IOP_BASE);
+    b->write32(b->ctx, S5L8920_IOP_BASE + 0x110, image);
+    b->write32(b->ctx, S5L8920_IOP_BASE + 0x114, 0x3ffff000u);
+    b->write32(b->ctx, S5L8920_IOP_BASE + 0x100, 1);
+    CHECK(p->running && !p->cpu.cycles && !arm_bus_access_failed(b));
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && p->cpu.cycles == 1);
+    CHECK(p->cpu.r[0] == 42 && p->cpu.r[15] == 4);
+    b->write32(b->ctx, clock, 0);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && p->cpu.cycles == 1);
+    b->write32(b->ctx, clock, 15);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && p->cpu.cycles == 2);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_IOP && p->cpu.cycles == 2);
+    CHECK(p->failure.reason && p->failure.pc == 8 && p->failure.address == 0x80000000u);
+    CHECK(guest.iop->status == ARM_HALT && !m->bus_failure.reason && !m->cpu.cycles);
+    CHECK(m->timebase_ticks == 6 && !guest.blocked_address);
+    n88_handoff_free(&guest);
+    CHECK(!guest.iop && !m->ram && !m->iop);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_IOP_RESET_GATE, 15));
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_IOP_DEPENDENCY_GATE, 15));
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && !n88_iop_attach(&guest));
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_unavailable_slots(void) {
     const n88_options_t options = {.no_device_keys = true};
     s5l8920_t *m = &guest.board;
@@ -695,6 +745,7 @@ int main(void) {
     CHECK(!test_swi());
     CHECK(!test_audio_guards());
     CHECK(!test_unavailable_slots());
+    CHECK(!test_iop());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.

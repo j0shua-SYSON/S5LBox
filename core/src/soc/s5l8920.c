@@ -280,6 +280,10 @@ static uint8_t *cdma_ram(void *owner,uint32_t address,uint32_t size) {
 }
 static uint8_t *iop_ram(void *owner,uint32_t address,uint32_t size) {
     /* The controller programs a physical DRAM base, not the AP boot alias. */
+    s5l8920_t *m=owner;
+    if(m->iop_reserved_size &&
+       address<m->iop_reserved_base+m->iop_reserved_size &&
+       (uint64_t)address+size>m->iop_reserved_base)return NULL;
     return address>=S5L8920_RAM_BASE?cdma_ram(owner,address,size):NULL;
 }
 
@@ -1719,12 +1723,20 @@ bool s5l8920_cdma_nand_board_service(s5l8920_t *m,unsigned channel,
 }
 
 bool s5l8920_iop_attach(s5l8920_t *m,s5l8920_iop_t *iop) {
+    return s5l8920_iop_attach_guarded(m,iop,0,0);
+}
+bool s5l8920_iop_attach_guarded(s5l8920_t *m,s5l8920_iop_t *iop,
+                                uint32_t base,uint32_t size) {
+    if(size?(base<S5L8920_RAM_BASE || size>S5L8920_RAM_SIZE ||
+             base-S5L8920_RAM_BASE>S5L8920_RAM_SIZE-size):base!=0)return false;
     if(!m || !m->ram || !iop || !iop->initialized || access_failed(m) ||
        !m->clock_gate[S5L8920_IOP_RESET_GATE].configured ||
        !m->clock_gate[S5L8920_IOP_DEPENDENCY_GATE].configured)return false;
-    if(m->iop)return m->iop==iop;
+    if(m->iop)return m->iop==iop && m->iop_reserved_base==base &&
+                     m->iop_reserved_size==size;
     if(iop->reset_seen || iop->servicing ||
        (m->clock_gate[S5L8920_IOP_RESET_GATE].value&0x80000000u))return false;
+    m->iop_reserved_base=base;m->iop_reserved_size=size;
     m->iop=iop;refresh_iop_fmi_interrupts(m);return true;
 }
 
@@ -1951,6 +1963,7 @@ bool s5l8920_reset(s5l8920_t *m) {
     m->swi=NULL;
     m->cdma=NULL;
     m->iop=NULL;
+    m->iop_reserved_base=m->iop_reserved_size=0;
     m->sdhc=NULL;
     memset(m->fmi,0,sizeof m->fmi);
     memset(&m->deadline,0,sizeof m->deadline);
