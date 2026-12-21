@@ -326,6 +326,30 @@ static bool configure_sensors(n88_handoff_t *g) {
            ak8973_init(&g->compass, true, false, NULL, 0);
 }
 
+static bool configure_display(n88_handoff_t *g, size_t length, const n88_options_t *options,
+                              const arm_a8_config_t *a8) {
+    if (!options->display_iboot) return !options->readback && !options->panel_identity;
+    n88_panel_setup_t panel = {0};
+    if (options->panel_identity) {
+        uint8_t *tree = g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE);
+        dt_t dt;
+        dt_node_t root, lcd;
+        if (!options->readback || !options->gpio ||
+            dt_parse(tree, length, &dt, &root) != DT_OK ||
+            dt_path(&dt, &root, "arm-io/mipi-dsim/lcd", &lcd) != DT_OK) return false;
+        uint8_t *id = prepare(g, &dt, &lcd, "lcd-panel-id", 4);
+        uint8_t *raw = prepare_prefix(g, &dt, &lcd, "raw-panel-id", 16, PINOT_PANEL_ID_BYTES);
+        if (!id || !raw) return false;
+        panel = (n88_panel_setup_t){
+            .identity = options->panel_identity, .tree = N88_TREE_PA, .length = (uint32_t)length,
+            .node = N88_TREE_PA + (uint32_t)lcd.offset, .id = N88_TREE_PA + (uint32_t)(id - tree),
+            .raw = N88_TREE_PA + (uint32_t)(raw - tree)
+        };
+    }
+    return n88_display_init(&g->display, &g->board, options->display_iboot, a8, options->readback,
+                            options->panel_identity ? &panel : NULL);
+}
+
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                       const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
@@ -344,9 +368,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         (options && options->dart && !configure_dart(&g->board, options->dart)) ||
         (options && options->sensors && !configure_sensors(g)) ||
-        (options && options->readback && !options->display_iboot) ||
-        (options && options->display_iboot &&
-         !n88_display_init(&g->display, &g->board, options->display_iboot, &a8, options->readback)) ||
+        (options && !configure_display(g, length, options, &a8)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;
@@ -411,13 +433,13 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
 n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
     if (!g || !s5l8920_timebase_clock(&g->board, 1)) return N88_TICK_TIMEBASE;
     s5l8920_t *m = &g->board;
-    if (m->dsim && (m->dsim != &g->display.controller ||
-                    !s5l8920_dsim_board_system_clock(m, 1) ||
-                    !s5l8920_dsim_board_phy_clock(m, 1))) return N88_TICK_DISPLAY;
-    if (!m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
+    if (!m->dsim && !m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
 
     /* At 24 MHz, three ticks deliver 41 + 42 + 42 nanoseconds. */
     unsigned ns = m->timebase_ticks % 3 == 1 ? 41 : 42;
+    if (m->dsim && (m->dsim != &g->display.controller ||
+                    (m->pinot && m->pinot != &g->display.panel) ||
+                    !n88_display_tick(m, ns))) return N88_TICK_DISPLAY;
     if (g->accelerometer.initialized && !sensors_tick(g, ns)) return N88_TICK_I2C0;
     if (!m->spi_flash[0]) return N88_TICK_OK;
     if (m->spi_flash[0] != &g->spi0_flash ||

@@ -3024,6 +3024,33 @@ and reaches the guarded LCD panel ID at `0x4110bc9c` from `0x8093f860`
 after 280,222,200 steps. These inputs describe an unmeasured scenario.
 The panel ID remains unavailable.
 
+### Pinot identity from a test panel
+
+`--pinot-id FILE` takes exactly 15 external identity bytes. It requires
+`--gpio-levels` and `--dsim-readback` together with their prerequisites.
+The setup attaches a powered test panel on channel 0. Its reset line
+comes from the GPIO table at pin 40. High-speed entry and exit take 3
+and 4 PHY cycles. Short packets take 32 escape cycles. The queues hold
+four headers and 16 reply words. The panel needs a 1 ms reset pulse,
+5 ms recovery, 5 µs reply delay and 100 ms sleep transitions. The clock
+schedule supplies one escape cycle per tick. These are test inputs.
+
+In addition to the controller setup above, the host runs the original
+reset helper, command and high-speed sequence, B1 identity query,
+decoder and LCD property producer. It supplies the caller's 10 ms,
+7 ms and 25 ms quiet intervals and starts the query with no saved ID
+or override. The command link has to transfer both commands and the
+reply. The controller's timeout comes from the selected readback file.
+A zero decoded ID yields no LCD properties and fails preparation.
+
+The producer must write all four bytes of `lcd-panel-id` and exactly
+15 bytes of `raw-panel-id` in the validated LCD node. The sixteenth
+byte stays guarded. The driver reads the resulting ID at `0x8093f860`.
+With the earlier inputs and a test response decoding to `0x00e50486`,
+the next unmodeled write is `0x89100024` from `0x808ad4c2` after
+283,066,717 steps. The panel is asleep after identity discovery.
+No scanout, complete iBoot startup or physical ID is implied.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

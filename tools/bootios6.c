@@ -23,6 +23,7 @@ typedef struct {
     const char *llb;
     const char *dart;
     const char *readback;
+    const char *panel;
     bool spi0, dsim;
 } input_paths_t;
 
@@ -195,6 +196,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             else if (!strcmp(argv[i], "--llb-clocks")) path = &paths->llb;
             else if (!strcmp(argv[i], "--dart-inputs")) path = &paths->dart;
             else if (!strcmp(argv[i], "--dsim-readback")) path = &paths->readback;
+            else if (!strcmp(argv[i], "--pinot-id")) path = &paths->panel;
             else return false;
             if (*path || i + 1 >= argc - 2 || !*argv[i + 1] ||
                 !strncmp(argv[i + 1], "--", 2)) return false;
@@ -205,6 +207,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            (!paths->dsim || (paths->iboot && paths->llb)) &&
            (!paths->readback || paths->dsim) &&
+           (!paths->panel || (paths->gpio_levels && paths->readback)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
 
@@ -216,7 +219,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] "
-              "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE]] "
+              "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
@@ -306,10 +309,24 @@ int main(int argc, char **argv) {
         free(bytes);
         options.readback = &readback;
     }
+    uint8_t *panel = NULL;
+    if (paths.panel) {
+        panel = read_exact(paths.panel, PINOT_PANEL_ID_BYTES);
+        if (!panel) {
+            fputs("Expected 15 Pinot panel identity bytes.\n", stderr);
+            free(llb);
+            free(iboot);
+            free(tree);
+            free(kernel);
+            return 2;
+        }
+        options.panel_identity = panel;
+    }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  load_kernel(&guest, kernel);
+    free(panel);
     free(llb);
     free(iboot);
     free(tree);
@@ -353,6 +370,10 @@ int main(int argc, char **argv) {
         const s5l8920_dsim_readback_input_t *r = &guest.display.controller.readback_initial;
         printf("DSIM passive inputs %08" PRIx32 ", PLL timer view %u\n", r->known, (unsigned)r->timer);
     }
+    if (paths.panel)
+        printf("Powered Pinot test panel, GPIO 40, %u setup instructions, "
+               "%u packets, %u reply, LCD properties from iBoot\n",
+               guest.display.panel_steps, guest.display.packets, guest.display.replies);
     int result = run(&guest, steps);
     if (options.sensors) {
         const s5l8920_i2c_t *bus = &guest.board.i2c[0];

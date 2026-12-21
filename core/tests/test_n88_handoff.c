@@ -487,6 +487,10 @@ static int test_dsim_inputs(void) {
         {24000000, 0x0010010f, 0xffff, 0, UINT32_MAX}, 3, 2, 5, 7, 24000
     };
     CHECK(!n88_display_readback(&d, &data));
+    const uint8_t panel[PINOT_PANEL_ID_BYTES] = {0};
+    options.panel_identity = panel;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram);
     CHECK(s5l8920_dsim_configure(&d, &input));
     CHECK(!n88_display_readback(NULL, &data) && !n88_display_readback(&d, NULL));
     data.bytes[0] = 1;
@@ -527,8 +531,8 @@ static int test_display_guards(void) {
     CHECK(n88_handoff_init(&guest, tree, used, NULL));
     CHECK(!guest.board.dsim && !guest.display.controller.configured);
     CHECK(s5l8920_clock_gate_configure(&guest.board, S5L8920_DSIM_GATE, 0));
-    CHECK(!n88_display_init(&guest.display, &guest.board, NULL, &config, NULL));
-    CHECK(!n88_display_init(&guest.display, &guest.board, empty, &config, NULL));
+    CHECK(!n88_display_init(&guest.display, &guest.board, NULL, &config, NULL, NULL));
+    CHECK(!n88_display_init(&guest.display, &guest.board, empty, &config, NULL, NULL));
     CHECK(!guest.board.cpu.cycles && !guest.board.timebase_ticks && !guest.display.steps);
     CHECK(!guest.board.bus_failure.reason);
     n88_handoff_free(&guest);
