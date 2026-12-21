@@ -397,6 +397,15 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     return false;
 }
 
+bool n88_swi_attach(n88_handoff_t *g) {
+    /* Explicit nonbusy inputs, 77 divided clocks to receiver eligibility.
+     * No request can complete without an actual receiver. */
+    const s5l8920_swi_input_t input = {77, 0, 0};
+    if (!g || !g->board.ram || g->board.timebase_ticks || g->board.swi ||
+        !g->board.clock_gate[S5L8920_SWI_GATE].configured) return false;
+    return s5l8920_swi_configure(&g->swi, &input) && s5l8920_swi_attach(&g->board, &g->swi);
+}
+
 static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
     s5l8920_t *m = &g->board;
     const s5l8920_i2c_t *i = &m->i2c[0];
@@ -433,6 +442,7 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
 n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
     if (!g || !s5l8920_timebase_clock(&g->board, 1)) return N88_TICK_TIMEBASE;
     s5l8920_t *m = &g->board;
+    if (m->swi && (m->swi != &g->swi || !s5l8920_swi_board_source_clock(m, 1))) return N88_TICK_SWI;
     if (!m->dsim && !m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
 
     /* At 24 MHz, three ticks deliver 41 + 42 + 42 nanoseconds. */

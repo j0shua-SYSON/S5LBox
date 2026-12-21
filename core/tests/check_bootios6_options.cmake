@@ -72,3 +72,6 @@ expect_failure("Usage" ${args} 1 --pinot-id f ${dsim_args} --dsim-readback f "${
 expect_failure("Usage" ${args} 1 --pinot-id f ${dsim_args} --gpio-levels g "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --pinot-id f ${panel_args} --pinot-id f "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --pinot-id f ${panel_args} "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --swi-idle "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --swi-idle --llb-clocks b --swi-idle "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --swi-idle --llb-clocks b "${unknown}" "${unknown}")

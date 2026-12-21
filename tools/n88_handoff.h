@@ -22,6 +22,7 @@ typedef struct {
     arm_bus_t bus;
     n88_clock_report_t clocks;
     n88_display_t display;
+    s5l8920_swi_t swi;
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
     uint64_t spi0_bytes;
@@ -80,12 +81,16 @@ void n88_handoff_free(n88_handoff_t *guest);
  * No array bytes are available unless nor_empty_banks supplied them. */
 bool n88_spi0_attach(n88_handoff_t *guest);
 
+/* Optional powered SWI controller with no regulator receiver. */
+bool n88_swi_attach(n88_handoff_t *guest);
+
 typedef enum {
     N88_TICK_OK,
     N88_TICK_TIMEBASE,
     N88_TICK_SPI0,
     N88_TICK_I2C0,
-    N88_TICK_DISPLAY
+    N88_TICK_DISPLAY,
+    N88_TICK_SWI
 } n88_tick_result_t;
 
 /* Deliver one 24 MHz tick to the board and any attached device. A device

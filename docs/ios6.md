@@ -3051,6 +3051,20 @@ the next unmodeled write is `0x89100024` from `0x808ad4c2` after
 283,066,717 steps. The panel is asleep after identity discovery.
 No scanout, complete iBoot startup or physical ID is implied.
 
+### Idle single-wire controller
+
+`--swi-idle` requires `--llb-clocks` and attaches the existing SWI
+model. Both initial status values are zero. With gate `0x0e` open,
+the runner supplies a 24 MHz source. A pending foreground request
+needs 77 divided cycles before a receiver can accept it. No receiver
+is attached. Polls and elapsed time alone cannot clear busy.
+
+With the preceding panel input, the guest programs delay `0x3e80`
+and control `0x0b03`, then closes the gate without issuing a command.
+It reaches an AudioComplex write of `7` to `0x84304000` at
+`0x8078b4d6` after 283,831,911 steps. This establishes controller
+programming only.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

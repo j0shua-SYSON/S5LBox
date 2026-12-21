@@ -477,6 +477,44 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_swi(void) {
+    CHECK(!n88_swi_attach(NULL));
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    arm_bus_t *b = &guest.bus;
+    s5l8920_t *m = &guest.board;
+    const uint32_t gate = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_SWI_GATE;
+    CHECK(!n88_swi_attach(&guest) && !guest.swi.configured && !m->swi);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_SWI_GATE, 0));
+    CHECK(n88_swi_attach(&guest) && !n88_swi_attach(&guest));
+    CHECK(!m->clock_gate[S5L8920_SWI_GATE].value && !guest.swi.known);
+    b->write32(b->ctx, gate, 15);
+    b->write32(b->ctx, S5L8920_SWI_BASE + 0x24, 0x3e80);
+    b->write32(b->ctx, S5L8920_SWI_BASE, 0x103);
+    b->write32(b->ctx, S5L8920_SWI_BASE + 0x18, 0x2345);
+    b->write32(b->ctx, S5L8920_SWI_BASE + 0x14, 3);
+    CHECK(!arm_bus_access_failed(b) && guest.swi.remaining == 77);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && guest.swi.phase == 1);
+    b->write32(b->ctx, gate, 0);
+    for (unsigned i = 0; i < 200; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(guest.swi.phase == 1 && guest.swi.remaining == 77);
+    b->write32(b->ctx, gate, 15);
+    for (unsigned i = 0; i < 152; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    s5l8920_swi_request_t request;
+    bool ready;
+    CHECK(s5l8920_swi_peek(&guest.swi, &request, &ready) && !ready);
+    CHECK(guest.swi.remaining == 1 && guest.swi.phase == 1);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(s5l8920_swi_peek(&guest.swi, &request, &ready) && ready);
+    CHECK(request.sequence == 1 && request.word == 0x2345 && request.command == 3);
+    CHECK(request.str_delay == 0x3e80 && request.control == 0x103);
+    for (unsigned i = 0; i < 200; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(b->read32(b->ctx, S5L8920_SWI_BASE + 0x14) == 3);
+    CHECK(!arm_bus_access_failed(b) && guest.swi.pending && !m->cpu.cycles);
+    n88_handoff_free(&guest);
+    CHECK(!guest.swi.configured && !m->swi);
+    return 0;
+}
+
 static int test_dsim_inputs(void) {
     n88_dsim_inputs_t data = {0};
     n88_options_t options = {.readback = &data};
@@ -613,6 +651,7 @@ int main(void) {
     CHECK(!test_sensors());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
+    CHECK(!test_swi());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.
