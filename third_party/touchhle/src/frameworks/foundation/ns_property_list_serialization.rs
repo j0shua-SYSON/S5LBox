@@ -32,7 +32,7 @@ pub const NSPropertyListXMLFormat_v1_0: NSPropertyListFormat = 100;
 pub const NSPropertyListBinaryFormat_v1_0: NSPropertyListFormat = 200;
 
 // The legacy methods return an owned error string on failure.
-fn fail(env: &mut Environment, error: MutPtr<id>, reason: &str) -> id {
+pub(crate) fn fail(env: &mut Environment, error: MutPtr<id>, reason: &str) -> id {
     if !error.is_null() {
         let text = ns_string::from_rust_string(env, reason.into());
         env.mem.write(error, text);
@@ -78,18 +78,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     if data == nil || opt > NSPropertyListMutableContainersAndLeaves {
         return fail(env, error_string, "Invalid property list arguments");
     }
-    let slice = ns_data::to_rust_slice(env, data);
-    let is_binary = slice.starts_with(b"bplist");
-    let Ok(root) = Value::from_reader(Cursor::new(slice)) else {
-        return fail(env, error_string, "Failed to parse property list");
-    };
-    if !valid_value(&root, 0) {
-        return fail(env, error_string, "Unsupported property list value");
-    }
-    if !format.is_null() {
-        env.mem.write(format, if is_binary { NSPropertyListBinaryFormat_v1_0 } else { NSPropertyListXMLFormat_v1_0 });
-    }
-    let property_list = deserialize_plist(env, &root, opt);
+    let parsed = parse(ns_data::to_rust_slice(env, data));
+    let property_list = finish(env, parsed, opt, format, error_string);
     autorelease(env, property_list)
 }
 
@@ -97,8 +87,56 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+type Parsed = Result<(Value, NSPropertyListFormat), &'static str>;
+fn parse(slice: &[u8]) -> Parsed {
+    let root =
+        Value::from_reader(Cursor::new(slice)).map_err(|_| "Failed to parse property list")?;
+    if !valid_value(&root, 0) {
+        return Err("Unsupported property list value");
+    }
+    let format = if slice.starts_with(b"bplist") {
+        NSPropertyListBinaryFormat_v1_0
+    } else {
+        NSPropertyListXMLFormat_v1_0
+    };
+    Ok((root, format))
+}
+
+// The create API owns its result. Foundation autoreleases the same value.
+fn finish(
+    env: &mut Environment,
+    parsed: Parsed,
+    opt: NSPropertyListMutabilityOptions,
+    format: MutPtr<NSPropertyListFormat>,
+    error: MutPtr<id>,
+) -> id {
+    if opt > NSPropertyListMutableContainersAndLeaves {
+        return fail(env, error, "Invalid property list arguments");
+    }
+    let (value, kind) = match parsed {
+        Ok(value) => value,
+        Err(reason) => return fail(env, error, reason),
+    };
+    if !format.is_null() {
+        env.mem.write(format, kind);
+    }
+    deserialize_plist(env, &value, opt)
+}
+
+pub(crate) fn from_stream_bytes(
+    env: &mut Environment,
+    bytes: &[u8],
+    opt: NSPropertyListMutabilityOptions,
+    format: MutPtr<NSPropertyListFormat>,
+    error: MutPtr<id>,
+) -> id {
+    finish(env, parse(bytes), opt, format, error)
+}
+
 fn valid_value(value: &Value, depth: usize) -> bool {
-    if depth > 128 { return false; }
+    if depth > 128 {
+        return false;
+    }
     match value {
         Value::Array(a) => a.iter().all(|v| valid_value(v, depth + 1)),
         Value::Dictionary(d) => d.values().all(|v| valid_value(v, depth + 1)),
@@ -213,7 +251,8 @@ fn deserialize_plist(
         }
         Value::Date(date_val) => {
             let time: SystemTime = (*date_val).into();
-            let time_interval = time.duration_since(apple_epoch())
+            let time_interval = time
+                .duration_since(apple_epoch())
                 .map(|delta| delta.as_secs_f64())
                 .unwrap_or_else(|error| -error.duration().as_secs_f64());
             let date: id = msg_class![env; NSDate alloc];
@@ -272,8 +311,14 @@ fn serialize_plist(env: &mut Environment, plist: id, parents: &mut Vec<id>) -> O
         if !env.objc.get_class_name(class).starts_with("_touchHLE_NS") {
             return None;
         }
-        let pairs: Vec<_> = env.objc.borrow::<DictionaryHostObject>(plist)
-            .map.values().flatten().copied().collect();
+        let pairs: Vec<_> = env
+            .objc
+            .borrow::<DictionaryHostObject>(plist)
+            .map
+            .values()
+            .flatten()
+            .copied()
+            .collect();
         let mut dict = plist::dictionary::Dictionary::new();
         parents.push(plist);
         for (key, val) in pairs {
@@ -292,7 +337,8 @@ fn serialize_plist(env: &mut Environment, plist: id, parents: &mut Vec<id>) -> O
         }
         let items = env.objc.borrow::<ArrayHostObject>(plist).array.clone();
         parents.push(plist);
-        let array = items.into_iter()
+        let array = items
+            .into_iter()
             .map(|value| serialize_plist(env, value, parents))
             .collect::<Option<Vec<_>>>()?;
         parents.pop();

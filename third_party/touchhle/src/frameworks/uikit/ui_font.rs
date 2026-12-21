@@ -543,6 +543,23 @@ pub fn draw_in_rect(
     text_size
 }
 
+/// Core Graphics and UIKit must agree on the glyph indices of named fonts.
+/// Cloning a rusttype font shares its immutable backing face.
+pub(crate) fn named_font(env: &mut Environment, name: id) -> Option<Font> {
+    let name = to_rust_string(env, name);
+    if name.is_empty() {
+        return None;
+    }
+    let kind = get_equivalent_font(&name).unwrap_or(FontKind::SansRegular);
+    Some(
+        env.framework_state
+            .uikit
+            .ui_font
+            .get_font_by_kind(kind)
+            .clone(),
+    )
+}
+
 fn get_equivalent_font(system_font: &str) -> Option<FontKind> {
     // Maps every font found in every font family in an iOS 2 Simulator
     match system_font {

@@ -40,7 +40,23 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 fn CGFontCreateWithDataProvider(env: &mut Environment, provider: CGDataProviderRef) -> CGFontRef {
     let bytes = cg_data_provider::borrow_bytes(env, provider);
-    let font = Font::from_vec(bytes.to_vec());
+    let Some(font) = Font::try_from_vec(bytes.to_vec()) else {
+        return crate::objc::nil;
+    };
+    create(env, font)
+}
+
+fn CGFontCreateWithFontName(env: &mut Environment, name: id) -> CGFontRef {
+    if name.is_null() {
+        return crate::objc::nil;
+    }
+    let Some(font) = crate::frameworks::uikit::ui_font::named_font(env, name) else {
+        return crate::objc::nil;
+    };
+    create(env, font)
+}
+
+fn create(env: &mut Environment, font: Font) -> CGFontRef {
     let host_obj = Box::new(CGFontHostObject { font });
     let class = env.objc.get_known_class("_touchHLE_CGFont", &mut env.mem);
     env.objc.alloc_object(class, host_obj, &mut env.mem)
@@ -86,10 +102,16 @@ fn CGFontGetAscent(env: &mut Environment, font: CGFontRef) -> i32 {
     font.ascent_unscaled() as i32
 }
 fn CGFontGetCapHeight(env: &mut Environment, font: CGFontRef) -> i32 {
-    env.objc.borrow::<CGFontHostObject>(font).font.cap_height_unscaled()
+    env.objc
+        .borrow::<CGFontHostObject>(font)
+        .font
+        .cap_height_unscaled()
 }
 fn CGFontGetXHeight(env: &mut Environment, font: CGFontRef) -> i32 {
-    env.objc.borrow::<CGFontHostObject>(font).font.x_height_unscaled()
+    env.objc
+        .borrow::<CGFontHostObject>(font)
+        .font
+        .x_height_unscaled()
 }
 fn CGFontGetDescent(env: &mut Environment, font: CGFontRef) -> i32 {
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
@@ -127,7 +149,10 @@ fn CGFontGetGlyphAdvances(
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
     for i in 0..count {
         let glyph_id = env.mem.read(glyphs + i);
-        let advance_width = font.glyph_hor_advance(glyph_id).unwrap().into();
+        let Some(advance) = font.glyph_hor_advance(glyph_id) else {
+            return false;
+        };
+        let advance_width = advance.into();
         env.mem.write(advances + i, advance_width);
     }
     true
@@ -174,7 +199,9 @@ fn CGFontGetItalicAngle(env: &mut Environment, font: CGFontRef) -> CGFloat {
 
 fn CGFontCopyTableForTag(env: &mut Environment, font: CGFontRef, tag: u32) -> CFDataRef {
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
-    let table_data = font.table_data(tag).unwrap();
+    let Some(table_data) = font.table_data(tag) else {
+        return crate::objc::nil;
+    };
 
     let len = table_data.len() as GuestUSize;
     let guest_bytes = env.mem.alloc(len);
@@ -192,6 +219,7 @@ fn CGFontGetNumberOfGlyphs(env: &mut Environment, font: CGFontRef) -> GuestUSize
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGFontCreateWithDataProvider(_)),
+    export_c_func!(CGFontCreateWithFontName(_)),
     export_c_func!(CGFontRetain(_)),
     export_c_func!(CGFontRelease(_)),
     export_c_func!(CGFontGetGlyphsForUnichars(_, _, _, _)),

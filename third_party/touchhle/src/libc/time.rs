@@ -19,6 +19,7 @@ pub struct State {
     /// Temporary static storage for the return value of `gmtime` or
     /// `localtime`. The standard allows calls to either to overwrite it.
     gmtime_tmp: Option<MutPtr<tm>>,
+    zone_names: std::collections::HashMap<String, ConstPtr<u8>>,
 }
 
 // time.h (C)
@@ -58,7 +59,7 @@ fn time(env: &mut Environment, out: MutPtr<time_t>) -> time_t {
 }
 
 fn tzset(_env: &mut Environment) {
-    log!("TODO: tzset()");
+    // There is no guest TZ override. Each local conversion consults the host.
 }
 
 #[allow(non_camel_case_types)]
@@ -283,41 +284,131 @@ fn test_timestamp_to_calendar_date() {
 }
 
 pub fn calendar_date_to_timestamp(tm: tm) -> time_t {
-    let year = tm.tm_year + 1900;
-    let mut seconds = 0i64;
+    calendar_date_to_timestamp_wide(tm).try_into().unwrap_or(-1)
+}
 
-    // Years
-    for y in 1970..year {
-        let days_in_year = if is_leap_year(y) { 366 } else { 365 };
-        seconds += days_in_year * 86400;
-    }
-
-    // Months
-    let days_in_months_cumul = if is_leap_year(year) {
-        MONTH_TO_DAY_LEAP[tm.tm_mon as usize]
+/// Inverse of timestamp_to_calendar_date_wide. Normalizing months before
+/// indexing the table also handles negative months and day zero in mktime.
+pub(crate) fn calendar_date_to_timestamp_wide(date: tm) -> i64 {
+    let year = i64::from(date.tm_year) + 1900 + i64::from(date.tm_mon.div_euclid(12));
+    let month = date.tm_mon.rem_euclid(12) as usize;
+    let cycle = (year - 2000).div_euclid(400);
+    let y = (year - 2000).rem_euclid(400) as usize;
+    let months = if is_leap_year(y as i32) {
+        &MONTH_TO_DAY_LEAP
     } else {
-        MONTH_TO_DAY_NONLEAP[tm.tm_mon as usize]
+        &MONTH_TO_DAY_NONLEAP
     };
-    seconds += days_in_months_cumul as i64 * 86400;
+    let days = 10957
+        + cycle * i64::from(CYCLE_DAYS)
+        + i64::from(YEAR_TO_DAY[y])
+        + i64::from(months[month])
+        + i64::from(date.tm_mday)
+        - 1;
+    ((days * 24 + i64::from(date.tm_hour)) * 60 + i64::from(date.tm_min)) * 60
+        + i64::from(date.tm_sec)
+}
 
-    // Days
-    seconds += (tm.tm_mday as i64 - 1) * 86400;
+/// Offset and abbreviation at a particular instant, including daylight time.
+pub(crate) struct ZoneInfo {
+    pub offset: i32,
+    pub daylight: bool,
+    pub name: String,
+}
 
-    // Hours, minutes and seconds
-    seconds += tm.tm_hour as i64 * 3600;
-    seconds += tm.tm_min as i64 * 60;
-    seconds += tm.tm_sec as i64;
-
-    // Adjust for dates before 1970
-    if year < 1970 {
-        let mut days_before_year = 0i64;
-        for y in year..1970 {
-            days_before_year += if is_leap_year(y) { 366 } else { 365 };
-        }
-        seconds -= days_before_year * 86400;
+pub(crate) fn offset_name(offset: i32) -> String {
+    if offset == 0 {
+        return "GMT".to_owned();
     }
+    let sign = if offset < 0 { '-' } else { '+' };
+    let total = offset.unsigned_abs() / 60;
+    format!("GMT{sign}{:02}{:02}", total / 60, total % 60)
+}
 
-    seconds.try_into().unwrap()
+pub(crate) fn system_zone_at(timestamp: i64) -> ZoneInfo {
+    let fallback = || ZoneInfo {
+        offset: 0,
+        daylight: false,
+        name: "GMT".to_owned(),
+    };
+    let seconds = timestamp as ::libc::time_t;
+    if seconds as i64 != timestamp {
+        return fallback();
+    }
+    // SAFETY: The native struct uses the host ABI. Only converted values are
+    // copied to the guest. Both calls initialize the struct on success.
+    let mut native = std::mem::MaybeUninit::<::libc::tm>::uninit();
+    #[cfg(unix)]
+    let ok = unsafe { !::libc::localtime_r(&seconds, native.as_mut_ptr()).is_null() };
+    #[cfg(windows)]
+    let ok = unsafe { ::libc::localtime_s(native.as_mut_ptr(), &seconds) == 0 };
+    if !ok {
+        return fallback();
+    }
+    let native = unsafe { native.assume_init() };
+    let mut local = timestamp_to_calendar_date_wide(0);
+    local.tm_sec = native.tm_sec;
+    local.tm_min = native.tm_min;
+    local.tm_hour = native.tm_hour;
+    local.tm_year = native.tm_year;
+    local.tm_mon = native.tm_mon;
+    local.tm_mday = native.tm_mday;
+    let offset = (calendar_date_to_timestamp_wide(local) - timestamp) as i32;
+    #[cfg(unix)]
+    let name = {
+        let mut buf = [0u8; 80];
+        // SAFETY: strftime writes at most buf.len() bytes to our local buffer.
+        let size = unsafe {
+            ::libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Z".as_ptr(), &native)
+        };
+        if size > 0 {
+            String::from_utf8_lossy(&buf[..size]).into_owned()
+        } else {
+            offset_name(offset)
+        }
+    };
+    #[cfg(windows)]
+    let name = offset_name(offset);
+    ZoneInfo {
+        offset,
+        daylight: native.tm_isdst > 0,
+        name,
+    }
+}
+
+fn intern_zone(env: &mut Environment, name: &str) -> ConstPtr<u8> {
+    let names = &mut env.libc_state.time.zone_names;
+    if let Some(&ptr) = names.get(name) {
+        return ptr;
+    }
+    let ptr = env.mem.alloc_and_write_cstr(name.as_bytes()).cast_const();
+    names.insert(name.to_owned(), ptr);
+    ptr
+}
+
+#[test]
+fn calendar_overflow_and_wide_round_trips() {
+    let mut t = timestamp_to_calendar_date_wide(0);
+    t.tm_mday = 0;
+    t.tm_hour = 24;
+    assert_eq!(calendar_date_to_timestamp_wide(t), 0);
+    t.tm_mon = -1;
+    assert_eq!(calendar_date_to_timestamp_wide(t), -31 * 86400);
+    for stamp in [
+        -62135596800,
+        -2208988800,
+        -1,
+        0,
+        951782400,
+        2147483648,
+        4107542400,
+        253402300799,
+    ] {
+        assert_eq!(
+            calendar_date_to_timestamp_wide(timestamp_to_calendar_date_wide(stamp)),
+            stamp
+        );
+    }
 }
 
 #[cfg(test)]
@@ -422,7 +513,8 @@ fn test_calendar_date_to_timestamp_known_dates() {
 
 fn gmtime_r(env: &mut Environment, timestamp: ConstPtr<time_t>, res: MutPtr<tm>) -> MutPtr<tm> {
     let timestamp = env.mem.read(timestamp);
-    let calendar_date = timestamp_to_calendar_date(timestamp);
+    let mut calendar_date = timestamp_to_calendar_date(timestamp);
+    calendar_date.tm_zone = intern_zone(env, "GMT");
     env.mem.write(res, calendar_date);
     res
 }
@@ -436,22 +528,70 @@ fn gmtime(env: &mut Environment, timestamp: ConstPtr<time_t>) -> MutPtr<tm> {
 }
 
 fn localtime_r(env: &mut Environment, timestamp: ConstPtr<time_t>, res: MutPtr<tm>) -> MutPtr<tm> {
-    // TODO: don't assume local time is UTC?
-    gmtime_r(env, timestamp, res)
-}
-fn localtime(env: &mut Environment, timestamp: ConstPtr<time_t>) -> MutPtr<tm> {
-    // TODO: don't assume local time is UTC?
-    // This doesn't have to be a unique temporary, gmtime and localtime are
-    // allowed to share it.
-    gmtime(env, timestamp)
+    let seconds = i64::from(env.mem.read(timestamp));
+    let local = local_calendar(env, seconds);
+    env.mem.write(res, local);
+    res
 }
 
-fn mktime(env: &mut Environment, tm: MutPtr<tm>) -> time_t {
-    // TODO: respect the current timezone setting
-    let tm_value = env.mem.read(tm);
-    let res = calendar_date_to_timestamp(tm_value);
-    log_dbg!("mktime({:?}) => {}", tm_value, res);
-    res
+fn local_calendar(env: &mut Environment, seconds: i64) -> tm {
+    let zone = system_zone_at(seconds);
+    let mut result = timestamp_to_calendar_date_wide(seconds + i64::from(zone.offset));
+    result.tm_gmtoff = zone.offset;
+    result.tm_isdst = zone.daylight.into();
+    result.tm_zone = intern_zone(env, &zone.name);
+    result
+}
+
+fn localtime(env: &mut Environment, timestamp: ConstPtr<time_t>) -> MutPtr<tm> {
+    let tmp = *env
+        .libc_state
+        .time
+        .gmtime_tmp
+        .get_or_insert_with(|| env.mem.alloc(guest_size_of::<tm>()).cast());
+    localtime_r(env, timestamp, tmp)
+}
+
+fn mktime(env: &mut Environment, ptr: MutPtr<tm>) -> time_t {
+    let input = env.mem.read(ptr);
+    #[cfg(unix)]
+    let seconds = {
+        // SAFETY: native is a host tm with no guest pointers. Delegate DST
+        // folds, skipped times and the tm_isdst hint to the system calendar.
+        let mut native: ::libc::tm = unsafe { std::mem::zeroed() };
+        native.tm_year = input.tm_year;
+        native.tm_mon = input.tm_mon;
+        native.tm_mday = input.tm_mday;
+        native.tm_hour = input.tm_hour;
+        native.tm_min = input.tm_min;
+        native.tm_sec = input.tm_sec;
+        native.tm_isdst = input.tm_isdst;
+        unsafe { ::libc::mktime(&mut native) as i64 }
+    };
+    #[cfg(windows)]
+    let seconds = {
+        // Windows CRT rejects pre-epoch arguments. Resolve the civil time
+        // independently, then try both offsets around a daylight transition.
+        let wall = calendar_date_to_timestamp_wide(input);
+        let mut result = wall - i64::from(system_zone_at(wall).offset);
+        for probe in [wall - 86400, wall + 86400] {
+            let candidate = wall - i64::from(system_zone_at(probe).offset);
+            let info = system_zone_at(candidate);
+            if candidate + i64::from(info.offset) == wall
+                && (input.tm_isdst < 0 || info.daylight == (input.tm_isdst > 0))
+            {
+                result = candidate;
+                break;
+            }
+        }
+        result
+    };
+    let Ok(value) = time_t::try_from(seconds) else {
+        return -1;
+    };
+    let normalized = local_calendar(env, seconds);
+    env.mem.write(ptr, normalized);
+    value
 }
 
 // sys/time.h (POSIX)
@@ -752,11 +892,18 @@ pub fn strftime(
                 res.extend_from_slice(formatted_seconds.as_bytes());
             }
             b'Z' => {
-                assert!(time_val.tm_zone.is_null()); // TODO
-
-                // TODO: return the current timezone
-                res.extend_from_slice(b"GMT");
+                if time_val.tm_zone.is_null() {
+                    res.extend_from_slice(offset_name(time_val.tm_gmtoff).as_bytes());
+                } else {
+                    res.extend_from_slice(env.mem.cstr_at(time_val.tm_zone));
+                }
             }
+            b'z' => {
+                let minutes = time_val.tm_gmtoff.unsigned_abs() / 60;
+                res.push(if time_val.tm_gmtoff < 0 { b'-' } else { b'+' });
+                res.extend_from_slice(format!("{:02}{:02}", minutes / 60, minutes % 60).as_bytes());
+            }
+            b'%' => res.push(b'%'),
             b'#' => {
                 // macOS seems to skip that completly
                 res.extend_from_slice(b"#");

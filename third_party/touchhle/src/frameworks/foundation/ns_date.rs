@@ -17,8 +17,7 @@ use crate::objc::{
 };
 
 use crate::frameworks::foundation::ns_keyed_unarchiver::decode_current_date;
-use std::ops::{Add, Sub};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 #[derive(Default)]
 pub(super) struct NSDateHostObject {
@@ -182,16 +181,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (NSTimeInterval)timeIntervalSince1970 {
-    let time_interval = env.objc.borrow::<NSDateHostObject>(this).time_interval;
-    let new_time = if time_interval >= 0.0 {
-        apple_epoch().add(Duration::from_secs_f64(time_interval))
-    } else {
-        apple_epoch().sub(Duration::from_secs_f64(-time_interval))
-    };
-    new_time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64()
+    env.objc.borrow::<NSDateHostObject>(this).time_interval + SECS_FROM_UNIX_TO_APPLE_EPOCHS as f64
+}
+
+- (id)dateByAddingTimeInterval:(NSTimeInterval)seconds {
+    msg_class![env; NSDate dateWithTimeInterval:seconds sinceDate:this]
 }
 
 - (id)addTimeInterval:(NSTimeInterval)seconds {

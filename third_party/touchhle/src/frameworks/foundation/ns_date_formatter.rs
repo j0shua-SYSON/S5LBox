@@ -9,6 +9,7 @@
 //! - Apple's [Introduction to Data Formatting Programming Guide For Cocoa](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/DataFormatting/DataFormatting.html)
 //! - [Unicode Technical Standard #35](https://unicode.org/reports/tr35/tr35-10.html#Date_Format_Patterns)
 
+mod parse;
 use crate::frameworks::core_foundation::time::SECS_FROM_UNIX_TO_APPLE_EPOCHS;
 use crate::frameworks::foundation::{ns_string, NSInteger, NSTimeInterval, NSUInteger};
 use crate::libc::time::{timestamp_to_calendar_date_wide, tm};
@@ -23,6 +24,7 @@ struct NSDateFormatterHostObject {
     date_style: NSUInteger,
     time_style: NSUInteger,
     time_zone: id,
+    calendar: id,
     locale: id,
 }
 impl HostObject for NSDateFormatterHostObject {}
@@ -81,14 +83,42 @@ pub const CLASSES: ClassExports = objc_classes! {
     if locale == nil { msg_class![env; NSLocale currentLocale] } else { locale }
 }
 
+- (())setCalendar:(id)calendar {
+    let copy:id=msg![env; calendar copy];
+    let old=std::mem::replace(&mut env.objc.borrow_mut::<NSDateFormatterHostObject>(this).calendar,copy);
+    release(env,old);
+}
+- (id)calendar {
+    let cal=env.objc.borrow::<NSDateFormatterHostObject>(this).calendar;
+    if cal==nil { msg_class![env; NSCalendar currentCalendar] } else { cal }
+}
+
 - (())setTimeZone:(id)time_zone {
     retain(env, time_zone);
     let old = std::mem::replace(&mut env.objc.borrow_mut::<NSDateFormatterHostObject>(this).time_zone, time_zone);
     release(env, old);
 }
 - (id)timeZone {
-    let zone = env.objc.borrow::<NSDateFormatterHostObject>(this).time_zone;
-    if zone == nil { msg_class![env; NSTimeZone defaultTimeZone] } else { zone }
+    let state = env.objc.borrow::<NSDateFormatterHostObject>(this);
+    if state.time_zone != nil {return state.time_zone;}
+    let cal=state.calendar;
+    if cal == nil { msg_class![env; NSTimeZone defaultTimeZone] } else { msg![env; cal timeZone] }
+}
+
+- (id)dateFromString:(id)string {
+    if string == nil { return nil; }
+    let format:id = msg![env; this dateFormat];
+    let Some((wall, fraction, offset)) = parse::read_date(
+        &ns_string::to_rust_string(env, format), &ns_string::to_rust_string(env, string)
+    ) else { return nil; };
+    let utc = if let Some(offset) = offset { wall - i64::from(offset) }
+    else {
+        let zone:id = msg![env; this timeZone];
+        let Some(value) = super::ns_calendar::resolve(env, zone, wall) else { return nil; };
+        value
+    };
+    let seconds = utc as f64 + fraction;
+    msg_class![env; NSDate dateWithTimeIntervalSince1970:seconds]
 }
 
 - (id)stringFromDate:(id)date {
@@ -97,11 +127,27 @@ pub const CLASSES: ClassExports = objc_classes! {
     let pattern = ns_string::to_rust_string(env, pattern).into_owned();
     let ti: NSTimeInterval = msg![env; date timeIntervalSinceReferenceDate];
     let zone: id = msg![env; this timeZone];
-    let offset: NSInteger = msg![env; zone secondsFromGMT];
-    let abbreviation: id = msg![env; zone abbreviation];
-    let abbreviation = if abbreviation == nil { "GMT".into() }
-        else { ns_string::to_rust_string(env, abbreviation).into_owned() };
-    let unix = ti + SECS_FROM_UNIX_TO_APPLE_EPOCHS as f64 + f64::from(offset);
+    let unix = ti + SECS_FROM_UNIX_TO_APPLE_EPOCHS as f64;
+    let class: id = msg_class![env; NSTimeZone class];
+    let (offset, abbreviation) = if msg![env; zone isMemberOfClass:class] {
+        let info = super::ns_time_zone::info_at(env, zone, unix.floor() as i64);
+        (info.offset, info.name)
+    } else {
+        // Respect the Objective-C interface of custom zone providers.
+        let mut responds = |name: &str| {
+            let sel = env.objc.register_host_selector(name.to_owned(), &mut env.mem);
+            msg![env; zone respondsToSelector:sel]
+        };
+        let has_offset:bool = responds("secondsFromGMTForDate:");
+        let has_name:bool = responds("abbreviationForDate:");
+        let seconds: NSInteger = if has_offset { msg![env; zone secondsFromGMTForDate:date] }
+            else { msg![env; zone secondsFromGMT] };
+        let name: id = if has_name { msg![env; zone abbreviationForDate:date] }
+            else { msg![env; zone abbreviation] };
+        let name = if name == nil { "GMT".into() } else { ns_string::to_rust_string(env,name).into_owned() };
+        (seconds,name)
+    };
+    let unix = unix + f64::from(offset);
     assert!(unix.is_finite() && unix >= i64::MIN as f64 && unix < i64::MAX as f64);
     // NSDateFormatter's calendar rounds to milliseconds before formatting,
     // including a carry into the next second, even without a fraction field.
@@ -117,6 +163,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let state = env.objc.borrow::<NSDateFormatterHostObject>(this);
     let (format, zone, locale) = (state.date_format, state.time_zone, state.locale);
+    let calendar=state.calendar;
+    release(env,calendar);
     release(env, locale);
     if let Some(format) = format { release(env, format); }
     release(env, zone);
@@ -144,30 +192,31 @@ fn style_pattern(date: NSUInteger, time: NSUInteger) -> String {
     }
 }
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
 fn format_date(pattern: &str, date: &tm, millis: u32, offset: i32, zone: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    const DAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
     let mut chars = pattern.chars().peekable();
     let mut output = String::new();
     let mut quoted = false;

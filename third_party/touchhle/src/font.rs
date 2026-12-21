@@ -20,6 +20,7 @@ use owned_ttf_parser::AsFaceRef;
 use rusttype::{vector, GlyphId, Point, Scale};
 use std::io::Read;
 
+#[derive(Clone)]
 pub struct Font {
     font: rusttype::Font<'static>,
     scale_factor: f32,
@@ -73,7 +74,9 @@ impl Font {
     }
 
     pub fn glyph_id_for_char(&self, c: u16) -> GlyphId {
-        self.font.glyph(char::from_u32(c as u32).unwrap()).id()
+        char::from_u32(c as u32)
+            .map(|ch| self.font.glyph(ch).id())
+            .unwrap_or(GlyphId(0))
     }
 
     fn from_resource_file(filename: &str) -> Font {
@@ -101,15 +104,11 @@ impl Font {
         }
     }
 
-    pub fn from_vec(bytes: Vec<u8>) -> Font {
-        let Some(font) = rusttype::Font::try_from_vec(bytes) else {
-            panic!("Couldn't parse font bytes.");
-        };
-
-        Font {
-            font,
-            scale_factor: 1.0, // No scale factor
-        }
+    pub fn try_from_vec(bytes: Vec<u8>) -> Option<Font> {
+        Some(Font {
+            font: rusttype::Font::try_from_vec(bytes)?,
+            scale_factor: 1.0,
+        })
     }
 
     pub fn mono_regular() -> Font {
@@ -509,6 +508,7 @@ impl Font {
         glyphs: I,
         origin: (f32, f32),
         text_transform: CGAffineTransform,
+        character_spacing: f32,
         mut draw_glyph: F,
     ) where
         I: IntoIterator<Item = GlyphId>,
@@ -540,26 +540,19 @@ impl Font {
             .max(1.0);
 
         let start = Point { x: 0.0, y: 0.0 };
-        // This code is adapted from documentation of [rusttype::Font::layout].
-        let iter = self
-            .font
-            .glyphs_for(glyphs.into_iter())
-            .scan((None, 0.0), |(last, x), g| {
-                let g = g.scaled(self.scale(font_size * tmp_font_scale));
-                if let Some(last) = last {
-                    *x += self.font.pair_kerning(
-                        self.scale(font_size * tmp_font_scale),
-                        *last,
-                        g.id(),
-                    );
-                }
-                let w = g.h_metrics().advance_width;
-                let next = g.positioned(start + vector(*x, 0.0));
-                *last = Some(next.id());
-                *x += w;
-                Some(next)
-            });
-        for glyph in iter {
+        // Core Graphics takes already selected glyphs. Use each glyph's
+        // design advance (including spaces), with no second kerning pass.
+        let units = f32::from(self.units_per_em());
+        let height = self.ascent_unscaled() - self.descent_unscaled();
+        let scale = Scale::uniform(font_size * tmp_font_scale * height / units);
+        let mut pen = 0.0;
+        for g in self.font.glyphs_for(glyphs.into_iter()) {
+            let glyph = g
+                .scaled(scale)
+                .positioned(start + vector(pen * tmp_font_scale, 0.0));
+            pen += f32::from(self.glyph_hor_advance(glyph.id().0).unwrap_or_default()) * font_size
+                / units
+                + character_spacing;
             let Some(glyph_bounds) = glyph.pixel_bounding_box() else {
                 continue;
             };

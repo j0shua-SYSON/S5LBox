@@ -5,12 +5,13 @@
  */
 //! Time things including `CFAbsoluteTime`.
 
+use super::cf_allocator::CFAllocatorRef;
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::CFTypeRef;
-use crate::frameworks::foundation::NSTimeInterval;
-use crate::libc::time::{time_t, timestamp_to_calendar_date};
+use crate::frameworks::foundation::{ns_string, ns_time_zone, NSTimeInterval};
+use crate::libc::time::{timestamp_to_calendar_date_wide, tm, ZoneInfo};
 use crate::mem::SafeRead;
-use crate::objc::nil;
+use crate::objc::{msg, msg_class, nil, retain};
 use crate::{impl_GuestRet_for_large_struct, Environment};
 use std::ops::Add;
 use std::time::{Duration, SystemTime};
@@ -50,42 +51,123 @@ fn CFAbsoluteTimeGetCurrent(_env: &mut Environment) -> CFAbsoluteTime {
 
 type CFTimeZoneRef = CFTypeRef;
 
-fn CFTimeZoneCopySystem(_env: &mut Environment) -> CFTimeZoneRef {
-    // TODO: implement (nil seems to correspond to GMT)
-    nil
+fn CFTimeZoneCopySystem(env: &mut Environment) -> CFTimeZoneRef {
+    let zone = msg_class![env; NSTimeZone systemTimeZone];
+    retain(env, zone)
+}
+
+fn CFTimeZoneCopyDefault(env: &mut Environment) -> CFTimeZoneRef {
+    let zone = msg_class![env; NSTimeZone defaultTimeZone];
+    retain(env, zone)
+}
+
+fn CFTimeZoneSetDefault(env: &mut Environment, zone: CFTimeZoneRef) {
+    () = msg_class![env; NSTimeZone setDefaultTimeZone:zone];
+}
+
+fn CFTimeZoneCreateWithTimeIntervalFromGMT(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    interval: CFTimeInterval,
+) -> CFTimeZoneRef {
+    if !interval.is_finite() || interval.abs() > 64800.0 {
+        return nil;
+    }
+    let offset = interval.round() as i32;
+    let zone = msg_class![env; NSTimeZone timeZoneForSecondsFromGMT:offset];
+    retain(env, zone)
+}
+
+fn CFTimeZoneCreateWithName(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    name: CFTypeRef,
+    abbreviations: bool,
+) -> CFTimeZoneRef {
+    let zone = if abbreviations {
+        msg_class![env; NSTimeZone timeZoneWithAbbreviation:name]
+    } else {
+        msg_class![env; NSTimeZone timeZoneWithName:name]
+    };
+    retain(env, zone)
+}
+
+fn CFTimeZoneGetName(env: &mut Environment, zone: CFTimeZoneRef) -> CFTypeRef {
+    msg![env; zone name]
+}
+
+fn zone_info(env: &Environment, zone: CFTimeZoneRef, at: CFAbsoluteTime) -> ZoneInfo {
+    ns_time_zone::info_at(
+        env,
+        zone,
+        (at + SECS_FROM_UNIX_TO_APPLE_EPOCHS as f64).floor() as i64,
+    )
+}
+
+fn CFTimeZoneGetSecondsFromGMT(
+    env: &mut Environment,
+    zone: CFTimeZoneRef,
+    at: CFAbsoluteTime,
+) -> CFTimeInterval {
+    zone_info(env, zone, at).offset.into()
+}
+
+fn CFTimeZoneCopyAbbreviation(
+    env: &mut Environment,
+    zone: CFTimeZoneRef,
+    at: CFAbsoluteTime,
+) -> CFTypeRef {
+    let info = zone_info(env, zone, at);
+    ns_string::from_rust_string(env, info.name)
+}
+
+fn CFTimeZoneIsDaylightSavingTime(
+    env: &mut Environment,
+    zone: CFTimeZoneRef,
+    at: CFAbsoluteTime,
+) -> bool {
+    zone_info(env, zone, at).daylight
+}
+
+fn gregorian(env: &Environment, at: CFAbsoluteTime, tz: CFTimeZoneRef) -> tm {
+    let offset = zone_info(env, tz, at).offset;
+    timestamp_to_calendar_date_wide(
+        at.floor() as i64 + SECS_FROM_UNIX_TO_APPLE_EPOCHS as i64 + i64::from(offset),
+    )
 }
 
 pub fn CFAbsoluteTimeGetGregorianDate(
-    _env: &mut Environment,
+    env: &mut Environment,
     at: CFAbsoluteTime,
     tz: CFTimeZoneRef,
 ) -> CFGregorianDate {
-    assert!(tz.is_null());
-    let time64 = apple_epoch()
-        .add(Duration::from_secs_f64(at))
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let time = time64 as time_t;
-    let tm = timestamp_to_calendar_date(time);
+    let local = gregorian(env, at, tz);
     CFGregorianDate {
-        year: 1900 + tm.tm_year,
-        month: (tm.tm_mon + 1) as i8,
-        day: tm.tm_mday as i8,
-        hours: tm.tm_hour as i8,
-        minutes: tm.tm_min as i8,
-        seconds: tm.tm_sec.into(),
+        year: 1900 + local.tm_year,
+        month: (local.tm_mon + 1) as i8,
+        day: local.tm_mday as i8,
+        hours: local.tm_hour as i8,
+        minutes: local.tm_min as i8,
+        seconds: f64::from(local.tm_sec) + (at - at.floor()),
     }
 }
 
 fn CFAbsoluteTimeGetDayOfWeek(env: &mut Environment, at: CFAbsoluteTime, tz: CFTimeZoneRef) -> i32 {
-    assert!(tz.is_null());
-    CFAbsoluteTimeGetGregorianDate(env, at, tz).day.into()
+    // Core Foundation numbers Monday as 1 and Sunday as 7.
+    (gregorian(env, at, tz).weekday() + 6) % 7 + 1
 }
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFAbsoluteTimeGetCurrent()),
     export_c_func!(CFTimeZoneCopySystem()),
+    export_c_func!(CFTimeZoneCopyDefault()),
+    export_c_func!(CFTimeZoneSetDefault(_)),
+    export_c_func!(CFTimeZoneCreateWithTimeIntervalFromGMT(_, _)),
+    export_c_func!(CFTimeZoneCreateWithName(_, _, _)),
+    export_c_func!(CFTimeZoneGetName(_)),
+    export_c_func!(CFTimeZoneGetSecondsFromGMT(_, _)),
+    export_c_func!(CFTimeZoneCopyAbbreviation(_, _)),
+    export_c_func!(CFTimeZoneIsDaylightSavingTime(_, _)),
     export_c_func!(CFAbsoluteTimeGetGregorianDate(_, _)),
     export_c_func!(CFAbsoluteTimeGetDayOfWeek(_, _)),
 ];

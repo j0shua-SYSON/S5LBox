@@ -19,6 +19,7 @@ pub mod _nib_archive_decoder;
 pub mod ns_array;
 pub mod ns_autorelease_pool;
 pub mod ns_bundle;
+pub mod ns_calendar;
 pub mod ns_character_set;
 pub mod ns_coder;
 pub mod ns_data;
@@ -32,6 +33,7 @@ pub mod ns_file_handle;
 pub mod ns_file_manager;
 pub mod ns_garbage_collector;
 pub mod ns_index_path;
+pub mod ns_input_stream;
 pub mod ns_invocation;
 pub(crate) mod ns_key_value_observing;
 pub mod ns_keyed_archiver;
@@ -75,6 +77,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_character_set::CLASSES,
         ns_coder::CLASSES,
         ns_data::CLASSES,
+        ns_calendar::CLASSES,
         ns_date::CLASSES,
         ns_date_formatter::CLASSES,
         ns_dictionary::CLASSES,
@@ -84,6 +87,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_file_manager::CLASSES,
         ns_garbage_collector::CLASSES,
         ns_index_path::CLASSES,
+        ns_input_stream::CLASSES,
         ns_invocation::CLASSES,
         ns_keyed_archiver::CLASSES,
         ns_keyed_unarchiver::CLASSES,
@@ -114,6 +118,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_xml_parser::CLASSES,
     ],
     constant_exports: &[
+        ns_calendar::CONSTANTS,
         ns_error::CONSTANTS,
         ns_exception::CONSTANTS,
         ns_file_manager::CONSTANTS,

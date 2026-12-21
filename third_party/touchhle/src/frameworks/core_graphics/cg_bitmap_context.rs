@@ -114,7 +114,8 @@ pub fn CGBitmapContextCreate(
         blend_mode: kCGBlendModeNormal,
         allows_antialiasing: true,
         should_antialias: true,
-        text_transform: None,
+        text_transform: CGAffineTransformIdentity,
+        text_style: Default::default(),
         state_stack: Vec::new(),
     };
     let isa = env
@@ -769,7 +770,11 @@ fn test_iter_transformed_pixels() {
 /// Implementation of `CGContextFillRect` (`clear` == [false]) and
 /// `CGContextClearRect` (`clear` == [true]) for `CGBitmapContext`.
 pub(super) fn fill_rect(env: &mut Environment, context: CGContextRef, rect: CGRect, clear: bool) {
-    let pattern = env.objc.borrow::<CGContextHostObject>(context).fill_pattern.clone();
+    let pattern = env
+        .objc
+        .borrow::<CGContextHostObject>(context)
+        .fill_pattern
+        .clone();
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
     let color = if clear {
         (0.0, 0.0, 0.0, 0.0)
@@ -780,16 +785,26 @@ pub(super) fn fill_rect(env: &mut Environment, context: CGContextRef, rect: CGRe
     // rectangles preserves the phase, including negative coordinates.
     if let Some(image) = pattern.filter(|_| !clear) {
         let (width, height) = image.dimensions();
-        if width == 0 || height == 0 { return; }
+        if width == 0 || height == 0 {
+            return;
+        }
         let t = drawer.transform;
         let flipped = t.a * t.d - t.b * t.c < 0.0;
         let opacity = color.3;
-        for (point, (u,v)) in drawer.iter_transformed_pixels(rect) {
-            let x = (rect.origin.x + u * rect.size.width).floor().rem_euclid(width as f32) as i32;
-            let y = (rect.origin.y + v * rect.size.height).floor().rem_euclid(height as f32) as i32;
+        for (point, (u, v)) in drawer.iter_transformed_pixels(rect) {
+            let x = (rect.origin.x + u * rect.size.width)
+                .floor()
+                .rem_euclid(width as f32) as i32;
+            let y = (rect.origin.y + v * rect.size.height)
+                .floor()
+                .rem_euclid(height as f32) as i32;
             let y = if flipped { y } else { height as i32 - 1 - y };
-            if let Some((r,g,b,a)) = image.get_pixel((x,y)) {
-                drawer.put_pixel(point, (r*opacity, g*opacity, b*opacity, a*opacity), true);
+            if let Some((r, g, b, a)) = image.get_pixel((x, y)) {
+                drawer.put_pixel(
+                    point,
+                    (r * opacity, g * opacity, b * opacity, a * opacity),
+                    true,
+                );
             }
         }
         return;

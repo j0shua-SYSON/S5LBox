@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 typedef signed char BOOL;
 typedef id (*IMP)(id,SEL,...);
 extern SEL sel_getUid(const char *name);
@@ -276,13 +277,57 @@ static unsigned methods_smoke(void) {
 @interface NSNull : NSObject
 + (id)null;
 @end
+@interface NSTimeZone : NSObject
++ (id)systemTimeZone;
++ (id)defaultTimeZone;
++ (id)localTimeZone;
++ (id)timeZoneForSecondsFromGMT:(int)offset;
++ (id)timeZoneWithName:(id)name;
++ (void)setDefaultTimeZone:(id)zone;
+- (int)secondsFromGMTForDate:(id)date;
+- (id)name;
+@end
+extern id NSGregorianCalendar;
+@interface NSCalendar : NSObject
++ (id)currentCalendar;
+- (id)initWithCalendarIdentifier:(id)name;
+- (id)calendarIdentifier;
+- (id)timeZone;
+- (void)setTimeZone:(id)zone;
+- (id)components:(unsigned)units fromDate:(id)date;
+- (id)dateFromComponents:(id)parts;
+- (id)dateByAddingComponents:(id)parts toDate:(id)date options:(unsigned)options;
+@end
+@interface NSDateComponents : NSObject
+- (int)year;
+- (int)month;
+- (int)day;
+- (int)weekday;
+- (int)hour;
+- (int)minute;
+- (void)setYear:(int)value;
+- (void)setMonth:(int)value;
+- (void)setDay:(int)value;
+@end
+extern void CFRelease(id obj);
+extern id CFTimeZoneCopySystem(void);
+extern id CFTimeZoneCopyDefault(void);
+extern id CFTimeZoneCreateWithTimeIntervalFromGMT(void *,double);
+extern double CFTimeZoneGetSecondsFromGMT(id,double);
+extern int CFAbsoluteTimeGetDayOfWeek(double,id);
 @interface NSDate : NSObject
++ (id)dateWithTimeIntervalSince1970:(double)seconds;
+- (double)timeIntervalSince1970;
+- (id)dateByAddingTimeInterval:(double)seconds;
 + (id)dateWithTimeIntervalSinceReferenceDate:(double)seconds;
 - (double)timeIntervalSinceReferenceDate;
 + (id)date;
 + (id)dateWithTimeIntervalSinceNow:(double)seconds;
 @end
 @interface NSDateFormatter : NSObject
+- (void)setCalendar:(id)calendar;
+- (id)calendar;
+- (id)dateFromString:(id)text;
 - (void)setDateStyle:(unsigned)style;
 - (void)setTimeStyle:(unsigned)style;
 - (unsigned)dateStyle;
@@ -301,7 +346,74 @@ static unsigned formatterZonesReleased;
 - (id)abbreviation { return @"Fixture"; }
 - (void)dealloc { formatterZonesReleased++; [super dealloc]; }
 @end
+static unsigned calendar_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    id reference=[NSDate dateWithTimeIntervalSinceReferenceDate:0];
+    id system=CFTimeZoneCopySystem();
+    failures += !system || ![system name] || system!=[NSTimeZone systemTimeZone];
+    time_t stamp=978307200;
+    struct tm utc,local;
+    failures += !gmtime_r(&stamp,&utc) || !localtime_r(&stamp,&local);
+    failures += utc.tm_hour!=0 || utc.tm_mday!=1 || utc.tm_gmtoff!=0;
+    failures += local.tm_gmtoff!=[system secondsFromGMTForDate:reference];
+    failures += local.tm_gmtoff!=CFTimeZoneGetSecondsFromGMT(system,0);
+    failures += localtime(&stamp)->tm_hour!=local.tm_hour || !local.tm_zone;
+    char offset[64];
+    failures += strftime(offset,sizeof offset,"%z %Z",&local)<7;
+    failures += mktime(&local)!=stamp;
+    failures += gmtime(&stamp)->tm_hour!=0;
+    id west=[NSTimeZone timeZoneWithName:@"GMT-03:30"];
+    failures += !west || [west secondsFromGMTForDate:reference]!=-12600;
+    failures += [NSTimeZone timeZoneWithName:@"GMT+28:55"]!=0;
+    id east=CFTimeZoneCreateWithTimeIntervalFromGMT(0,20700);
+    failures += !east || [east secondsFromGMTForDate:reference]!=20700;
+    [NSTimeZone setDefaultTimeZone:west];
+    id copy=CFTimeZoneCopyDefault();
+    failures += copy!=west || [NSTimeZone localTimeZone]!=west || [NSTimeZone systemTimeZone]!=system;
+    failures += CFAbsoluteTimeGetDayOfWeek(0,west)!=7 || CFAbsoluteTimeGetDayOfWeek(0,0)!=1;
+    NSCalendar *calendar=[[NSCalendar alloc] initWithCalendarIdentifier:NSGregorianCalendar];
+    failures += !calendar || ![[calendar calendarIdentifier] isEqualToString:NSGregorianCalendar];
+    failures += [[NSCalendar currentCalendar] timeZone]!=west;
+    NSDateComponents *parts=[calendar components:0x2fc fromDate:reference];
+    failures += [parts year]!=2000 || [parts month]!=12 || [parts day]!=31 || [parts weekday]!=1;
+    failures += [parts hour]!=20 || [parts minute]!=30;
+    failures += [[calendar dateFromComponents:parts] timeIntervalSince1970]!=978307200;
+    [calendar setTimeZone:east];
+    parts=[calendar components:0x60 fromDate:reference];
+    failures += [parts hour]!=5 || [parts minute]!=45 || [parts year]!=0x7fffffff;
+    NSDateFormatter *formatter=[[NSDateFormatter alloc] init];
+    [formatter setCalendar:calendar]; [calendar setTimeZone:west];
+    failures += [[formatter calendar] timeZone]!=east;
+    [formatter setDateFormat:@"yyyy-MM-dd HH:mm Z"];
+    failures += ![[formatter stringFromDate:reference] isEqualToString:@"2001-01-01 05:45 +0545"];
+    NSDate *decoded=[formatter dateFromString:@"2000-12-31 20:30 -0330"];
+    failures += !decoded || [decoded timeIntervalSince1970]!=978307200;
+    failures += [formatter dateFromString:@"2001-02-29 12:00 +0000"]!=0;
+    [formatter setDateFormat:@"yyyyMMddHHmmss"];
+    decoded=[formatter dateFromString:@"20010101054500"];
+    failures += !decoded || [decoded timeIntervalSince1970]!=978307200;
+    [formatter setDateFormat:@"yyyy-MM-dd HH:mm Z"];
+    [formatter setCalendar:0];
+    failures += ![[formatter stringFromDate:reference] isEqualToString:@"2000-12-31 20:30 -0330"];
+    parts=[[NSDateComponents alloc] init];
+    [parts setYear:2000]; [parts setMonth:1]; [parts setDay:31];
+    id start=[calendar dateFromComponents:parts];
+    NSDateComponents *delta=[[NSDateComponents alloc] init];
+    [delta setMonth:1];
+    id leap=[calendar dateByAddingComponents:delta toDate:start options:0];
+    failures += ![[formatter stringFromDate:leap] isEqualToString:@"2000-02-29 00:00 -0330"];
+    failures += [[NSDate dateWithTimeIntervalSince1970:-0.5] timeIntervalSince1970]!=-0.5;
+    failures += [[reference dateByAddingTimeInterval:-0.25] timeIntervalSinceReferenceDate]!=-0.25;
+    [NSTimeZone setDefaultTimeZone:0];
+    failures += [NSTimeZone defaultTimeZone]!=system;
+    [delta release]; [parts release]; [formatter release]; [calendar release];
+    CFRelease(copy); CFRelease(east); CFRelease(system); [pool release];
+    printf("S5LBOX-HLE-CALENDAR %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned date_formatter_smoke(void) {
+    [NSTimeZone setDefaultTimeZone:[NSTimeZone timeZoneForSecondsFromGMT:0]];
     unsigned failures=0;
     NSDateFormatter *f=[[NSDateFormatter alloc] init];
     id date=[NSDate dateWithTimeIntervalSinceReferenceDate:0];
@@ -353,6 +465,7 @@ static unsigned date_formatter_smoke(void) {
     failures += ![[f stringFromDate:date] isEqualToString:@"2001-01-01 00:00 +0000 GMT"];
     zone=[[FormatterZone alloc] init]; [f setTimeZone:zone]; [zone release];
     [f release]; failures += formatterZonesReleased!=2;
+    [NSTimeZone setDefaultTimeZone:0];
     printf("S5LBOX-HLE-DATE-FORMATTER %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
@@ -1241,6 +1354,65 @@ extern void CGContextTranslateCTM(void *,float,float);
 extern void CGContextScaleCTM(void *,float,float);
 extern void CGContextSetShouldAntialias(void *context,_Bool enabled);
 extern void CGContextSetAllowsAntialiasing(void *context,_Bool enabled);
+typedef struct {float a,b,c,d,tx,ty;} TextTransform;
+extern id CGFontCreateWithFontName(id name);
+extern void CGFontRelease(id font);
+extern _Bool CGFontGetGlyphsForUnichars(id font,const unsigned short *,unsigned short *,unsigned);
+extern int CGFontGetUnitsPerEm(id font);
+extern _Bool CGFontGetGlyphAdvances(id font,const unsigned short *,unsigned,int *);
+extern void CGContextSetFont(void *,id font);
+extern void CGContextSetFontSize(void *,float);
+extern void CGContextSetTextPosition(void *,float,float);
+extern CGPoint CGContextGetTextPosition(void *);
+extern void CGContextSetTextMatrix(void *,TextTransform);
+extern TextTransform CGContextGetTextMatrix(void *);
+extern void CGContextSetTextDrawingMode(void *,int);
+extern void CGContextSetCharacterSpacing(void *,float);
+extern void CGContextShowGlyphs(void *,const unsigned short *,unsigned);
+extern void CGContextShowGlyphsAtPoint(void *,float,float,const unsigned short *,unsigned);
+
+static unsigned glyph_smoke(void) {
+    unsigned failures=0;
+    unsigned char pixels[96*44*4]={0};
+    void *space=CGColorSpaceCreateDeviceRGB();
+    void *context=CGBitmapContextCreate(pixels,96,44,8,96*4,space,1);
+    id font=CGFontCreateWithFontName(@"Helvetica-Bold");
+    if (!context || !font) return 1;
+    const unsigned short chars[]={'A',' '}; unsigned short glyphs[2]={0}; int advances[2]={0};
+    failures += !CGFontGetGlyphsForUnichars(font,chars,glyphs,2);
+    failures += !CGFontGetGlyphAdvances(font,glyphs,2,advances);
+    int units=CGFontGetUnitsPerEm(font);
+    failures += units<1 || advances[0]<1 || advances[1]<1;
+    CGContextSetFont(context,font); CGContextSetFontSize(context,20); CGFontRelease(font);
+    CGContextSetRGBFillColor(context,1,0,0,1);
+    CGContextSaveGState(context);
+    CGContextSetTextDrawingMode(context,3);
+    CGContextSetCharacterSpacing(context,1.5f);
+    CGContextSetTextMatrix(context,(TextTransform){0,1,-1,0,2,4});
+    CGContextShowGlyphs(context,glyphs,2);
+    CGPoint point=CGContextGetTextPosition(context);
+    float dy=(advances[0]+advances[1])*20.0f/units+3.0f;
+    failures += point.x!=2 || point.y<4+dy-0.001f || point.y>4+dy+0.001f;
+    unsigned ink=0;
+    for (unsigned i=3;i<sizeof pixels;i+=4) if (pixels[i]) ink++;
+    failures += ink!=0;
+    CGContextRestoreGState(context);
+    TextTransform m=CGContextGetTextMatrix(context);
+    failures += m.b!=1 || m.tx!=point.x || m.ty!=point.y;
+    CGContextSetTextMatrix(context,(TextTransform){1,0,0,1,12,0});
+    CGContextShowGlyphsAtPoint(context,5,15,glyphs,1);
+    point=CGContextGetTextPosition(context);
+    float end=5+advances[0]*20.0f/units;
+    failures += point.y!=15 || point.x<end-0.001f || point.x>end+0.001f;
+    for (unsigned i=3;i<sizeof pixels;i+=4) if (pixels[i]) ink++;
+    failures += ink<8;
+    CGContextSetTextPosition(context,8,17);
+    point=CGContextGetTextPosition(context);
+    failures += point.x!=8 || point.y!=17;
+    CGContextRelease(context); CGColorSpaceRelease(space);
+    printf("S5LBOX-HLE-GLYPHS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 extern void UIGraphicsPushContext(void *context);
 extern void UIGraphicsPopContext(void);
 static unsigned text_shadow_smoke(void) {
@@ -4142,6 +4314,63 @@ static unsigned observation_smoke(void) {
 + (id)dataFromPropertyList:(id)value format:(unsigned)format errorDescription:(id *)error;
 + (id)propertyListFromData:(id)data mutabilityOption:(unsigned)options format:(unsigned *)format errorDescription:(id *)error;
 @end
+@interface NSInputStream : NSObject
++ (id)inputStreamWithData:(id)data;
+- (void)open;
+- (void)close;
+- (int)read:(unsigned char *)buffer maxLength:(unsigned)length;
+- (unsigned)streamStatus;
+- (id)streamError;
+@end
+extern CFTypeID CFReadStreamGetTypeID(void);
+extern id CFReadStreamCreateWithFile(void *,id url);
+extern _Bool CFReadStreamOpen(id stream);
+extern void CFReadStreamClose(id stream);
+extern _Bool CFReadStreamHasBytesAvailable(id stream);
+extern unsigned CFReadStreamGetStatus(id stream);
+extern int CFReadStreamRead(id stream,unsigned char *,int);
+extern id CFPropertyListCreateFromStream(void *,id,int,unsigned,unsigned *,id *);
+static unsigned stream_smoke(NSData *data,unsigned format) {
+    unsigned failures=0;
+    id path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"hle-guest-stream.plist"];
+    NSFileManager *fm=[NSFileManager defaultManager];
+    id url=[NSURL fileURLWithPath:path];
+    id stream=CFReadStreamCreateWithFile(0,url);
+    failures += !stream || CFGetTypeID(stream)!=CFReadStreamGetTypeID();
+    failures += ![fm createFileAtPath:path contents:data attributes:0];
+    failures += CFReadStreamGetStatus(stream)!=0 || !CFReadStreamOpen(stream);
+    failures += !CFReadStreamHasBytesAvailable(stream) || CFReadStreamGetStatus(stream)!=2;
+    id error=@"old";
+    unsigned actual=0;
+    id plist=CFPropertyListCreateFromStream(0,stream,0,1,&actual,&error);
+    failures += !plist || actual!=format || error!=0;
+    failures += ![[plist objectForKey:@"value"] isEqualToString:@"test"];
+    if (plist) CFRelease(plist);
+    unsigned char buf[16];
+    failures += CFReadStreamRead(stream,buf,sizeof buf)!=0 || CFReadStreamGetStatus(stream)!=5;
+    CFReadStreamClose(stream);
+    failures += CFReadStreamGetStatus(stream)!=6 || CFReadStreamOpen(stream);
+    CFRelease(stream);
+    failures += ![fm removeItemAtPath:path error:0];
+    stream=CFReadStreamCreateWithFile(0,url);
+    failures += CFReadStreamOpen(stream) || CFReadStreamGetStatus(stream)!=7 || ![stream streamError];
+    CFRelease(stream);
+    NSInputStream *bytes=[NSInputStream inputStreamWithData:data];
+    [bytes open];
+    plist=CFPropertyListCreateFromStream(0,bytes,(int)[data length],0,0,0);
+    failures += !plist || ![[plist objectForKey:@"value"] isEqualToString:@"test"];
+    if (plist) CFRelease(plist);
+    [bytes close];
+    bytes=[NSInputStream inputStreamWithData:[NSData dataWithBytes:"abc" length:3]];
+    [bytes open];
+    failures += CFReadStreamRead(bytes,buf,1)!=1 || buf[0]!='a';
+    failures += [bytes read:buf maxLength:1]!=1 || buf[0]!='b';
+    failures += CFPropertyListCreateFromStream(0,bytes,5,0,0,&error)!=0 || !error;
+    [error release]; [bytes close];
+    printf("S5LBOX-HLE-STREAM %s format=%u failures=%u\n",failures?"FAIL":"PASS",format,failures);
+    return failures;
+}
+
 static unsigned serialization_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
@@ -4151,6 +4380,7 @@ static unsigned serialization_smoke(void) {
         id error=@"previous";
         NSData *data=[NSPropertyListSerialization dataFromPropertyList:values format:format errorDescription:&error];
         failures += error!=0 || [data length]==0;
+        failures += stream_smoke(data,format);
         unsigned detected=0;
         error=@"previous";
         id copy=[NSPropertyListSerialization propertyListFromData:data mutabilityOption:1 format:&detected errorDescription:&error];
@@ -4245,7 +4475,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

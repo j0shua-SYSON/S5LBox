@@ -27,8 +27,11 @@ use crate::Environment;
 type CGInterpolationQuality = i32;
 
 type CGTextDrawingMode = i32;
-const kCGTextFill: CGTextDrawingMode = 0;
-const kCGTextFillStroke: CGTextDrawingMode = 2;
+#[derive(Default, Copy, Clone)]
+pub(super) struct TextStyle {
+    mode: CGTextDrawingMode,
+    spacing: CGFloat,
+}
 
 pub type CGBlendMode = i32;
 pub const kCGBlendModeNormal: CGBlendMode = 0;
@@ -55,7 +58,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     if bitmap_data.data_is_owned {
         env.mem.free(bitmap_data.data);
     }
+    let fonts:Vec<_>=host_obj.state_stack.iter().map(|state|state.2).collect();
     CGFontRelease(env, host_obj.font);
+    for font in fonts { CGFontRelease(env,font); }
 
     env.objc.dealloc_object(this, &mut env.mem)
 }
@@ -73,6 +78,7 @@ type ContextState = (
     CGBlendMode,                          // blend mode
     bool,                                 // should antialias
     Option<cg_color::ImagePattern>,
+    TextStyle,
 );
 
 pub(super) struct CGContextHostObject {
@@ -86,8 +92,9 @@ pub(super) struct CGContextHostObject {
     pub(super) blend_mode: CGBlendMode,
     pub(super) allows_antialiasing: bool,
     pub(super) should_antialias: bool,
-    /// Text transform.
-    pub(super) text_transform: Option<CGAffineTransform>,
+    pub(super) text_style: TextStyle,
+    /// Includes the text pen. Independent of the saved graphics state.
+    pub(super) text_transform: CGAffineTransform,
     pub(super) state_stack: Vec<ContextState>,
 }
 impl HostObject for CGContextHostObject {}
@@ -130,8 +137,14 @@ fn CGContextSetFillColorSpace(
     // TODO
 }
 
-pub fn CGContextSetFillColorWithColor(env: &mut Environment, context: CGContextRef, color: CGColorRef) {
-    if context.is_null() || color.is_null() { return; }
+pub fn CGContextSetFillColorWithColor(
+    env: &mut Environment,
+    context: CGContextRef,
+    color: CGColorRef,
+) {
+    if context.is_null() || color.is_null() {
+        return;
+    }
     let pattern = cg_color::image_pattern(&env.objc, color);
     let rgba = cg_color::to_rgba(&env.objc, color);
     let state = env.objc.borrow_mut::<CGContextHostObject>(context);
@@ -318,12 +331,21 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.blend_mode,
         host_obj.should_antialias,
         host_obj.fill_pattern.clone(),
+        host_obj.text_style,
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
 
 fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     if context.is_null() {
+        return;
+    }
+    if env
+        .objc
+        .borrow::<CGContextHostObject>(context)
+        .state_stack
+        .is_empty()
+    {
         return;
     }
     // We need to release _old_ font, there are 2 cases:
@@ -341,6 +363,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.blend_mode = state.4;
     host_obj.should_antialias = state.5;
     host_obj.fill_pattern = state.6;
+    host_obj.text_style = state.7;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -401,11 +424,24 @@ fn CGContextSetFontSize(env: &mut Environment, context: CGContextRef, size: CGFl
 }
 
 fn CGContextSetTextDrawingMode(
-    _env: &mut Environment,
-    _context: CGContextRef,
+    env: &mut Environment,
+    context: CGContextRef,
     mode: CGTextDrawingMode,
 ) {
-    assert!(mode == kCGTextFill || mode == kCGTextFillStroke); // TODO: support other modes
+    if !context.is_null() && (0..=7).contains(&mode) {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .text_style
+            .mode = mode;
+    }
+}
+fn CGContextSetCharacterSpacing(env: &mut Environment, context: CGContextRef, spacing: CGFloat) {
+    if !context.is_null() && spacing.is_finite() {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .text_style
+            .spacing = spacing;
+    }
 }
 
 fn CGContextSetTextMatrix(
@@ -413,13 +449,37 @@ fn CGContextSetTextMatrix(
     context: CGContextRef,
     transform: CGAffineTransform,
 ) {
+    if !context.is_null() {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .text_transform = transform;
+    }
+}
+fn CGContextGetTextMatrix(env: &mut Environment, context: CGContextRef) -> CGAffineTransform {
+    if context.is_null() {
+        return CGAffineTransformIdentity;
+    }
+    env.objc
+        .borrow::<CGContextHostObject>(context)
+        .text_transform
+}
+fn CGContextSetTextPosition(env: &mut Environment, context: CGContextRef, x: CGFloat, y: CGFloat) {
     if context.is_null() {
         return;
     }
-    log_dbg!("CGContextSetTextMatrix({:?})", transform);
-    env.objc
+    let transform = &mut env
+        .objc
         .borrow_mut::<CGContextHostObject>(context)
-        .text_transform = Some(transform);
+        .text_transform;
+    transform.tx = x;
+    transform.ty = y;
+}
+fn CGContextGetTextPosition(env: &mut Environment, context: CGContextRef) -> CGPoint {
+    let transform = CGContextGetTextMatrix(env, context);
+    CGPoint {
+        x: transform.tx,
+        y: transform.ty,
+    }
 }
 
 fn CGContextShowGlyphsAtPoint(
@@ -430,43 +490,64 @@ fn CGContextShowGlyphsAtPoint(
     glyphs: ConstPtr<CGGlyph>,
     count: GuestUSize,
 ) {
-    if context.is_null() {
+    CGContextSetTextPosition(env, context, x, y);
+    CGContextShowGlyphs(env, context, glyphs, count);
+}
+
+fn CGContextShowGlyphs(
+    env: &mut Environment,
+    context: CGContextRef,
+    glyphs: ConstPtr<CGGlyph>,
+    count: GuestUSize,
+) {
+    if context.is_null() || glyphs.is_null() || count == 0 {
         return;
     }
-    let mut glyph_ids = Vec::new();
-    for i in 0..count {
-        let glyph_id = env.mem.read(glyphs + i);
-        glyph_ids.push(rusttype::GlyphId(glyph_id));
+    let state = env.objc.borrow::<CGContextHostObject>(context);
+    let (font, size, style) = (state.font, state.font_size, state.text_style);
+    if font.is_null() || !size.is_finite() || size <= 0.0 {
+        return;
     }
-
-    let font = env.objc.borrow::<CGContextHostObject>(context).font;
-    let font_size = env.objc.borrow::<CGContextHostObject>(context).font_size;
-    let text_transform = env
-        .objc
-        .borrow::<CGContextHostObject>(context)
-        .text_transform
-        .unwrap_or(CGAffineTransformIdentity);
-
+    let mut transform = state.text_transform;
+    let origin = CGPoint {
+        x: transform.tx,
+        y: transform.ty,
+    };
+    transform.tx = 0.0;
+    transform.ty = 0.0;
     let font = &env.objc.borrow::<CGFontHostObject>(font).font;
-
-    let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
-    let fill_color = drawer.rgb_fill_color();
-
-    font.draw_glyphs(
-        font_size,
-        glyph_ids,
-        (x, y),
-        text_transform,
-        |raster_glyph| {
-            uikit::ui_font::draw_font_glyph(
-                &mut drawer,
-                raster_glyph,
-                fill_color,
-                /* clip_x: */ None,
-                /* clip_y: */ None,
-            )
-        },
-    );
+    let scale = size / f32::from(font.units_per_em());
+    let mut pen = origin;
+    // Chunking keeps temporary storage bounded even for long text runs.
+    // The current position advances for spaces and invisible text as well.
+    for start in (0..count).step_by(256) {
+        let mut run = Vec::with_capacity(256);
+        let mut width = 0.0;
+        for index in start..count.min(start.saturating_add(256)) {
+            let glyph = env.mem.read(glyphs + index);
+            let Some(advance) = font.glyph_hor_advance(glyph) else {
+                continue;
+            };
+            width += f32::from(advance) * scale + style.spacing;
+            run.push(rusttype::GlyphId(glyph));
+        }
+        if style.mode != 3 && style.mode != 7 && !run.is_empty() {
+            let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
+            let fill_color = drawer.rgb_fill_color();
+            font.draw_glyphs(
+                size,
+                run,
+                (pen.x, pen.y),
+                transform,
+                style.spacing,
+                |glyph| uikit::ui_font::draw_font_glyph(&mut drawer, glyph, fill_color, None, None),
+            );
+        }
+        let advance = transform.apply_to_size(CGSize { width, height: 0.0 });
+        pen.x += advance.width;
+        pen.y += advance.height;
+    }
+    CGContextSetTextPosition(env, context, pen.x, pen.y);
 }
 
 fn CGContextShowGlyphsAtPositions(
@@ -476,29 +557,38 @@ fn CGContextShowGlyphsAtPositions(
     positions: ConstPtr<CGPoint>,
     count: GuestUSize,
 ) {
-    if context.is_null() {
+    if context.is_null() || glyphs.is_null() || positions.is_null() {
         return;
     }
-    let text_transform = env
-        .objc
-        .borrow::<CGContextHostObject>(context)
-        .text_transform
-        .unwrap_or(CGAffineTransformIdentity);
-    assert!(text_transform.tx == 0.0 && text_transform.ty == 0.0); // TODO
-
+    let matrix = CGContextGetTextMatrix(env, context);
     for i in 0..count {
-        let glyph_ptr = glyphs + i;
-        let point = env.mem.read(positions + i);
-        let transformed_point = text_transform.apply_to_point(point);
-        CGContextShowGlyphsAtPoint(
-            env,
-            context,
-            transformed_point.x,
-            transformed_point.y,
-            glyph_ptr,
-            1,
-        );
+        let point = matrix.apply_to_point(env.mem.read(positions + i));
+        CGContextShowGlyphsAtPoint(env, context, point.x, point.y, glyphs + i, 1);
     }
+    CGContextSetTextMatrix(env, context, matrix);
+}
+fn CGContextShowGlyphsWithAdvances(
+    env: &mut Environment,
+    context: CGContextRef,
+    glyphs: ConstPtr<CGGlyph>,
+    advances: ConstPtr<CGSize>,
+    count: GuestUSize,
+) {
+    if context.is_null() || glyphs.is_null() || advances.is_null() {
+        return;
+    }
+    let matrix = CGContextGetTextMatrix(env, context);
+    let mut pen = CGPoint {
+        x: matrix.tx,
+        y: matrix.ty,
+    };
+    for i in 0..count {
+        CGContextShowGlyphsAtPoint(env, context, pen.x, pen.y, glyphs + i, 1);
+        let advance = matrix.apply_to_size(env.mem.read(advances + i));
+        pen.x += advance.width;
+        pen.y += advance.height;
+    }
+    CGContextSetTextPosition(env, context, pen.x, pen.y);
 }
 
 pub const FUNCTIONS: FunctionExports = &[
@@ -530,7 +620,13 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetFont(_, _)),
     export_c_func!(CGContextSetFontSize(_, _)),
     export_c_func!(CGContextSetTextDrawingMode(_, _)),
+    export_c_func!(CGContextSetCharacterSpacing(_, _)),
+    export_c_func!(CGContextGetTextMatrix(_)),
     export_c_func!(CGContextSetTextMatrix(_, _)),
+    export_c_func!(CGContextSetTextPosition(_, _, _)),
+    export_c_func!(CGContextGetTextPosition(_)),
+    export_c_func!(CGContextShowGlyphs(_, _, _)),
+    export_c_func!(CGContextShowGlyphsWithAdvances(_, _, _, _)),
     export_c_func!(CGContextShowGlyphsAtPoint(_, _, _, _, _)),
     export_c_func!(CGContextShowGlyphsAtPositions(_, _, _, _)),
 ];
