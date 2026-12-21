@@ -25,6 +25,7 @@ typedef struct {
     bool has_seed;
     uint16_t seed;
     bool empty_config;
+    bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
 } n88_options_t;
 
 /* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2

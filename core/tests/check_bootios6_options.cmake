@@ -27,3 +27,6 @@ expect_failure("Usage" ${args} 1 --empty-config --other "${unknown}" "${unknown}
 expect_failure("10B500 kernel" ${args} 1 --empty-config "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --empty-config --seed 1 "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --seed 1 --empty-config "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --chip-b5 --chip-b5 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --chip-b6 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --chip-b5 --seed 5 --empty-config "${unknown}" "${unknown}")

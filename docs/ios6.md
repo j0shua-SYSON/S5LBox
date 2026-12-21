@@ -84,6 +84,24 @@ the next guarded read at PC `0x80787a60` after 157,855,234 steps.
 Physical address `0x4110367c` holds `arm-io/chip-revision`. Experiments
 below describe their additional configuration inputs separately.
 
+The platform clock setup uses the same nominal N88 PLL and divider settings
+as the CPU clocks. In the matching iBoot, the clock reader at `0x4ff13b40`
+calculates 28 rates and the updater at `0x4ff13e68` copies at most those
+28 words. The last 16 bytes of `arm-io/clock-frequencies` stay guarded.
+USB PHY uses the last rate (24 MHz). Audio uses the separate PLL1 getter
+(162 MHz). These are handoff values with no oscillator or signal generation.
+The three PL192 banks start at `0xbf200000` and use the supplied zero
+`vic-offset`.
+
+The optional `--chip-b5` selects the N88 chip revision `0x15` for the
+device tree alone. The matching iBoot getter reads two fields of
+`0xbf50000c` to construct this value. The selection leaves the underlying
+identification word unconfigured and is independent of the Cortex-A8
+revision. It is an emulated board choice without measured fuse data.
+Adding it to the empty configuration above reaches the backlight
+calibration read at `0x804bb8c6`, physical `0x4110dc9c`, after 163,897,630
+steps.
+
 ## Optional AMC software control component
 
 A standalone AMC r2 component supports the start-address register and its

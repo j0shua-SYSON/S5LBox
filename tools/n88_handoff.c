@@ -24,16 +24,21 @@ static void guard_value(void *context, size_t offset, uint32_t size) {
 
 /* Only install a known, exactly sized placeholder. The restore tree is
  * immutable outside the guest. Reparse by node name to avoid raw offsets. */
-static uint8_t *prepare(n88_handoff_t *g, const dt_t *dt, const dt_node_t *node,
-                        const char *key, uint32_t expected) {
+static uint8_t *prepare_prefix(n88_handoff_t *g, const dt_t *dt, const dt_node_t *node,
+                               const char *key, uint32_t expected, uint32_t length) {
     const uint8_t *value;
     uint32_t size;
     if (dt_property(dt, node, key, &value, &size) != DT_OK || size != expected)
         return NULL;
     size_t offset = (size_t)(value - dt->blob);
-    if (!g->unprepared[offset]) return NULL;
-    memset(g->unprepared + offset, 0, size);
+    if (!length || length > size || !g->unprepared[offset]) return NULL;
+    memset(g->unprepared + offset, 0, length);
     return g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE) + offset;
+}
+
+static uint8_t *prepare(n88_handoff_t *g, const dt_t *dt, const dt_node_t *node,
+                        const char *key, uint32_t expected) {
+    return prepare_prefix(g, dt, node, key, expected, expected);
 }
 
 /* The N88 tree describes a single CPU, PWM unit zero and interrupt
@@ -51,6 +56,7 @@ static bool configure_resources(n88_handoff_t *g, const dt_t *dt, const dt_node_
         {"memory", "reg", 8},
         {"arm-io/pwm/vibrator", "reg", 4},
         {"arm-io/vic", "#address-cells", 4},
+        {"arm-io/vic", "vic-offset", 4},
         {"arm-io/gpio", "#address-cells", 4},
         {"arm-io/i2c0/pmu", "#address-cells", 4}
     };
@@ -68,6 +74,39 @@ static bool configure_resources(n88_handoff_t *g, const dt_t *dt, const dt_node_
     if (!vram) return false;
     put32(vram, N88_VIDEO_PA);
     put32(vram + 4, PRAM_PA - N88_VIDEO_PA);
+    return true;
+}
+
+/* Nominal rates calculated by the N88 iBoot clock reader from the
+ * matching iBSS PLL and divider configuration with a 24 MHz reference.
+ * Its updater copies only the first 28 of the 32 property words. */
+static bool configure_io(n88_handoff_t *g, const dt_t *dt, const dt_node_t *root,
+                         const n88_options_t *options) {
+    static const uint32_t rates[] = {
+        150000000, 100000000, 100000000,  81000000,
+        100000000, 100000000,  54000000, 200000000,
+        150000000, 100000000,     50000,         0,
+        150000000,         0,  40500000, 600000000,
+          1000000,   1000000,   1000000,  24000000,
+         40500000,         0,  10800000,  54000000,
+        162000000, 200000000,  24000000,  24000000
+    };
+    dt_node_t io, audio;
+    if (dt_child(dt, root, "arm-io", &io) != DT_OK ||
+        dt_child(dt, &io, "audio-complex", &audio) != DT_OK) return false;
+    uint8_t *array = prepare_prefix(g, dt, &io, "clock-frequencies", 128, sizeof rates);
+    uint8_t *usb = prepare(g, dt, &io, "usbphy-frequency", 4);
+    uint8_t *ref = prepare(g, dt, &audio, "ncoref-frequency", 4);
+    if (!array || !usb || !ref) return false;
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; ++i)
+        put32(array + i * 4, rates[i]);
+    put32(usb, rates[27]);
+    put32(ref, 162000000); /* PLL1 rate from the separate index 15 getter. */
+    if (options && options->chip_b5) {
+        uint8_t *revision = prepare(g, dt, &io, "chip-revision", 4);
+        if (!revision) return false;
+        put32(revision, 0x15);
+    }
     return true;
 }
 
@@ -100,7 +139,8 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
         dt_child(&dt, &root, "chosen", &chosen) != DT_OK ||
         dt_child(&dt, &root, "pram", &pram) != DT_OK ||
         dt_visit_values(&dt, guard_value, g) != DT_OK ||
-        !configure_resources(g, &dt, &root)) return false;
+        !configure_resources(g, &dt, &root) ||
+        !configure_io(g, &dt, &root, options)) return false;
 
     /* N88 LLB clock and selector programming, propagated by the matching
      * iBoot getters. These describe frequencies, not a running oscillator. */

@@ -14,6 +14,7 @@
 static n88_handoff_t guest;
 static uint8_t tree[16384];
 static uint32_t serial, behavior, proxy;
+static uint32_t chip, io_rates, usb_hz, audio_hz, vic_off;
 static uint32_t used, model, bus_hz, seed_at, unknown, debug, cpu_id, vram, cells_at, pwm, pmu;
 
 static void word(uint32_t v) {
@@ -68,8 +69,14 @@ static void build(void) {
     property("reg", NULL, 8);
     node("vram", 1, 0);
     vram = property("reg", NULL, 8);
-    node("arm-io", 0, 4);
-    node("vic", 1, 0);
+    node("arm-io", 3, 5);
+    chip = property("chip-revision", NULL, 4);
+    io_rates = property("clock-frequencies", NULL, 128);
+    usb_hz = property("usbphy-frequency", NULL, 4);
+    node("audio-complex", 1, 0);
+    audio_hz = property("ncoref-frequency", NULL, 4);
+    node("vic", 2, 0);
+    vic_off = property("vic-offset", NULL, 4);
     property("#address-cells", NULL, 4);
     node("gpio", 1, 0);
     property("#address-cells", NULL, 4);
@@ -157,6 +164,45 @@ static int test_empty_config(void) {
     return 0;
 }
 
+static int test_platform(void) {
+    n88_options_t b5 = {.chip_b5 = true};
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    const arm_bus_t *b = guest.board.cpu.bus;
+    b->read32(b->ctx, N88_TREE_PA + chip);
+    CHECK(guest.blocked_address == N88_TREE_PA + chip);
+    n88_handoff_free(&guest);
+
+    tree[io_rates - 4] = 127;
+    CHECK(!n88_handoff_init(&guest, tree, used, &b5));
+    tree[io_rates - 4] = 128;
+    uint32_t occupied[] = {io_rates + 127, chip, usb_hz, audio_hz, vic_off};
+    for (size_t i = 0; i < sizeof occupied / sizeof occupied[0]; ++i) {
+        tree[occupied[i]] = 1;
+        CHECK(!n88_handoff_init(&guest, tree, used, &b5));
+        tree[occupied[i]] = 0;
+        CHECK(!guest.board.ram && !guest.bus.ctx);
+    }
+    CHECK(n88_handoff_init(&guest, tree, used, &b5));
+    static const uint32_t expected_khz[] = {
+        150000, 100000, 100000, 81000, 100000, 100000, 54000, 200000,
+        150000, 100000, 50, 0, 150000, 0, 40500, 600000,
+        1000, 1000, 1000, 24000, 40500, 0, 10800, 54000,
+        162000, 200000, 24000, 24000
+    };
+    for (unsigned i = 0; i < 28; ++i)
+        CHECK(b->read32(b->ctx, N88_TREE_PA + io_rates + i * 4) == expected_khz[i] * 1000u);
+    CHECK(b->read32(b->ctx, N88_TREE_PA + chip) == 0x15);
+    CHECK(b->read32(b->ctx, N88_TREE_PA + usb_hz) == 24000000);
+    CHECK(b->read32(b->ctx, N88_TREE_PA + audio_hz) == 162000000);
+    CHECK(b->read32(b->ctx, N88_TREE_PA + vic_off) == 0);
+    CHECK(!tree[chip] && !tree[io_rates] && !arm_bus_access_failed(b));
+    for (unsigned i = 112; i < 128; ++i) CHECK(guest.unprepared[io_rates + i]);
+    b->read32(b->ctx, N88_TREE_PA - S5L8920_RAM_BASE + io_rates + 110);
+    CHECK(guest.blocked_address == N88_TREE_PA + io_rates + 112);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -179,6 +225,7 @@ int main(void) {
     CHECK(!test_unavailable(false) && !test_unavailable(true));
 
     CHECK(!test_empty_config());
+    CHECK(!test_platform());
     n88_options_t options = {.has_seed = true, .seed = 0xa5c3};
     CHECK(n88_handoff_init(&guest, tree, used, &options));
     const arm_bus_t *b = guest.board.cpu.bus;

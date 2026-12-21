@@ -138,6 +138,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->seed = (uint16_t)seed;
         } else if (!strcmp(argv[i], "--empty-config") && !options->empty_config) {
             options->empty_config = true;
+        } else if (!strcmp(argv[i], "--chip-b5") && !options->chip_b5) {
+            options->chip_b5 = true;
         } else {
             return false;
         }
@@ -149,7 +151,7 @@ int main(int argc, char **argv) {
     uint64_t steps;
     n88_options_t options = {0};
     if (!parse_options(argc, argv, &steps, &options)) {
-        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] "
+        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
@@ -181,6 +183,8 @@ int main(int argc, char **argv) {
            options.has_seed ? "explicit test seed" : "no seed supplied");
     if (options.empty_config)
         puts("No SrNm or SwBh factory records, fresh empty NVRAM variables");
+    if (options.chip_b5)
+        puts("Selected N88 chip revision B5 (0x15)");
     int result = run(&guest, steps);
     n88_handoff_free(&guest);
     return result;
