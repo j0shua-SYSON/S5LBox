@@ -175,6 +175,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->seed = (uint16_t)seed;
         } else if (!strcmp(argv[i], "--empty-config") && !options->empty_config) {
             options->empty_config = true;
+        } else if (!strcmp(argv[i], "--nor-empty-banks") && !options->nor_empty_banks) {
+            options->nor_empty_banks = true;
         } else if (!strcmp(argv[i], "--chip-b5") && !options->chip_b5) {
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
@@ -196,7 +198,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
         }
     }
     return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
-           (!paths->spi0 || (paths->gpio_levels && paths->llb));
+           (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
+           (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
 
 int main(int argc, char **argv) {
@@ -207,7 +210,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] "
-              "[--i2c0-sensors] kernel.macho devicetree.bin\n"
+              "[--i2c0-sensors] [--nor-empty-banks] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -312,7 +315,8 @@ int main(int argc, char **argv) {
                (unsigned)guest.board.dart[0].table_input_mask,
                (unsigned)guest.board.dart[1].table_input_mask);
     if (paths.spi0)
-        puts("SPI0 cold SST25VF080B candidate without array, 24 MHz NCLK, GPIO 148, gate 9");
+        printf("SPI0 cold SST25VF080B candidate %s, 24 MHz NCLK, GPIO 148, gate 9\n",
+               options.nor_empty_banks ? "with two fresh NVRAM banks only" : "without array");
     if (options.sensors)
         puts("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e without EEPROM, 1f absent");
     int result = run(&guest, steps);

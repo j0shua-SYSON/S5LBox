@@ -2965,6 +2965,21 @@ With the SPI0 option above the kernel requests register `0x0f` from
 NOR byte at `0x0fc000`, after 268,901,675 steps. The controller has
 exchanged 12 bytes at this point.
 
+### Fresh NVRAM banks on SPI0
+
+`--nor-empty-banks` requires both `--spi0-sst` and `--empty-config`.
+It copies the formatted 8 KiB proxy into two independent banks at
+`0x0fc000` and `0x0fe000`. Only the last four 4 KiB sectors of the
+candidate chip have data. Other array reads still stop, including a
+read that wraps past the end of the chip. Changes to the RAM proxy and
+the flash do not mirror each other. The array lasts for one run.
+
+With the sensor configuration above, the kernel reads the first 4 KiB
+at `0x0fc000`. Its SPI0 traffic totals 4,108 bytes including commands
+and discovery. After 278,137,818 steps the kernel reads the display
+controller at `0x89000000` from `0x8087ad7e`. This run establishes
+neither a complete bank read nor a working display.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

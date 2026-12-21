@@ -53,3 +53,7 @@ expect_failure("Usage" ${args} 1 --spi0-sst --llb-clocks c "${unknown}" "${unkno
 expect_failure("Usage" ${args} 1 --i2c0-sensors "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --i2c0-sensors --iboot i --i2c0-sensors "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --i2c0-sensors --iboot i "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --empty-config --nor-empty-banks "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${spi_args} --nor-empty-banks "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${spi_args} --empty-config --nor-empty-banks --nor-empty-banks "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --nor-empty-banks ${spi_args} --empty-config "${unknown}" "${unknown}")

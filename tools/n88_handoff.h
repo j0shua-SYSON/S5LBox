@@ -21,6 +21,7 @@ typedef struct {
     arm_bus_t bus;
     n88_clock_report_t clocks;
     sst25vf080b_t spi0_flash;
+    uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
     uint64_t spi0_bytes;
     lis331dl_t accelerometer;
     ak8973_t compass;
@@ -49,6 +50,7 @@ typedef struct {
     bool has_seed;
     uint16_t seed;
     bool empty_config;
+    bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     bool zero_backlight;
     bool has_product_id;
@@ -69,8 +71,8 @@ bool n88_handoff_init(n88_handoff_t *guest, const uint8_t *tree, size_t tree_siz
                       const n88_options_t *options);
 void n88_handoff_free(n88_handoff_t *guest);
 
-/* Optional cold NOR discovery with no flash array. Requires the early
- * GPIO and gate programming. No device is attached by default. */
+/* Optional cold NOR discovery. Requires early GPIO and gate programming.
+ * No array bytes are available unless nor_empty_banks supplied them. */
 bool n88_spi0_attach(n88_handoff_t *guest);
 
 typedef enum {

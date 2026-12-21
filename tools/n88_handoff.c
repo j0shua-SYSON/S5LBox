@@ -6,6 +6,7 @@
 #include "n88_handoff.h"
 #include "devicetree.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define PRAM_PA UINT32_C(0x4fffc000)
@@ -178,6 +179,7 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
         if (!id) return false;
         memcpy(id, options->product_id, N88_PRODUCT_ID_SIZE);
     }
+    if (options && options->nor_empty_banks && !options->empty_config) return false;
     if (options && options->empty_config) {
         /* Missing SrNm/SwBh records leave the original fields untouched.
          * NVRAM is a freshly formatted bank, not an all-zero buffer. */
@@ -186,6 +188,14 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
         uint8_t *bank = prepare(g, &dt, &chosen, "nvram-proxy-data", S5L8920_NVRAM_PROXY_SIZE);
         if (!bank || !s5l8920_build_empty_nvram_proxy(bank, S5L8920_NVRAM_PROXY_SIZE))
             return false;
+        if (options->nor_empty_banks) {
+            /* CHRP uses two banks at the end of the 1 MiB array.
+             * Copy the prepared bytes now, before the guest can edit RAM. */
+            g->spi0_storage = malloc(SST25VF080B_SIZE);
+            if (!g->spi0_storage) return false;
+            memcpy(g->spi0_storage + 0xfc000, bank, S5L8920_NVRAM_PROXY_SIZE);
+            memcpy(g->spi0_storage + 0xfe000, bank, S5L8920_NVRAM_PROXY_SIZE);
+        }
     }
     if (options && options->has_seed) {
         uint8_t *field = prepare(g, &dt, &chosen, "random-seed", 2);
@@ -347,8 +357,15 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     /* Explicit candidate timings in ns. CE must start high for power-up.
      * WP and HOLD are high, TX/RX thresholds 0/1, undriven MISO high. */
     const sst25vf080b_timing_t timing = {7000, 18000000, 19000000, 20000000, 35000000};
-    if (!g || !g->board.ram || g->board.timebase_ticks || g->board.spi_flash[0] ||
-        !sst25vf080b_init_unbacked(&g->spi0_flash, &timing, true, true)) return false;
+    if (!g || !g->board.ram || g->board.timebase_ticks || g->board.spi_flash[0]) return false;
+    if (g->spi0_storage) {
+        /* Only the four initialized 4 KiB sectors are known. */
+        const uint32_t known[SST25VF080B_KNOWN_WORDS] = {[7] = 0xf0000000u};
+        if (!sst25vf080b_init_partial(&g->spi0_flash, g->spi0_storage, SST25VF080B_SIZE,
+                                      known, &timing, true, true)) return false;
+    } else if (!sst25vf080b_init_unbacked(&g->spi0_flash, &timing, true, true)) {
+        return false;
+    }
     if (s5l8920_spi_attach_flash(&g->board, 0, &g->spi0_flash, 148, 9, 0, 1, 0xff, 0xff))
         return true;
     memset(&g->spi0_flash, 0, sizeof g->spi0_flash);
@@ -416,5 +433,8 @@ n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
 void n88_handoff_free(n88_handoff_t *g) {
     if (!g) return;
     s5l8920_free(&g->board);
-    if (!g->board.ram) memset(g, 0, sizeof *g);
+    if (!g->board.ram) {
+        free(g->spi0_storage);
+        memset(g, 0, sizeof *g);
+    }
 }

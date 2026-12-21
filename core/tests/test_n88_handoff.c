@@ -477,6 +477,49 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_nor_banks(void) {
+    n88_options_t options = {.nor_empty_banks = true};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.spi0_storage && !guest.board.ram);
+    options.empty_config = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    uint8_t *copy = m->ram + (N88_TREE_PA - S5L8920_RAM_BASE) + proxy;
+    CHECK(guest.spi0_storage && !guest.spi0_flash.initialized);
+    CHECK(!memcmp(guest.spi0_storage + 0xfc000, copy, S5L8920_NVRAM_PROXY_SIZE));
+    CHECK(!memcmp(guest.spi0_storage + 0xfe000, copy, S5L8920_NVRAM_PROXY_SIZE));
+    CHECK(copy[0] == 0x5a && copy[1] == 0x82);
+    copy[0] = 0;
+    CHECK(guest.spi0_storage[0xfc000] == 0x5a && guest.spi0_storage[0xfe000] == 0x5a);
+    b->write32(b->ctx, S5L8920_GPIO_BASE + 4 * 148, 0x213);
+    b->write32(b->ctx, S5L8920_CLOCK_SELECT_BASE + 4 * 19, 0xf01);
+    CHECK(s5l8920_clock_gate_configure(m, 9, 15) && n88_spi0_attach(&guest));
+    CHECK(guest.spi0_flash.image == guest.spi0_storage);
+    for (unsigned i = 0; i < SST25VF080B_KNOWN_WORDS; ++i)
+        CHECK(guest.spi0_flash.known_sectors[i] == (i == 7 ? 0xf0000000u : 0u));
+    for (unsigned i = 0; i < 2400; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+
+    /* Two reads through SPI cross the physical bank boundary and then the
+     * end of the chip. The first byte of sector zero must remain unknown. */
+    const uint8_t read[] = {3, 0x0f, 0xdf, 0xff, 0xff, 0xff};
+    CHECK(!spi0_request(read, sizeof read));
+    for (unsigned i = 0; i < 96; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    for (unsigned i = 0; i < 4; ++i) CHECK(b->read32(b->ctx, S5L8920_SPI_BASE + 0x20) == 0xff);
+    CHECK(b->read32(b->ctx, S5L8920_SPI_BASE + 0x20) == guest.spi0_storage[0xfdfff]);
+    CHECK(b->read32(b->ctx, S5L8920_SPI_BASE + 0x20) == 0x5a);
+    b->write32(b->ctx, S5L8920_GPIO_BASE + 4 * 148, 0x213);
+    const uint8_t wrap[] = {3, 0x0f, 0xff, 0xff, 0xff, 0xff};
+    CHECK(!spi0_request(wrap, sizeof wrap));
+    for (unsigned i = 0; i < 95; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(guest.spi0_bytes == 11 && n88_handoff_tick(&guest) == N88_TICK_SPI0);
+    CHECK(guest.spi0_bytes == 11 && !guest.spi0_flash.address && !m->bus_failure.reason);
+    n88_handoff_free(&guest);
+    CHECK(!guest.spi0_storage && !guest.spi0_flash.image && !guest.board.ram);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -505,6 +548,7 @@ int main(void) {
     CHECK(!test_dart());
     CHECK(!test_spi0());
     CHECK(!test_sensors());
+    CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.
      * An immediate return in a synthetic unit case cannot provide clocks. */
