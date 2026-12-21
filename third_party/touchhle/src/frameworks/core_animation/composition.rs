@@ -40,6 +40,12 @@ pub(super) struct State {
 }
 
 #[derive(Clone)]
+pub(super) struct PatternTexture {
+    dimensions: (u32, u32),
+    texture: Rc<GLuint>,
+}
+
+#[derive(Clone)]
 pub(super) struct RenderLayer {
     bounds: CGRect,
     transform: Matrix<4>,
@@ -48,6 +54,7 @@ pub(super) struct RenderLayer {
     masks_to_bounds: bool,
     opacity: f32,
     background_color: Option<CGColorHostObject>,
+    pattern: Option<Rc<GLuint>>,
     corner_radius: CGFloat,
     texture: Option<Rc<GLuint>>,
     image_patch: Option<[PatchAxis; 2]>,
@@ -481,6 +488,38 @@ fn display_layers(env: &mut Environment, root_layer: id) {
     }
 }
 
+/// GLES 1 only guarantees repeating power-of-two textures. Prepare a single
+/// clipped tile sheet on a background or size change for arbitrary images.
+/// Copy whole row runs, so a one-pixel pattern needs no per-pixel sampling.
+fn tile_pixels(image: &Image, dimensions: (u32, u32)) -> Option<Vec<u8>> {
+    let (w, h) = dimensions;
+    let (iw, ih) = image.dimensions();
+    if w == 0 || h == 0 || iw == 0 || ih == 0 {
+        return None;
+    }
+    let len = w.checked_mul(h)?.checked_mul(4)? as usize;
+    if len > 16 * 1024 * 1024 {
+        return None;
+    }
+    let stride = w as usize * 4;
+    let src_stride = iw as usize * 4;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(len).ok()?;
+    for y in 0..h.min(ih) as usize {
+        let start = pixels.len();
+        let offset = y * src_stride;
+        pixels.extend_from_slice(&image.pixels()[offset..offset + src_stride.min(stride)]);
+        while pixels.len() < start + stride {
+            let count = (pixels.len() - start).min(start + stride - pixels.len());
+            pixels.extend_from_within(start..start + count);
+        }
+    }
+    while pixels.len() < len {
+        pixels.extend_from_within(..pixels.len().min(len - pixels.len()));
+    }
+    Some(pixels)
+}
+
 /// Prepare immutable visual state without holding guest object references.
 fn prepare_render_layer(
     env: &mut Environment,
@@ -493,6 +532,37 @@ fn prepare_render_layer(
         let window = env.window.as_mut().unwrap();
         let mut gles = window.make_internal_gl_ctx_current();
         unsafe {
+            if let Some(image) = &host_obj.background_pattern {
+                let size = host_obj.bounds.size;
+                let dimensions = (size.width.ceil() as u32, size.height.ceil() as u32);
+                if host_obj
+                    .pattern_texture
+                    .as_ref()
+                    .map(|cached| cached.dimensions)
+                    != Some(dimensions)
+                {
+                    let cached = tile_pixels(image, dimensions).map(|pixels| {
+                        let mut name = 0;
+                        gles.GenTextures(1, &mut name);
+                        gles.BindTexture(gles11::TEXTURE_2D, name);
+                        upload_rgba8_pixels(gles.as_mut(), &pixels, dimensions);
+                        let texture = Rc::new(name);
+                        env.framework_state
+                            .core_animation
+                            .composition
+                            .textures
+                            .push((name, Rc::downgrade(&texture)));
+                        PatternTexture {
+                            dimensions,
+                            texture,
+                        }
+                    });
+                    env.objc
+                        .borrow_mut::<CALayerHostObject>(layer)
+                        .pattern_texture = cached.clone();
+                    host_obj.pattern_texture = cached;
+                }
+            }
             let need_texture = host_obj.presented_pixels.is_some()
                 || host_obj.contents != nil
                 || host_obj.cg_context.is_some();
@@ -586,7 +656,10 @@ fn prepare_render_layer(
         opaque: host_obj.opaque,
         masks_to_bounds: host_obj.masks_to_bounds,
         opacity: host_obj.opacity,
-        background_color: host_obj.background_color,
+        background_color: host_obj.background_color.filter(|_| {
+            host_obj.background_pattern.is_none() || host_obj.pattern_texture.is_some()
+        }),
+        pattern: host_obj.pattern_texture.map(|cached| cached.texture),
         corner_radius: host_obj.corner_radius,
         texture: if host_obj.presented_pixels.is_some()
             || host_obj.contents != nil
@@ -731,7 +804,8 @@ unsafe fn composite_render_layer(
                     let opaque = !host_obj.hidden
                         && host_obj.opacity == 1.0
                         && (host_obj.opaque
-                            || host_obj.background_color.is_some_and(|c| c.a == 1.0));
+                            || (host_obj.pattern.is_none()
+                                && host_obj.background_color.is_some_and(|c| c.a == 1.0)));
                     draw_old(gles, [0.0, 0.0], if opaque { 1.0 } else { 1.0 - progress });
                     draw_new(gles, [0.0, 0.0], progress);
                 }
@@ -771,13 +845,19 @@ unsafe fn composite_render_layer(
         gles.BlendFunc(gles11::ONE, gles11::ONE_MINUS_SRC_ALPHA);
 
         let radius = host_obj.corner_radius;
-        if radius == 0.0 {
-            gles.Disable(gles11::TEXTURE_2D);
-            gles.DisableClientState(gles11::TEXTURE_COORD_ARRAY);
-
+        if radius == 0.0 || host_obj.pattern.is_some() {
             gles.EnableClientState(gles11::VERTEX_ARRAY);
             gles.BindBuffer(gles11::ARRAY_BUFFER, misc.basic_square_buffer);
             gles.VertexPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            if let Some(pattern) = &host_obj.pattern {
+                gles.Enable(gles11::TEXTURE_2D);
+                gles.BindTexture(gles11::TEXTURE_2D, **pattern);
+                gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
+                gles.TexCoordPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            } else {
+                gles.Disable(gles11::TEXTURE_2D);
+                gles.DisableClientState(gles11::TEXTURE_COORD_ARRAY);
+            }
 
             gles.DrawElements(
                 gles11::TRIANGLES,
@@ -984,6 +1064,18 @@ const FLOATS_PER_POINT: usize = 2;
 mod tests {
     use super::*;
     use crate::frameworks::core_graphics::{CGPoint, CGSize};
+
+    #[test]
+    fn tiles_non_power_of_two_backgrounds_and_clips_incomplete_rows() {
+        let pixels: Vec<u8> = (1..=6).flat_map(|c| [c, 0, 0, 255]).collect();
+        let image = Image::from_pixel_vec(pixels, (3, 2));
+        let tiled = tile_pixels(&image, (5, 3)).unwrap();
+        let reds: Vec<_> = tiled.chunks_exact(4).map(|rgba| rgba[0]).collect();
+        assert_eq!(reds, [1, 2, 3, 1, 2, 4, 5, 6, 4, 5, 1, 2, 3, 1, 2]);
+        assert_eq!(tile_pixels(&image, (1, 1)).unwrap(), [1, 0, 0, 255]);
+        assert!(tile_pixels(&image, (u32::MAX, 2)).is_none());
+        assert!(tile_pixels(&image, (0, 2)).is_none());
+    }
 
     #[test]
     fn flip_keeps_the_pivot_fixed_and_projects_both_directions() {

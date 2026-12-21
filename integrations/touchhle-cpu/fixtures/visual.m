@@ -594,6 +594,9 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)setInteger:(int)value forKey:(id)key;
 @end
 @interface UIColor : NSObject
++ (id)colorWithPatternImage:(id)image;
+- (id)colorWithAlphaComponent:(float)alpha;
+- (void)setFill;
 + (id)colorWithRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha;
 + (id)whiteColor;
 - (id)CGColor;
@@ -613,6 +616,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (CGRect)bounds;
 - (void)layoutSubviews;
 - (void)setBackgroundColor:(id)color;
+- (id)backgroundColor;
 - (void)addSubview:(id)view;
 - (BOOL)isHidden;
 - (void)insertSubview:(id)view aboveSubview:(id)sibling;
@@ -1028,8 +1032,19 @@ static unsigned redraw_smoke(void) {
 @end
 extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAlert;
 @interface UIFont : NSObject
++ (UIFont *)systemFontOfSize:(float)size;
 - (float)pointSize;
 - (UIFont *)fontWithSize:(float)size;
+@end
+@interface NSString (SizedDrawing)
+- (CGSize)sizeWithFont:(id)font forWidth:(float)width lineBreakMode:(int)mode;
+- (CGSize)sizeWithFont:(id)font minFontSize:(float)min actualFontSize:(float *)actual
+             forWidth:(float)width lineBreakMode:(int)mode;
+- (CGSize)drawAtPoint:(CGPoint)point forWidth:(float)width withFont:(id)font
+            fontSize:(float)size lineBreakMode:(int)mode baselineAdjustment:(int)adjustment;
+- (CGSize)drawAtPoint:(CGPoint)point forWidth:(float)width withFont:(id)font
+         minFontSize:(float)min actualFontSize:(float *)actual
+       lineBreakMode:(int)mode baselineAdjustment:(int)adjustment;
 @end
 @interface UILabel : UIView
 - (void)sizeToFit;
@@ -1218,6 +1233,9 @@ extern void CGColorSpaceRelease(void *space);
 extern void *CGBitmapContextCreate(void *data,unsigned width,unsigned height,unsigned bits,unsigned stride,void *space,unsigned bitmapInfo);
 extern void CGContextRelease(void *context);
 extern void CGContextSaveGState(void *context);
+extern void CGContextFillRect(void *context,CGRect rect);
+extern void CGContextSetRGBFillColor(void *context,float r,float g,float b,float a);
+extern _Bool CGColorEqualToColor(id first,id second);
 extern void CGContextRestoreGState(void *context);
 extern void CGContextTranslateCTM(void *,float,float);
 extern void CGContextScaleCTM(void *,float,float);
@@ -2732,6 +2750,73 @@ static const unsigned char alpha_fixture_jpeg[]={
     0xe8,0xa2,0x8a,0xfd,0xcc,0xfc,0x70,0xff,0xd9,
 };
 extern unsigned CGImageGetWidth(void *image),CGImageGetHeight(void *image);
+static unsigned sized_text_smoke(void) {
+    unsigned failures=0;
+    void *space=CGColorSpaceCreateDeviceRGB();
+    unsigned char pixels[100*36*4]={0};
+    void *ctx=CGBitmapContextCreate(pixels,100,36,8,400,space,1);
+    UIGraphicsPushContext(ctx);
+    [[UIColor whiteColor] setFill];
+    UIFont *font=[UIFont systemFontOfSize:20];
+    NSString *text=@"Sample text";
+    CGSize measured=[text sizeWithFont:font forWidth:75 lineBreakMode:3];
+    failures+=measured.width<=0 || measured.width>75 || measured.height<=0;
+    float actual=0;
+    CGSize fit=[text sizeWithFont:font minFontSize:10 actualFontSize:&actual forWidth:64 lineBreakMode:4];
+    failures+=actual<10 || actual>=20 || fit.width>64;
+    CGSize drawn=[text drawAtPoint:(CGPoint){0,0} forWidth:96 withFont:font
+        fontSize:13 lineBreakMode:2 baselineAdjustment:0];
+    failures+=drawn.height<=0 || drawn.width<=0 || drawn.width>96;
+    float drawnSize=0;
+    drawn=[text drawAtPoint:(CGPoint){1,1} forWidth:64 withFont:font
+        minFontSize:10 actualFontSize:&drawnSize lineBreakMode:4 baselineAdjustment:1];
+    failures+=drawnSize!=actual || drawn.width!=fit.width || drawn.height!=fit.height || [font pointSize]!=20;
+    unsigned visible=0;
+    for(unsigned i=3;i<sizeof pixels;i+=4) visible+=pixels[i]>0;
+    failures+=visible==0;
+    UIGraphicsPopContext();
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+    printf("S5LBOX-HLE-SIZED-TEXT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+static unsigned pattern_smoke(void) {
+    unsigned failures=0;
+    unsigned char pixels[]={255,0,0,255,0,255,0,255};
+    void *space=CGColorSpaceCreateDeviceRGB();
+    void *source=CGBitmapContextCreate(pixels,2,1,8,8,space,1);
+    void *image=CGBitmapContextCreateImage(source);
+    UIColor *color=[UIColor colorWithPatternImage:[UIImage imageWithCGImage:image]];
+    CGImageRelease(image);
+    CGContextRelease(source);
+    UIColor *dim=[color colorWithAlphaComponent:0.5f];
+    failures += !color || !dim || CGColorGetNumberOfComponents([dim CGColor])!=1;
+    failures += CGColorGetComponents([dim CGColor])[0]!=0.5f;
+    failures += CGColorEqualToColor([color CGColor],[dim CGColor]);
+    UIView *panel=[[UIView alloc] initWithFrame:(CGRect){{0,0},{5,1}}];
+    [panel setBackgroundColor:color];
+    failures += !CGColorEqualToColor([[panel backgroundColor] CGColor],[color CGColor]);
+    [panel setBackgroundColor:[UIColor whiteColor]];
+    failures += CGColorGetNumberOfComponents([[panel backgroundColor] CGColor])!=4;
+    [panel release];
+    unsigned char target[20]={0};
+    void *ctx=CGBitmapContextCreate(target,5,1,8,20,space,1);
+    UIGraphicsPushContext(ctx);
+    [color setFill];
+    CGContextFillRect(ctx,(CGRect){{0,0},{1,1}});
+    CGContextSaveGState(ctx);
+    CGContextSetRGBFillColor(ctx,0,0,1,1);
+    CGContextFillRect(ctx,(CGRect){{4,0},{1,1}});
+    CGContextRestoreGState(ctx);
+    CGContextFillRect(ctx,(CGRect){{1,0},{3,1}});
+    failures += target[0]<250 || target[5]<250 || target[8]<250 || target[13]<250 || target[18]<250;
+    failures += target[1]!=0 || target[4]!=0 || target[10]!=0 || target[12]!=0 || target[16]!=0;
+    UIGraphicsPopContext();
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+    printf("S5LBOX-HLE-PATTERN %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned png_export_smoke(void) {
     unsigned char pixels[]={255,0,0,255,64,32,0,128,0,0,0,0,1,1,1,1};
     void *space=CGColorSpaceCreateDeviceRGB();
@@ -4069,7 +4154,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

@@ -72,11 +72,13 @@ type ContextState = (
     CGFloat,                              // font size
     CGBlendMode,                          // blend mode
     bool,                                 // should antialias
+    Option<cg_color::ImagePattern>,
 );
 
 pub(super) struct CGContextHostObject {
     pub(super) subclass: CGContextSubclass,
     pub(super) rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
+    pub(super) fill_pattern: Option<cg_color::ImagePattern>,
     pub(super) font: CGFontRef,
     pub(super) font_size: CGFloat,
     /// Current transform.
@@ -128,9 +130,13 @@ fn CGContextSetFillColorSpace(
     // TODO
 }
 
-fn CGContextSetFillColorWithColor(env: &mut Environment, context: CGContextRef, color: CGColorRef) {
-    let (r, g, b, a) = cg_color::to_rgba(&env.objc, color);
-    CGContextSetRGBFillColor(env, context, r, g, b, a)
+pub fn CGContextSetFillColorWithColor(env: &mut Environment, context: CGContextRef, color: CGColorRef) {
+    if context.is_null() || color.is_null() { return; }
+    let pattern = cg_color::image_pattern(&env.objc, color);
+    let rgba = cg_color::to_rgba(&env.objc, color);
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.rgb_fill_color = rgba;
+    state.fill_pattern = pattern;
 }
 
 pub fn CGContextSetRGBFillColor(
@@ -144,10 +150,9 @@ pub fn CGContextSetRGBFillColor(
     if context.is_null() {
         return;
     }
-    let color = (red, green, blue, alpha);
-    env.objc
-        .borrow_mut::<CGContextHostObject>(context)
-        .rgb_fill_color = color;
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.rgb_fill_color = (red, green, blue, alpha);
+    state.fill_pattern = None;
 }
 
 fn CGContextSetGrayFillColor(
@@ -156,13 +161,7 @@ fn CGContextSetGrayFillColor(
     gray: CGFloat,
     alpha: CGFloat,
 ) {
-    if context.is_null() {
-        return;
-    }
-    let color = (gray, gray, gray, alpha);
-    env.objc
-        .borrow_mut::<CGContextHostObject>(context)
-        .rgb_fill_color = color;
+    CGContextSetRGBFillColor(env, context, gray, gray, gray, alpha);
 }
 
 fn CGContextSetGrayStrokeColor(
@@ -318,6 +317,7 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.font_size,
         host_obj.blend_mode,
         host_obj.should_antialias,
+        host_obj.fill_pattern.clone(),
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
@@ -340,6 +340,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.font_size = state.3;
     host_obj.blend_mode = state.4;
     host_obj.should_antialias = state.5;
+    host_obj.fill_pattern = state.6;
 }
 
 fn CGContextSetInterpolationQuality(

@@ -186,7 +186,14 @@ impl Window {
                 read(self.surface.context, acceleration.as_mut_ptr());
             }
         }
-        (acceleration[0], acceleration[1], acceleration[2])
+        // The host reports gravity in screen coordinates. Apply the same
+        // inverse rotation as touches, with +Y pointing up for UIAcceleration.
+        let [x, y] = self
+            .rotation_matrix()
+            .inverse()
+            .unwrap()
+            .transform([acceleration[0], -acceleration[1]]);
+        (x, -y, acceleration[2])
     }
     pub fn virtual_cursor_visible_at(&self) -> Option<(f32, f32, bool)> {
         None
@@ -435,6 +442,29 @@ mod tests {
                 assert!((x - 160.0).abs() <= 1.0 && (y - 240.0).abs() <= 1.0);
             }
             _ => panic!("Incorrect native touch release"),
+        }
+    }
+    #[test]
+    fn motion_follows_the_display_without_rotating_gravity_into_the_screen() {
+        unsafe extern "C" fn sample(_: *mut c_void, output: *mut f32) {
+            unsafe {
+                std::ptr::copy_nonoverlapping([0.6, 0.0, -0.8].as_ptr(), output, 3);
+            }
+        }
+        let mut queue = VecDeque::new();
+        let mut window = window(&mut queue);
+        let options = Options::default();
+        assert_eq!(window.get_acceleration(&options), (0.0, 0.0, -1.0));
+        window.surface.acceleration = Some(sample);
+        for (rotation, x, y) in [
+            (DeviceOrientation::Portrait, 0.6, 0.0),
+            (DeviceOrientation::PortraitUpsideDown, -0.6, 0.0),
+            (DeviceOrientation::LandscapeLeft, 0.0, -0.6),
+            (DeviceOrientation::LandscapeRight, 0.0, 0.6),
+        ] {
+            window.rotate_device(rotation);
+            let (gx, gy, gz) = window.get_acceleration(&options);
+            assert!((gx - x).abs() < 0.001 && (gy - y).abs() < 0.001 && gz == -0.8);
         }
     }
     #[test]

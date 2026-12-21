@@ -107,6 +107,7 @@ pub fn CGBitmapContextCreate(
         }),
         // TODO: is this the correct default?
         rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+        fill_pattern: None,
         font: Ptr::null(),
         font_size: 14.0,
         transform: CGAffineTransformIdentity,
@@ -768,12 +769,31 @@ fn test_iter_transformed_pixels() {
 /// Implementation of `CGContextFillRect` (`clear` == [false]) and
 /// `CGContextClearRect` (`clear` == [true]) for `CGBitmapContext`.
 pub(super) fn fill_rect(env: &mut Environment, context: CGContextRef, rect: CGRect, clear: bool) {
+    let pattern = env.objc.borrow::<CGContextHostObject>(context).fill_pattern.clone();
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
     let color = if clear {
         (0.0, 0.0, 0.0, 0.0)
     } else {
         drawer.rgb_fill_color()
     };
+    // Anchor each tile in user space so splitting a fill into several
+    // rectangles preserves the phase, including negative coordinates.
+    if let Some(image) = pattern.filter(|_| !clear) {
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 { return; }
+        let t = drawer.transform;
+        let flipped = t.a * t.d - t.b * t.c < 0.0;
+        let opacity = color.3;
+        for (point, (u,v)) in drawer.iter_transformed_pixels(rect) {
+            let x = (rect.origin.x + u * rect.size.width).floor().rem_euclid(width as f32) as i32;
+            let y = (rect.origin.y + v * rect.size.height).floor().rem_euclid(height as f32) as i32;
+            let y = if flipped { y } else { height as i32 - 1 - y };
+            if let Some((r,g,b,a)) = image.get_pixel((x,y)) {
+                drawer.put_pixel(point, (r*opacity, g*opacity, b*opacity, a*opacity), true);
+            }
+        }
+        return;
+    }
     // TODO: correct anti-aliasing
     for ((x, y), _) in drawer.iter_transformed_pixels(rect) {
         drawer.put_pixel((x, y), color, /* blend: */ !clear)

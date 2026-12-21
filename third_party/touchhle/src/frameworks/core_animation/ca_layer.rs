@@ -14,7 +14,7 @@ use crate::frameworks::core_graphics::cg_affine_transform::{
 use crate::frameworks::core_graphics::cg_bitmap_context::{
     CGBitmapContextCreate, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
 };
-use crate::frameworks::core_graphics::cg_color::{CGColorHostObject, CGColorRef};
+use crate::frameworks::core_graphics::cg_color::{self, CGColorHostObject, CGColorRef, ImagePattern};
 use crate::frameworks::core_graphics::cg_color_space::{
     CGColorSpaceCreateDeviceRGB, CGColorSpaceRelease,
 };
@@ -61,6 +61,8 @@ pub(super) struct CALayerHostObject {
     fill_mode: id,
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
+    pub(super) background_pattern: Option<ImagePattern>,
+    pub(super) pattern_texture: Option<super::composition::PatternTexture>,
     pub(super) corner_radius: CGFloat,
     pub(super) needs_display: bool,
     pub(super) display_deferred: bool,
@@ -138,6 +140,8 @@ impl Default for CALayerHostObject {
             fill_mode: nil,
             opacity: 1.0,
             background_color: None,
+            background_pattern: None,
+            pattern_texture: None,
             corner_radius: 0.0,
             needs_display: false,
             display_deferred: false,
@@ -459,7 +463,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (CGColorRef)backgroundColor {
     if let Some(bg_color) = env.objc.borrow::<CALayerHostObject>(this).background_color {
         let CGColorHostObject { r, g, b, a, .. } = bg_color;
-        let obj = crate::frameworks::core_graphics::cg_color::from_rgba(env, (r, g, b, a));
+        let pattern = env.objc.borrow::<CALayerHostObject>(this).background_pattern.clone();
+        let obj = match pattern {
+            Some(image) => cg_color::from_pattern(env, image, a),
+            None => cg_color::from_rgba(env, (r, g, b, a)),
+        };
         autorelease(env, obj)
     } else {
         nil
@@ -472,9 +480,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     } else {
         Some(*env.objc.borrow::<CGColorHostObject>(new_color_ref))
     };
+    let pattern = cg_color::image_pattern(&env.objc, new_color_ref);
     let host_object = env.objc.borrow_mut::<CALayerHostObject>(this);
+    // Interpolating RGB components does not interpolate a pattern's pixels.
+    let solid = pattern.is_none() && host_object.background_pattern.is_none();
+    if !matches!((&pattern, &host_object.background_pattern),
+        (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a,b)) {
+        host_object.pattern_texture = None;
+    }
+    host_object.background_pattern = pattern;
     host_object.background_color = new_color;
-    if is_implicit_animation_enabled(env, this) && old_color_ref != nil && new_color_ref != nil {
+    if solid && is_implicit_animation_enabled(env, this) && old_color_ref != nil && new_color_ref != nil {
         add_default_implied_basic_animation(env, this, "backgroundColor", old_color_ref, new_color_ref);
     }
 }

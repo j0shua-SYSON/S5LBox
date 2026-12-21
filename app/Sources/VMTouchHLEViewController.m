@@ -132,6 +132,75 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 @end
 
+// The optional pad supplies a unit gravity vector just like Core Motion.
+// It is independent of the guest display, so steering and tapping can overlap.
+@interface HLETiltPad : UIControl
+@property(nonatomic,weak) VMTouchHLESurface *surface;
+- (void)centerTilt;
+@end
+
+@implementation HLETiltPad {
+    UIView *_knob;
+    CGPoint _offset;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        self.backgroundColor=UIColor.secondarySystemFillColor;
+        self.layer.borderColor=[UIColor.separatorColor CGColor];
+        self.layer.borderWidth=1;
+        self.accessibilityLabel=@"Tilt pad";
+        self.accessibilityHint=@"Drag to tilt. Release to return to level.";
+        self.isAccessibilityElement=YES;
+        self.accessibilityTraits=UIAccessibilityTraitAllowsDirectInteraction;
+        _knob=[[UIView alloc] initWithFrame:CGRectMake(0,0,30,30)];
+        _knob.userInteractionEnabled=NO;
+        _knob.backgroundColor=UIColor.systemBlueColor;
+        _knob.layer.cornerRadius=15;
+        [self addSubview:_knob];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat r=MIN(self.bounds.size.width,self.bounds.size.height)/2;
+    self.layer.cornerRadius=r;
+    CGFloat travel=MAX(r-17,1);
+    _knob.center=CGPointMake(CGRectGetMidX(self.bounds)+_offset.x*travel,
+                             CGRectGetMidY(self.bounds)+_offset.y*travel);
+}
+- (void)centerTilt {
+    _offset=CGPointZero;
+    [self.surface setAccelerationX:0 y:0 z:-1];
+    [self setNeedsLayout];
+}
+- (void)trackTouch:(UITouch *)touch {
+    CGPoint p=[touch locationInView:self];
+    CGFloat x=p.x-CGRectGetMidX(self.bounds),y=p.y-CGRectGetMidY(self.bounds);
+    CGFloat radius=MAX(1,MIN(self.bounds.size.width,self.bounds.size.height)/2-17);
+    CGFloat distance=hypot(x,y);
+    if (distance<radius*0.06) { [self centerTilt]; return; }
+    CGFloat scale=1/MAX(radius,distance);
+    _offset=CGPointMake(x*scale,y*scale);
+    // Fine movement near the center, with enough range for upright calibration.
+    CGFloat angle=MIN(1,distance/radius)*M_PI_2;
+    [self.surface setAccelerationX:(float)(sin(angle)*x/distance)
+        y:(float)(-sin(angle)*y/distance) z:(float)-cos(angle)];
+    [self setNeedsLayout];
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    (void)event; [self trackTouch:touch]; return YES;
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    (void)event; [self trackTouch:touch]; return YES;
+}
+- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    (void)touch; (void)event; [self centerTilt];
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)event {
+    [super cancelTrackingWithEvent:event]; [self centerTilt];
+}
+@end
+
 @interface HLERunViewController : UIViewController
 @property(nonatomic,strong) VMUSBTransport *transport;
 @property(nonatomic,copy) NSString *instanceID;
@@ -149,6 +218,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     VMPackageBridge *_bridge;
     VMGuestApplications *_discovery;
     CMMotionManager *_motion;
+    HLETiltPad *_tiltPad;
     const s5lbox_hle_control *_control;
     BOOL _paused,_closing,_forceAvailable,_finished,_inactive,_wantsTextInput;
     BOOL _wantsIdleTimerDisabled,_holdsIdleTimer,_previousIdleTimerDisabled;
@@ -210,8 +280,11 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews]; CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
-    CGFloat height=MAX(0,MIN(safe.size.height-84,(safe.size.width-32)*1.5)),width=height/1.5;
-    _display.frame=CGRectMake(CGRectGetMidX(safe)-width/2,safe.origin.y+(safe.size.height-68-height)/2,width,height);
+    CGFloat padSize=MAX(0,MIN(104,MIN(safe.size.width/2-66,safe.size.height*0.23)));
+    CGFloat controlsHeight=_tiltPad ? MAX(68,padSize+16) : 68;
+    CGFloat height=MAX(0,MIN(safe.size.height-controlsHeight-16,(safe.size.width-32)*1.5)),width=height/1.5;
+    _display.frame=CGRectMake(CGRectGetMidX(safe)-width/2,safe.origin.y+(safe.size.height-controlsHeight-height)/2,width,height);
+    _tiltPad.frame=CGRectMake(CGRectGetMinX(safe)+8,CGRectGetMaxY(safe)-padSize-8,padSize,padSize);
     _status.frame=CGRectInset(_display.frame,16,16); _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(_display.frame)+32);
     _home.frame=CGRectMake(CGRectGetMidX(safe)-54,CGRectGetMaxY(safe)-60,108,48);
     _controls.frame=CGRectMake(CGRectGetMaxX(safe)-72,CGRectGetMaxY(safe)-60,48,48);
@@ -278,8 +351,17 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 - (void)frame {
     CMAccelerometerData *sample=_motion.accelerometerData;
-    if (sample && !_paused && !_inactive && !_closing && !_finished)
-        [_surface setAccelerationX:(float)sample.acceleration.x y:(float)sample.acceleration.y z:(float)sample.acceleration.z];
+    if (sample && !_tiltPad && !_paused && !_inactive && !_closing && !_finished) {
+        CMAcceleration a=sample.acceleration;
+        float x=(float)a.x,y=(float)a.y;
+        switch (self.view.window.windowScene.interfaceOrientation) {
+            case UIInterfaceOrientationPortraitUpsideDown: x=-a.x; y=-a.y; break;
+            case UIInterfaceOrientationLandscapeLeft: x=a.y; y=-a.x; break;
+            case UIInterfaceOrientationLandscapeRight: x=-a.y; y=a.x; break;
+            default: break;
+        }
+        [_surface setAccelerationX:x y:y z:(float)a.z];
+    }
     NSData *frame=[_surface takeFrame]; if (!frame) return;
     [_display showFrame:frame]; if (!_closing && !_paused) _status.hidden=YES; [_spinner stopAnimating];
 }
@@ -320,8 +402,14 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     }
 }
 - (void)updateMotionState {
-    if (!_motion) return;
     BOOL enabled=!(_paused||_inactive||_closing||_finished);
+    if (_tiltPad) {
+        _tiltPad.enabled=enabled;
+        _tiltPad.hidden=_closing||_finished;
+        if (!enabled) [_tiltPad centerTilt];
+        enabled=NO;
+    }
+    if (!_motion) return;
     if (enabled && _motion.accelerometerAvailable && !_motion.accelerometerActive) [_motion startAccelerometerUpdates];
     else if (!enabled && _motion.accelerometerActive) [_motion stopAccelerometerUpdates];
 }
@@ -357,9 +445,28 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     VMTouchHLECoordinator *coordinator=self.coordinator; NSString *identifier=self.appIdentifier;
     [self dismissViewControllerAnimated:YES completion:^{ [coordinator nativeIdentifier:identifier]; }];
 }
+- (void)toggleTiltPad {
+    if (_closing || _finished) return;
+    if (_tiltPad) {
+        [_tiltPad centerTilt];
+        [_tiltPad removeFromSuperview];
+        _tiltPad=nil;
+    } else {
+        _tiltPad=[[HLETiltPad alloc] initWithFrame:CGRectZero];
+        _tiltPad.surface=_surface;
+        [_tiltPad centerTilt];
+        [self.view addSubview:_tiltPad];
+    }
+    [self updateMotionState];
+    [self.view setNeedsLayout];
+}
 - (void)controls {
     if (_closing || _finished) return;
     UIAlertController *sheet=[UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    if (_motion || _tiltPad) {
+        [sheet addAction:[UIAlertAction actionWithTitle:_tiltPad?@"Use Device Motion":@"Show Tilt Pad"
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [self toggleTiltPad]; }]];
+    }
     [sheet addAction:[UIAlertAction actionWithTitle:_paused?@"Resume":@"Pause" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         self->_paused=!self->_paused; [self updateInputState];
         if (self->_control) s5lbox_hle_control_pause(self->_control,self->_paused||self->_inactive);

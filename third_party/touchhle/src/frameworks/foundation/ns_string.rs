@@ -1195,6 +1195,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     ui_font::size_with_font(env, font, &text, Some((size, line_break_mode)))
 }
 
+- (CGSize)sizeWithFont:(id)font forWidth:(CGFloat)width lineBreakMode:(UILineBreakMode)mode {
+    let text = to_rust_string(env, this);
+    ui_font::single_line(env, font, &text, width, mode, None, None, None).0
+}
+- (CGSize)sizeWithFont:(id)font minFontSize:(CGFloat)minimum actualFontSize:(MutPtr<CGFloat>)actual
+              forWidth:(CGFloat)width lineBreakMode:(UILineBreakMode)mode {
+    let text = to_rust_string(env, this);
+    let (size, used) = ui_font::single_line(env, font, &text, width, mode, None, Some(minimum), None);
+    if !actual.is_null() { env.mem.write(actual, used); }
+    size
+}
+- (CGSize)drawAtPoint:(CGPoint)point forWidth:(CGFloat)width withFont:(id)font
+             fontSize:(CGFloat)size lineBreakMode:(UILineBreakMode)mode baselineAdjustment:(NSInteger)baseline {
+    let text = to_rust_string(env, this);
+    ui_font::single_line(env, font, &text, width, mode, Some(size), None, Some((point, baseline))).0
+}
+- (CGSize)drawAtPoint:(CGPoint)point forWidth:(CGFloat)width withFont:(id)font
+          minFontSize:(CGFloat)minimum actualFontSize:(MutPtr<CGFloat>)actual
+        lineBreakMode:(UILineBreakMode)mode baselineAdjustment:(NSInteger)baseline {
+    let text = to_rust_string(env, this);
+    let (size, used) = ui_font::single_line(env, font, &text, width, mode, None, Some(minimum), Some((point, baseline)));
+    if !actual.is_null() { env.mem.write(actual, used); }
+    size
+}
 - (CGSize)drawAtPoint:(CGPoint)point
              withFont:(id)font { // UIFont*
     // TODO: avoid copy
@@ -1208,7 +1232,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         lineBreakMode:(UILineBreakMode)line_break_mode {
     // TODO: avoid copy
     let text = to_rust_string(env, this);
-    ui_font::draw_at_point(env, font, &text, point, Some((width, line_break_mode)))
+    ui_font::single_line(env, font, &text, width, line_break_mode, None, None, Some((point, 2))).0
 }
 
 - (CGSize)drawInRect:(CGRect)rect

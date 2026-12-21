@@ -7,8 +7,10 @@
 
 use super::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::frameworks::core_graphics::cg_color::{CGColorRef, CGColorRelease, CGColorRetain};
-use crate::frameworks::core_graphics::cg_context::CGContextSetRGBFillColor;
+use crate::frameworks::core_graphics::cg_context::CGContextSetFillColorWithColor;
+use crate::frameworks::core_graphics::cg_image;
 use crate::frameworks::core_graphics::{cg_color, CGFloat};
+use crate::image::Image;
 use crate::frameworks::foundation::ns_string::{get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
 use crate::mem::MutPtr;
@@ -68,6 +70,25 @@ pub const CLASSES: ClassExports = objc_classes! {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithCGColor:cg_color];
     autorelease(env, new)
+}
+
++ (id)colorWithPatternImage:(id)image {
+    let result: id = msg![env; this alloc];
+    let result: id = msg![env; result initWithPatternImage:image];
+    autorelease(env, result)
+}
+
+- (id)initWithPatternImage:(id)image {
+    let cg: id = msg![env; image CGImage];
+    if cg == nil {
+        () = msg![env; this release];
+        return nil;
+    }
+    let source = cg_image::borrow_image(&env.objc, cg);
+    let image = Image::from_pixel_vec(source.pixels().to_vec(), source.dimensions());
+    let color = cg_color::from_pattern(env, std::rc::Rc::new(image), 1.0);
+    env.objc.borrow_mut::<UIColorHostObject>(this).cg_color = color;
+    this
 }
 
 + (id)colorWithRed:(CGFloat)r
@@ -208,11 +229,12 @@ pub const CLASSES: ClassExports = objc_classes! {
           blue:(MutPtr<CGFloat>)b
          alpha:(MutPtr<CGFloat>)a {
     let color = env.objc.borrow::<UIColorHostObject>(this).cg_color;
+    if cg_color::image_pattern(&env.objc, color).is_some() { return false; }
     let (r_, g_, b_, a_) = cg_color::to_rgba(&env.objc, color);
-    env.mem.write(r, r_);
-    env.mem.write(g, g_);
-    env.mem.write(b, b_);
-    env.mem.write(a, a_);
+    if !r.is_null() { env.mem.write(r, r_); }
+    if !g.is_null() { env.mem.write(g, g_); }
+    if !b.is_null() { env.mem.write(b, b_); }
+    if !a.is_null() { env.mem.write(a, a_); }
     true
 }
 
@@ -223,9 +245,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setFill {
     let context = UIGraphicsGetCurrentContext(env);
-    assert_ne!(context, nil);
-    let (r, g, b, a) = get_rgba(&env.objc, this);
-    CGContextSetRGBFillColor(env, context, r, g, b, a);
+    let color = env.objc.borrow::<UIColorHostObject>(this).cg_color;
+    CGContextSetFillColorWithColor(env, context, color);
 }
 
 - (CGColorRef)CGColor {
@@ -241,8 +262,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)colorWithAlphaComponent:(CGFloat)a {
     let a = a.clamp(0.0, 1.0);
-    let (r, g, b, _) = get_rgba(&env.objc, this);
-    msg_class![env; UIColor colorWithRed:r green:g blue:b alpha:a]
+    let color = env.objc.borrow::<UIColorHostObject>(this).cg_color;
+    let cg = cg_color::CGColorCreateCopyWithAlpha(env, color, a);
+    let result: id = msg_class![env; UIColor colorWithCGColor:cg];
+    CGColorRelease(env, cg);
+    result
 }
 
 @end

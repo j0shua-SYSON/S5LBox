@@ -192,9 +192,10 @@ fn convert_line_break_mode(ui_mode: UILineBreakMode) -> WrapMode {
     match ui_mode {
         UILineBreakModeWordWrap => WrapMode::Word,
         UILineBreakModeCharacterWrap => WrapMode::Char,
-        // TODO: support this properly; fake support is so that UILabel works,
-        // which has this as its default line break mode
-        UILineBreakModeTailTruncation => WrapMode::Word,
+        UILineBreakModeClip
+        | UILineBreakModeHeadTruncation
+        | UILineBreakModeTailTruncation
+        | UILineBreakModeMiddleTruncation => WrapMode::Word,
         _ => unimplemented!("TODO: line break mode {}", ui_mode),
     }
 }
@@ -324,11 +325,117 @@ pub fn draw_font_glyph(
             (tex_x * glyph_rect.size.width - 0.5).round() as i32,
             (tex_y * glyph_rect.size.height - 0.5).round() as i32,
         ));
-        let coverage = if drawer.antialias { coverage } else { coverage.round() };
+        let coverage = if drawer.antialias {
+            coverage
+        } else {
+            coverage.round()
+        };
         let (r, g, b, a) = fill_color;
         let (r, g, b, a) = (r * coverage, g * coverage, b * coverage, a * coverage);
         drawer.put_pixel((x, y), (r, g, b, a), /* blend: */ true);
     }
+}
+
+/// Single-line NSString drawing with an explicit size or a lower bound.
+/// Keep the original UIFont immutable and return the fitted size to the app.
+pub fn single_line(
+    env: &mut Environment,
+    font: id,
+    text: &str,
+    width: CGFloat,
+    mode: UILineBreakMode,
+    size: Option<CGFloat>,
+    minimum: Option<CGFloat>,
+    draw: Option<(CGPoint, NSInteger)>,
+) -> (CGSize, CGFloat) {
+    use unicode_segmentation::UnicodeSegmentation;
+    if font.is_null() {
+        return (CGSize::default(), 0.0);
+    }
+    let original: CGFloat = msg![env; font pointSize];
+    let mut actual = size
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(original);
+    let width = width.max(0.0);
+    let line = text.split(['\r', '\n']).next().unwrap_or("");
+    let scaled = |env: &mut Environment, size: CGFloat| -> id {
+        if size == original {
+            font
+        } else {
+            msg![env; font fontWithSize:size]
+        }
+    };
+    let mut chosen = scaled(env, actual);
+    let mut measured = size_with_font(env, chosen, line, None);
+    if let Some(minimum) = minimum.filter(|_| measured.width > width) {
+        let floor = minimum.max(1.0).min(actual);
+        actual = (actual * width / measured.width).max(floor);
+        chosen = scaled(env, actual);
+        measured = size_with_font(env, chosen, line, None);
+    }
+    if width == 0.0 || line.is_empty() {
+        return (CGSize::default(), actual);
+    }
+    let mut shown = std::borrow::Cow::Borrowed(line);
+    if measured.width > width
+        && matches!(
+            mode,
+            UILineBreakModeHeadTruncation
+                | UILineBreakModeMiddleTruncation
+                | UILineBreakModeTailTruncation
+        )
+    {
+        // Only cut at composed character boundaries, including for emoji.
+        let mut cuts: Vec<_> = line.grapheme_indices(true).map(|(i, _)| i).collect();
+        cuts.push(line.len());
+        let candidate = |count: usize| {
+            let left = match mode {
+                UILineBreakModeHeadTruncation => 0,
+                UILineBreakModeMiddleTruncation => count.div_ceil(2),
+                _ => count,
+            };
+            let right = cuts.len() - 1 - (count - left);
+            format!("{}…{}", &line[..cuts[left]], &line[cuts[right]..])
+        };
+        let mut low = 0;
+        let mut high = cuts.len() - 1;
+        while low + 1 < high {
+            let mid = low + (high - low) / 2;
+            if size_with_font(env, chosen, &candidate(mid), None).width <= width {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        shown = std::borrow::Cow::Owned(candidate(low));
+        measured = size_with_font(env, chosen, &shown, None);
+    }
+    if let Some((mut point, baseline)) = draw {
+        if actual != original {
+            point.y += match baseline {
+                0 => {
+                    let from: CGFloat = msg![env; font ascender];
+                    let to: CGFloat = msg![env; chosen ascender];
+                    from - to
+                }
+                1 => {
+                    let from: CGFloat = msg![env; font lineHeight];
+                    let to: CGFloat = msg![env; chosen lineHeight];
+                    (from - to) * 0.5
+                }
+                _ => 0.0,
+            };
+        }
+        draw_at_point(
+            env,
+            chosen,
+            &shown,
+            point,
+            Some((width, UILineBreakModeClip)),
+        );
+    }
+    measured.width = measured.width.min(width);
+    (measured, actual)
 }
 
 /// Called by the `drawAtPoint:` method family on `NSString`.
@@ -349,9 +456,10 @@ pub fn draw_at_point(
         text,
     );
 
-    let width_and_line_break_mode =
-        width_and_line_break_mode.map(|(width, ui_mode)| (width, convert_line_break_mode(ui_mode)));
     let clip_x = width_and_line_break_mode.map(|(width, _)| point.x..(point.x + width));
+    let width_and_line_break_mode = width_and_line_break_mode
+        .filter(|(_, mode)| *mode != UILineBreakModeClip)
+        .map(|(width, ui_mode)| (width, convert_line_break_mode(ui_mode)));
     let (width, height) =
         font.calculate_text_size(host_object.size, text, width_and_line_break_mode);
     if context.is_null() {
