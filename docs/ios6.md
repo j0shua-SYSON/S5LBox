@@ -26,6 +26,52 @@ A complete machine, kernel boot, and SpringBoard have not
 been demonstrated. The existing iPhone
 OS 3 machine and application defaults remain ARM1176/S5L8900.
 
+## Host kernel entry
+
+Build the separate `bootios6` target with CMake. It accepts the extracted,
+complete kernel Mach-O and original binary device tree from iPhone2,1
+6.1.6 build 10B500. It reads both files without modifying them and checks
+their sizes and SHA-256 digests before creating a guest. It has no IPSW
+extraction, patching, disk, network or phone dependency. The existing
+`bootkernel` and iPhone OS 3 app defaults are unchanged.
+
+```sh
+bootios6 --generic-a8-r3p2 --steps 1000000 kernel.macho devicetree.bin
+bootios6 --generic-a8-r3p2 --steps 180000000 --seed 42300 kernel.macho devicetree.bin
+```
+
+The CPU choice is required. It selects an experimental Cortex-A8 r3p2
+with 32 KiB L1 instruction and data caches, 256 KiB L2 and no ECC.
+The interpreter charges one timebase tick per 25 CPU cycles from the selected
+600 MHz and 24 MHz clocks. This functional schedule has no timing calibration.
+The board starts with an inherited low RAM alias and fresh zeroed PRAM.
+The loader places each file-backed segment at its translated physical address,
+leaves zero-fill tails clear and starts at `0x40086084` with the version 5
+boot arguments in R0. The display layout reserves memory only.
+
+The handoff prepares six CPU clock properties, the firmware version,
+disabled debugging, PRAM and the video reservation. It retains the supplied
+zero CPU and vibrator unit addresses, CPU size-cell count and interrupt
+address-cell counts for the VIC, GPIO and PMU. The memory node keeps its
+original zero `reg` pair as an explicit handoff assumption. The usable RAM
+size comes from the boot arguments. Other nonempty all-zero property values
+and unknown boot-argument fields remain guarded through both RAM aliases.
+A guarded read stops the current instruction and reports the physical address.
+An optional decimal 16-bit test seed supplies only the two-byte
+`chosen/random-seed` field. No entropy collection or continuous iBoot
+execution is implied.
+
+Exit 0 means the requested step count was reached. Exit 2 indicates bad
+arguments, input or handoff failure. Exit 3 reports a guest execution stop.
+None of these statuses establishes completed startup or a usable system.
+
+With the matching host inputs the first command stops on the seed read at
+`0x8027b586` after 370,765 steps. The second command reaches
+the root `serial-number` field at physical
+`0x4110030c`, PC `0x80089b54`, after 146,879,806 steps. The production
+handoff leaves that placeholder guarded. The later private experiments
+below specify their additional configuration inputs separately.
+
 ## Optional AMC software control component
 
 A standalone AMC r2 component supports the start-address register and its

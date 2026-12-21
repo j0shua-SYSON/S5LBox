@@ -1,0 +1,33 @@
+/*
+ * S5LBox - N88 kernel handoff for the host interpreter.
+ *
+ * Copyright (c) 2026 j0shua-SYSON. MIT licensed.
+ */
+#ifndef S5LBOX_N88_HANDOFF_H
+#define S5LBOX_N88_HANDOFF_H
+
+#include "s5l8920.h"
+
+#define N88_KERNEL_VA     UINT32_C(0x80000000)
+#define N88_ARGS_PA       UINT32_C(0x41000000)
+#define N88_TREE_PA       UINT32_C(0x41100000)
+#define N88_TREE_CAPACITY UINT32_C(0x00010000)
+#define N88_VIDEO_PA      UINT32_C(0x4fe3a000)
+
+typedef struct {
+    s5l8920_t board;
+    arm_bus_t bus;
+    uint8_t unprepared[N88_TREE_CAPACITY];
+    uint32_t blocked_address;
+} n88_handoff_t;
+
+/* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2
+ * configuration. The host must validate the firmware pair before using this
+ * layout. The seed is optional and is copied once. Without it random-seed
+ * remains guarded. The caller owns a zero-initialized, address-stable object.
+ * Failure never publishes a partially initialized machine. */
+bool n88_handoff_init(n88_handoff_t *guest, const uint8_t *tree, size_t tree_size,
+                      const uint16_t *seed);
+void n88_handoff_free(n88_handoff_t *guest);
+
+#endif

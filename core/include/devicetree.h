@@ -55,6 +55,13 @@ typedef struct {
 /* Validate the whole tree and return the root. */
 dt_status_t dt_parse(const uint8_t *blob, size_t len, dt_t *dt, dt_node_t *root);
 
+/* Visit each property value in storage order, including empty values.
+ * Offsets start at dt->blob. Sizes exclude the flag bit and any padding.
+ * The whole tree is validated before the first call. The visitor must leave
+ * the tree and its backing storage unchanged for the duration of the walk. */
+typedef void (*dt_value_fn)(void *context, size_t offset, uint32_t size);
+dt_status_t dt_visit_values(const dt_t *dt, dt_value_fn visit, void *context);
+
 /* Look up a property on a node. `value`/`len` may be NULL. */
 dt_status_t dt_property(const dt_t *dt, const dt_node_t *node, const char *name,
                         const uint8_t **value, uint32_t *len);

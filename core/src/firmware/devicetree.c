@@ -55,7 +55,8 @@ static size_t skip_property(const dt_t *dt, size_t off) {
 }
 
 /* Offset just past the whole subtree rooted at `off`, or 0 on error. */
-static size_t skip_node(const dt_t *dt, size_t off, unsigned depth) {
+static size_t walk_node(const dt_t *dt, size_t off, unsigned depth,
+                        dt_value_fn visit, void *context) {
     if (depth > DT_MAX_DEPTH) return 0;
 
     dt_node_t n;
@@ -63,14 +64,28 @@ static size_t skip_node(const dt_t *dt, size_t off, unsigned depth) {
 
     size_t cur = n.props_off;
     for (uint32_t i = 0; i < n.n_props; i++) {
-        cur = skip_property(dt, cur);
-        if (!cur) return 0;
+        size_t next = skip_property(dt, cur);
+        if (!next) return 0;
+        if (visit) {
+            uint32_t size = rd32(dt->blob + cur + DT_PROP_NAME_LEN) & 0x7fffffffu;
+            visit(context, cur + PROP_HEADER, size);
+        }
+        cur = next;
     }
     for (uint32_t i = 0; i < n.n_children; i++) {
-        cur = skip_node(dt, cur, depth + 1);
+        cur = walk_node(dt, cur, depth + 1, visit, context);
         if (!cur) return 0;
     }
     return cur;
+}
+
+static size_t skip_node(const dt_t *dt, size_t off, unsigned depth) {
+    return walk_node(dt, off, depth, NULL, NULL);
+}
+
+dt_status_t dt_visit_values(const dt_t *dt, dt_value_fn visit, void *context) {
+    if (!dt || !dt->blob || !visit || !skip_node(dt, 0, 0)) return DT_ERR_TRUNCATED;
+    return walk_node(dt, 0, 0, visit, context) ? DT_OK : DT_ERR_TRUNCATED;
 }
 
 dt_status_t dt_parse(const uint8_t *blob, size_t len, dt_t *dt, dt_node_t *root) {

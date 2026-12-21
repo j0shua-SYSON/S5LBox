@@ -372,7 +372,54 @@ static void test_inplace_reg_refuses_wrong_shape(void) {
           "the refused-edit tree no longer parses");
 }
 
+typedef struct {
+    const uint8_t *blob;
+    unsigned count;
+    size_t end;
+} visit_result_t;
+
+static void observe_value(void *context, size_t offset, uint32_t size) {
+    visit_result_t *r = context;
+    CHECK(offset >= r->end + 36 && offset <= g_len && size <= g_len - offset,
+          "overlapping or out-of-range value");
+    if (r->count == 0) {
+        CHECK(offset == 44 && size == 12 && !memcmp(r->blob + offset, "device-tree", 12),
+              "missing root name");
+    }
+    r->count++;
+    r->end = offset + size;
+}
+
+static void test_visit_values(void) {
+    build_tree();
+    dt_t dt;
+    dt_node_t root;
+    CHECK(dt_parse(g_dt, g_len, &dt, &root) == DT_OK, "tree failed to parse");
+    visit_result_t r = {g_dt, 0, 0};
+    CHECK(dt_visit_values(&dt, observe_value, &r) == DT_OK &&
+          r.count == 7 && r.end == g_len, "visit missed nested or sibling values");
+
+    /* Include a flagged, unaligned value and a zero-length Boolean property. */
+    g_len = 0;
+    node_begin(3, 0);
+    prop_str("name", "device-tree");
+    prop("flag", NULL, 0);
+    prop_ex("short", "xyz", 3, 0x80000000u);
+    CHECK(dt_parse(g_dt, g_len, &dt, &root) == DT_OK, "short tree parse");
+    r = (visit_result_t){g_dt, 0, 0};
+    CHECK(dt_visit_values(&dt, observe_value, &r) == DT_OK &&
+          r.count == 3 && r.end + 1 == g_len, "flags or padding included in length");
+    r = (visit_result_t){g_dt, 0, 0};
+    dt.len--;
+    CHECK(dt_visit_values(&dt, observe_value, &r) != DT_OK && !r.count,
+          "visited a truncated tree");
+    dt.len++;
+    CHECK(dt_visit_values(NULL, observe_value, &r) != DT_OK &&
+          dt_visit_values(&dt, NULL, &r) != DT_OK, "accepted a missing tree or visitor");
+}
+
 int main(void) {
+    test_visit_values();
     printf("S5LBox device tree tests\n");
     test_parse_and_root_properties();
     test_find_child_and_property();

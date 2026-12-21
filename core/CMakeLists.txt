@@ -1433,6 +1433,21 @@ else()
 endif()
 add_test(NAME snapshot_store COMMAND test_snapshot_store)
 
+# Independent N88 handoff and host diagnostic. No default selection or
+# iPhone OS 3 kernel patch policy is shared with this entry point.
+add_library(host_n88_handoff STATIC ../tools/n88_handoff.c)
+target_include_directories(host_n88_handoff PUBLIC ../tools)
+target_link_libraries(host_n88_handoff PUBLIC emucore)
+add_executable(bootios6 ../tools/bootios6.c)
+target_link_libraries(bootios6 PRIVATE host_n88_handoff host_sha256)
+add_executable(test_n88_handoff tests/test_n88_handoff.c)
+target_link_libraries(test_n88_handoff PRIVATE host_n88_handoff)
+add_test(NAME n88_kernel_handoff COMMAND test_n88_handoff)
+add_test(NAME n88_kernel_options
+    COMMAND ${CMAKE_COMMAND}
+            -DBOOTIOS6=$<TARGET_FILE:bootios6>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_bootios6_options.cmake)
+
 add_executable(bootkernel ../tools/bootkernel.c)
 target_link_libraries(bootkernel PRIVATE
     emucore host_audio_capture host_file_block host_guest_patch

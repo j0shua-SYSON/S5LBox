@@ -1,0 +1,21 @@
+# Exercise argument and image checks without distributing firmware.
+function(expect_failure what)
+    execute_process(COMMAND "${BOOTIOS6}" ${ARGN}
+        RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT code STREQUAL "2" OR NOT output STREQUAL "" OR NOT error MATCHES "${what}")
+        message(FATAL_ERROR "Unexpected bootios6 result (${code}) ${output} ${error}")
+    endif()
+endfunction()
+
+set(unknown "${CMAKE_CURRENT_LIST_FILE}")
+set(args --generic-a8-r3p2 --steps)
+expect_failure("Usage" --steps 1 "${unknown}" "${unknown}")
+foreach(bad IN ITEMS 0 -1 +1 12x 18446744073709551616)
+    expect_failure("Usage" ${args} "${bad}" "${unknown}" "${unknown}")
+endforeach()
+foreach(bad IN ITEMS -1 65536 1.5 0x100)
+    expect_failure("Usage" ${args} 1 --seed "${bad}" "${unknown}" "${unknown}")
+endforeach()
+expect_failure("10B500 kernel" ${args} 1 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 18446744073709551615 --seed 65535 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --seed 0 "${unknown}" "${unknown}")

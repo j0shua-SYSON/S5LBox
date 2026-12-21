@@ -1,0 +1,168 @@
+/*
+ * S5LBox - opt-in iPhone2,1 10B500 host kernel entry.
+ *
+ * Copyright (c) 2026 j0shua-SYSON. MIT licensed.
+ */
+#include "n88_handoff.h"
+#include "macho.h"
+#include "sha256.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define KERNEL_SIZE 11821056u
+#define TREE_SIZE 57856u
+
+static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
+    0xec, 0x47, 0x87, 0xac, 0x01, 0x25, 0x67, 0xf9,
+    0xc1, 0x0b, 0xa2, 0xd5, 0xab, 0x61, 0x10, 0x58,
+    0x54, 0x5b, 0xce, 0x7e, 0x17, 0xcd, 0x95, 0xef,
+    0x31, 0x0e, 0xba, 0x94, 0xbf, 0xca, 0x9b, 0x78
+};
+static const uint8_t tree_hash[IOS3_SHA256_DIGEST_SIZE] = {
+    0x66, 0x08, 0xeb, 0xa1, 0x0d, 0x4a, 0x10, 0x86,
+    0xa4, 0xd3, 0xf5, 0xd2, 0x99, 0xb8, 0xb9, 0x58,
+    0x2b, 0xcb, 0x27, 0x26, 0x22, 0x06, 0x15, 0x2e,
+    0xa4, 0x02, 0x9c, 0xa1, 0xa2, 0x57, 0x18, 0xad
+};
+
+/* Authenticate exactly the bytes we will load, without rereading the files. */
+static uint8_t *read_image(const char *path, size_t size, const uint8_t *expected) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *data = malloc(size);
+    uint8_t digest[IOS3_SHA256_DIGEST_SIZE];
+    bool ok = data && fread(data, 1, size, f) == size && fgetc(f) == EOF && !ferror(f);
+    if (fclose(f) || !ok || !ios3_sha256(data, size, digest) ||
+        memcmp(digest, expected, sizeof digest)) {
+        free(data);
+        return NULL;
+    }
+    return data;
+}
+
+static bool load_kernel(n88_handoff_t *g, const uint8_t *image) {
+    macho_t m;
+    if (macho_parse(image, KERNEL_SIZE, &m) != MACHO_OK ||
+        m.cpusubtype != 9 || m.filetype != MH_EXECUTE || !m.has_entry ||
+        m.entry != 0x80086084u || m.segment_count != 8) return false;
+    const macho_segment_t *code = macho_segment(&m, "__TEXT");
+    if (!code || m.entry < code->vmaddr ||
+        (uint64_t)m.entry + 4 > (uint64_t)code->vmaddr + code->filesize) return false;
+
+    /* File extents and filesize <= vmsize were checked by macho_parse.
+     * Every destination must precede the handoff area. The board was just
+     * allocated, so zero-fill tails and gaps are already clear. */
+    for (unsigned i = 0; i < m.segment_count; ++i) {
+        const macho_segment_t *s = &m.segments[i];
+        if (s->vmaddr < N88_KERNEL_VA || (uint64_t)s->vmaddr + s->vmsize >
+            (uint64_t)N88_KERNEL_VA + (N88_ARGS_PA - S5L8920_RAM_BASE)) return false;
+        for (unsigned j = 0; j < i; ++j) {
+            const macho_segment_t *t = &m.segments[j];
+            if (s->vmsize && t->vmsize && s->vmaddr < t->vmaddr + t->vmsize &&
+                t->vmaddr < s->vmaddr + s->vmsize) return false;
+        }
+    }
+    for (unsigned i = 0; i < m.segment_count; ++i) {
+        const macho_segment_t *s = &m.segments[i];
+        if (s->filesize && !s5l8920_load(&g->board, S5L8920_RAM_BASE + (s->vmaddr - N88_KERNEL_VA),
+                                         image + s->fileoff, s->filesize)) return false;
+    }
+    g->board.cpu.r[15] = S5L8920_RAM_BASE + (m.entry - N88_KERNEL_VA);
+    return true;
+}
+
+static bool decimal(const char *s, uint64_t limit, uint64_t *out) {
+    uint64_t v = 0;
+    if (!*s) return false;
+    while (*s) {
+        if (*s < '0' || *s > '9') return false;
+        unsigned digit = (unsigned)(*s++ - '0');
+        if (v > (limit - digit) / 10) return false;
+        v = 10 * v + digit;
+    }
+    *out = v;
+    return true;
+}
+
+static int run(n88_handoff_t *g, uint64_t budget) {
+    arm_cpu_t *cpu = &g->board.cpu;
+    uint64_t steps = 0;
+    unsigned phase = 0;
+    arm_status_t status = ARM_OK;
+    const char *stop = "step-limit";
+    while (steps < budget) {
+        uint64_t before = cpu->cycles;
+        status = arm_step(cpu);
+        if (status != ARM_OK) {
+            stop = g->blocked_address ? "unprepared-field" :
+                   g->board.bus_failure.reason ? "board-access" :
+                   status == ARM_UNDEFINED ? "unsupported-instruction" : "cpu-stop";
+            break;
+        }
+        ++steps;
+        /* Explicit functional schedule from 600 MHz / 24 MHz. Charge only
+         * actual interpreter progression, including interrupt entry. */
+        phase += (unsigned)(cpu->cycles - before);
+        if (phase >= 25) {
+            if (!s5l8920_timebase_clock(&g->board, 1)) {
+                stop = "timebase-stop";
+                break;
+            }
+            phase -= 25;
+        }
+    }
+    printf("stop=%s steps=%" PRIu64 " pc=%08" PRIx32 " cpsr=%08" PRIx32
+           " status=%u ticks=%" PRIu64 "\n",
+           stop, steps, cpu->r[15], cpu->cpsr, (unsigned)status, g->board.timebase_ticks);
+    if (g->blocked_address)
+        printf("unprepared-pa=%08" PRIx32 "\n", g->blocked_address);
+    if (g->board.bus_failure.reason) {
+        const s5l8920_bus_failure_t *f = &g->board.bus_failure;
+        printf("bus-reason=%u %s pa=%08" PRIx32 " size=%u value=%08" PRIx32 "\n",
+               (unsigned)f->reason, f->write ? "write" : "read", f->address, f->size, f->value);
+    }
+    return !strcmp(stop, "step-limit") ? 0 : 3;
+}
+
+int main(int argc, char **argv) {
+    uint64_t steps, value = 0;
+    if ((argc != 6 && argc != 8) || strcmp(argv[1], "--generic-a8-r3p2") ||
+        strcmp(argv[2], "--steps") || !decimal(argv[3], UINT64_MAX, &steps) || !steps ||
+        (argc == 8 && (strcmp(argv[4], "--seed") || !decimal(argv[5], UINT16_MAX, &value)))) {
+        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] kernel.macho devicetree.bin\n"
+              "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
+              stderr);
+        return 2;
+    }
+    uint8_t *kernel = read_image(argv[argc - 2], KERNEL_SIZE, kernel_hash);
+    if (!kernel) {
+        fputs("Expected the complete iPhone2,1 10B500 kernel Mach-O.\n", stderr);
+        return 2;
+    }
+    uint8_t *tree = read_image(argv[argc - 1], TREE_SIZE, tree_hash);
+    if (!tree) {
+        fputs("Expected the original iPhone2,1 10B500 device tree.\n", stderr);
+        free(kernel);
+        return 2;
+    }
+    static n88_handoff_t guest;
+    uint16_t seed = (uint16_t)value;
+    bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, argc == 8 ? &seed : NULL) &&
+                 load_kernel(&guest, kernel);
+    free(tree);
+    free(kernel);
+    if (!ready) {
+        fputs("N88 handoff preparation failed.\n", stderr);
+        n88_handoff_free(&guest);
+        return 2;
+    }
+    printf("iPhone2,1 N88AP iOS 6.1.6 10B500 verified inputs, prepared kernel entry\n"
+           "Generic A8 r3p2 L1I/D=32/32 KiB L2=256 KiB without ECC, 25 cycles/tick, %s\n",
+           argc == 8 ? "explicit test seed" : "no seed supplied");
+    int result = run(&guest, steps);
+    n88_handoff_free(&guest);
+    return result;
+}

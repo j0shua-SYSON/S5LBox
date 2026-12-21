@@ -1,0 +1,226 @@
+/*
+ * S5LBox - guarded N88 handoff in fresh S5L8920 RAM.
+ *
+ * Copyright (c) 2026 j0shua-SYSON. MIT licensed.
+ */
+#include "n88_handoff.h"
+#include "devicetree.h"
+
+#include <string.h>
+
+#define PRAM_PA UINT32_C(0x4fffc000)
+#define PAGE_SIZE_BYTES 4096u
+
+static void put32(uint8_t *p, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8u * i));
+}
+
+static void guard_value(void *context, size_t offset, uint32_t size) {
+    n88_handoff_t *g = context;
+    const uint8_t *value = g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE) + offset;
+    for (uint32_t i = 0; i < size; ++i) if (value[i]) return;
+    memset(g->unprepared + offset, 1, size);
+}
+
+/* Only install a known, exactly sized placeholder. The restore tree is
+ * immutable outside the guest. Reparse by node name to avoid raw offsets. */
+static uint8_t *prepare(n88_handoff_t *g, const dt_t *dt, const dt_node_t *node,
+                        const char *key, uint32_t expected) {
+    const uint8_t *value;
+    uint32_t size;
+    if (dt_property(dt, node, key, &value, &size) != DT_OK || size != expected)
+        return NULL;
+    size_t offset = (size_t)(value - dt->blob);
+    if (!g->unprepared[offset]) return NULL;
+    memset(g->unprepared + offset, 0, size);
+    return g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE) + offset;
+}
+
+/* The N88 tree describes a single CPU, PWM unit zero and interrupt
+ * specifiers without unit address cells. Retain those exact zero fields.
+ * Keep memory/reg as supplied (the boot arguments carry the usable size).
+ * Only vram/reg is populated here, from the same reserved range as video. */
+static bool configure_resources(n88_handoff_t *g, const dt_t *dt, const dt_node_t *root) {
+    static const struct {
+        const char *node;
+        const char *key;
+        uint32_t size;
+    } unchanged[] = {
+        {"cpus/cpu0", "reg", 4},
+        {"cpus", "#size-cells", 4},
+        {"memory", "reg", 8},
+        {"arm-io/pwm/vibrator", "reg", 4},
+        {"arm-io/vic", "#address-cells", 4},
+        {"arm-io/gpio", "#address-cells", 4},
+        {"arm-io/i2c0/pmu", "#address-cells", 4}
+    };
+    dt_node_t node;
+    uint32_t cells;
+    if (dt_child(dt, root, "cpus", &node) != DT_OK || node.n_children != 1 ||
+        dt_property_u32(dt, &node, "#address-cells", &cells) != DT_OK || cells != 1)
+        return false;
+    for (size_t i = 0; i < sizeof unchanged / sizeof unchanged[0]; ++i) {
+        if (dt_path(dt, root, unchanged[i].node, &node) != DT_OK ||
+            !prepare(g, dt, &node, unchanged[i].key, unchanged[i].size)) return false;
+    }
+    if (dt_child(dt, root, "vram", &node) != DT_OK) return false;
+    uint8_t *vram = prepare(g, dt, &node, "reg", 8);
+    if (!vram) return false;
+    put32(vram, N88_VIDEO_PA);
+    put32(vram + 4, PRAM_PA - N88_VIDEO_PA);
+    return true;
+}
+
+static bool configure_tree(n88_handoff_t *g, size_t length, const uint16_t *seed) {
+    static const struct {
+        const char *name;
+        uint32_t hz;
+    } clocks[] = {
+        {"timebase-frequency",   24000000},
+        {"fixed-frequency",      24000000},
+        {"bus-frequency",       100000000},
+        {"peripheral-frequency",100000000},
+        {"memory-frequency",    200000000},
+        {"clock-frequency",     600000000}
+    };
+    static const char model[] = "iPhone2,1";
+    static const char compatible[] = "N88AP\0iPhone2,1\0AppleARM";
+    static const char version[] = "iBoot-1537.9.55";
+    dt_t dt;
+    dt_node_t root, cpu, chosen, pram;
+    const uint8_t *v;
+    uint32_t n;
+    if (dt_parse(g->board.ram + (N88_TREE_PA - S5L8920_RAM_BASE), length,
+                 &dt, &root) != DT_OK ||
+        dt_property(&dt, &root, "model", &v, &n) != DT_OK ||
+        n != sizeof model || memcmp(v, model, n) ||
+        dt_property(&dt, &root, "compatible", &v, &n) != DT_OK ||
+        n != sizeof compatible || memcmp(v, compatible, n) ||
+        dt_path(&dt, &root, "cpus/cpu0", &cpu) != DT_OK ||
+        dt_child(&dt, &root, "chosen", &chosen) != DT_OK ||
+        dt_child(&dt, &root, "pram", &pram) != DT_OK ||
+        dt_visit_values(&dt, guard_value, g) != DT_OK ||
+        !configure_resources(g, &dt, &root)) return false;
+
+    /* N88 LLB clock and selector programming, propagated by the matching
+     * iBoot getters. These describe frequencies, not a running oscillator. */
+    for (size_t i = 0; i < sizeof clocks / sizeof clocks[0]; ++i) {
+        uint8_t *field = prepare(g, &dt, &cpu, clocks[i].name, 4);
+        if (!field) return false;
+        put32(field, clocks[i].hz);
+    }
+    uint8_t *fw = prepare(g, &dt, &chosen, "firmware-version", 256);
+    uint8_t *reg = prepare(g, &dt, &pram, "reg", 8);
+    if (!fw || !reg || !prepare(g, &dt, &chosen, "debug-enabled", 4)) return false;
+    memcpy(fw, version, sizeof version);
+    put32(reg, PRAM_PA);
+    put32(reg + 4, S5L8920_RAM_BASE + S5L8920_RAM_SIZE - PRAM_PA);
+    if (seed) {
+        uint8_t *field = prepare(g, &dt, &chosen, "random-seed", 2);
+        if (!field) return false;
+        field[0] = (uint8_t)*seed;
+        field[1] = (uint8_t)(*seed >> 8);
+    }
+    return true;
+}
+
+static void configure_args(n88_handoff_t *g, uint32_t length) {
+    /* 10B500 revision 1, version 5. Reserve the tree, three RGB surfaces
+     * and 16 KiB of persistent RAM. No scanout is implied by the layout. */
+    uint8_t *args = g->board.ram + (N88_ARGS_PA - S5L8920_RAM_BASE);
+    put32(args, 1u | (5u << 16));
+    put32(args + 0x04, N88_KERNEL_VA);
+    put32(args + 0x08, S5L8920_RAM_BASE);
+    put32(args + 0x0c, N88_VIDEO_PA - S5L8920_RAM_BASE);
+    put32(args + 0x10, N88_TREE_PA + N88_TREE_CAPACITY);
+    put32(args + 0x14, N88_VIDEO_PA);
+    put32(args + 0x18, 1);
+    put32(args + 0x1c, 1280);
+    put32(args + 0x20, 320);
+    put32(args + 0x24, 480);
+    put32(args + 0x28, 32);
+    put32(args + 0x30, N88_KERNEL_VA + (N88_TREE_PA - S5L8920_RAM_BASE));
+    put32(args + 0x34, length);
+    args[0x38] = ' '; /* Normal empty option string with iBoot's trailing space. */
+}
+
+static uint32_t physical(const n88_handoff_t *g, uint32_t address) {
+    if (g->board.ram_boot_window && address < S5L8920_RAM_BOOT_WINDOW)
+        return S5L8920_RAM_BASE + address;
+    return address;
+}
+
+static bool failed(void *ctx) {
+    n88_handoff_t *g = ctx;
+    return g->blocked_address || arm_bus_access_failed(&g->board.bus);
+}
+
+static bool permit_read(n88_handoff_t *g, uint32_t address, unsigned size) {
+    if (failed(g)) return false;
+    uint32_t first = physical(g, address);
+    if ((uint64_t)first + size <= N88_ARGS_PA || first >= N88_TREE_PA + N88_TREE_CAPACITY)
+        return true;
+    for (unsigned i = 0; i < size; ++i) {
+        uint32_t at = first + i;
+        uint32_t offset = at - N88_ARGS_PA;
+        if ((offset >= 0x2cu && offset < 0x30u) ||
+            (offset >= 0x138u && offset < PAGE_SIZE_BYTES) ||
+            (at - N88_TREE_PA < N88_TREE_CAPACITY && g->unprepared[at - N88_TREE_PA])) {
+            g->blocked_address = at;
+            return false;
+        }
+    }
+    return true;
+}
+
+#define N88_ACCESS(bits) \
+static uint##bits##_t read##bits(void *ctx, uint32_t address) { \
+    n88_handoff_t *g = ctx; \
+    if (!permit_read(g, address, (bits)/8u)) return 0; \
+    return g->board.bus.read##bits(g->board.bus.ctx, address); \
+} \
+static void write##bits(void *ctx, uint32_t address, uint##bits##_t value) { \
+    n88_handoff_t *g = ctx; \
+    if (!failed(g)) g->board.bus.write##bits(g->board.bus.ctx, address, value); \
+}
+N88_ACCESS(8)
+N88_ACCESS(16)
+N88_ACCESS(32)
+
+static uint8_t *plain_ram(void *ctx, uint32_t address, uint32_t length) {
+    n88_handoff_t *g = ctx;
+    uint32_t p = physical(g, address);
+    /* A fast pointer could bypass a later guarded load. Withhold both
+     * regions even for a request for a currently prepared field. */
+    if (failed(g) || (p < N88_TREE_PA + N88_TREE_CAPACITY &&
+                      (uint64_t)p + length > N88_ARGS_PA)) return NULL;
+    return g->board.bus.host_ram(g->board.bus.ctx, address, length);
+}
+
+bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
+                      const uint16_t *seed) {
+    static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
+    if (!g || !tree || !length || length > N88_TREE_CAPACITY ||
+        !s5l8920_init(&g->board)) return false;
+    g->bus = (arm_bus_t){
+        .ctx = g, .read8 = read8, .read16 = read16, .read32 = read32,
+        .write8 = write8, .write16 = write16, .write32 = write32,
+        .host_ram = plain_ram, .access_failed = failed
+    };
+    if (!s5l8920_set_ram_boot_window(&g->board, true) ||
+        !s5l8920_load(&g->board, N88_TREE_PA, tree, length) ||
+        !configure_tree(g, length, seed) ||
+        !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
+        n88_handoff_free(g);
+        return false;
+    }
+    configure_args(g, (uint32_t)length);
+    g->board.cpu.r[0] = N88_ARGS_PA;
+    return true;
+}
+
+void n88_handoff_free(n88_handoff_t *g) {
+    if (!g) return;
+    s5l8920_free(&g->board);
+    if (!g->board.ram) memset(g, 0, sizeof *g);
+}
