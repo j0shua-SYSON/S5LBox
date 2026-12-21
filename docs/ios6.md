@@ -68,9 +68,21 @@ None of these statuses establishes completed startup or a usable system.
 With the matching host inputs the first command stops on the seed read at
 `0x8027b586` after 370,765 steps. The second command reaches
 the root `serial-number` field at physical
-`0x4110030c`, PC `0x80089b54`, after 146,879,806 steps. The production
-handoff leaves that placeholder guarded. The later private experiments
-below specify their additional configuration inputs separately.
+`0x4110030c`, PC `0x80089b54`, after 146,879,806 steps.
+
+To model missing factory records and a fresh variable store, add
+`--empty-config` before the two filenames. With no `SrNm` or `SwBh`
+record, the matching iBoot readers leave the original 32-byte
+`serial-number` and 16-byte `chosen/software-behavior` fields clear.
+The host prepares `chosen/nvram-proxy-data` in the RAM copy with the
+8 KiB generation-1 bank described below. Each run starts fresh. This
+option supplies no serial number, seed, NOR device or persistence.
+Without it all three fields stay guarded.
+
+With `--steps 180000000 --seed 42300 --empty-config`, the kernel reaches
+the next guarded read at PC `0x80787a60` after 157,855,234 steps.
+Physical address `0x4110367c` holds `arm-io/chip-revision`. Experiments
+below describe their additional configuration inputs separately.
 
 ## Optional AMC software control component
 

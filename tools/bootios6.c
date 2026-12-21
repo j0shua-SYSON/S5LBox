@@ -127,12 +127,30 @@ static int run(n88_handoff_t *g, uint64_t budget) {
     return !strcmp(stop, "step-limit") ? 0 : 3;
 }
 
+static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t *options) {
+    if (argc < 6 || strcmp(argv[1], "--generic-a8-r3p2") || strcmp(argv[2], "--steps") ||
+        !decimal(argv[3], UINT64_MAX, steps) || !*steps) return false;
+    for (int i = 4; i < argc - 2; ++i) {
+        if (!strcmp(argv[i], "--seed") && !options->has_seed && i + 1 < argc - 2) {
+            uint64_t seed;
+            if (!decimal(argv[++i], UINT16_MAX, &seed)) return false;
+            options->has_seed = true;
+            options->seed = (uint16_t)seed;
+        } else if (!strcmp(argv[i], "--empty-config") && !options->empty_config) {
+            options->empty_config = true;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
-    uint64_t steps, value = 0;
-    if ((argc != 6 && argc != 8) || strcmp(argv[1], "--generic-a8-r3p2") ||
-        strcmp(argv[2], "--steps") || !decimal(argv[3], UINT64_MAX, &steps) || !steps ||
-        (argc == 8 && (strcmp(argv[4], "--seed") || !decimal(argv[5], UINT16_MAX, &value)))) {
-        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] kernel.macho devicetree.bin\n"
+    uint64_t steps;
+    n88_options_t options = {0};
+    if (!parse_options(argc, argv, &steps, &options)) {
+        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] "
+              "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -149,8 +167,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     static n88_handoff_t guest;
-    uint16_t seed = (uint16_t)value;
-    bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, argc == 8 ? &seed : NULL) &&
+    bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  load_kernel(&guest, kernel);
     free(tree);
     free(kernel);
@@ -161,7 +178,9 @@ int main(int argc, char **argv) {
     }
     printf("iPhone2,1 N88AP iOS 6.1.6 10B500 verified inputs, prepared kernel entry\n"
            "Generic A8 r3p2 L1I/D=32/32 KiB L2=256 KiB without ECC, 25 cycles/tick, %s\n",
-           argc == 8 ? "explicit test seed" : "no seed supplied");
+           options.has_seed ? "explicit test seed" : "no seed supplied");
+    if (options.empty_config)
+        puts("No SrNm or SwBh factory records, fresh empty NVRAM variables");
     int result = run(&guest, steps);
     n88_handoff_free(&guest);
     return result;

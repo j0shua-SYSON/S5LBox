@@ -21,13 +21,20 @@ typedef struct {
     uint32_t blocked_address;
 } n88_handoff_t;
 
+typedef struct {
+    bool has_seed;
+    uint16_t seed;
+    bool empty_config;
+} n88_options_t;
+
 /* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2
  * configuration. The host must validate the firmware pair before using this
- * layout. The seed is optional and is copied once. Without it random-seed
- * remains guarded. The caller owns a zero-initialized, address-stable object.
+ * layout. NULL options retain all optional guards. empty_config explicitly
+ * selects missing SrNm and SwBh factory records and blank NVRAM variables.
+ * The caller owns a zero-initialized, address-stable object.
  * Failure never publishes a partially initialized machine. */
 bool n88_handoff_init(n88_handoff_t *guest, const uint8_t *tree, size_t tree_size,
-                      const uint16_t *seed);
+                      const n88_options_t *options);
 void n88_handoff_free(n88_handoff_t *guest);
 
 #endif

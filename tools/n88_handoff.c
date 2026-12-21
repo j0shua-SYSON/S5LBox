@@ -71,7 +71,7 @@ static bool configure_resources(n88_handoff_t *g, const dt_t *dt, const dt_node_
     return true;
 }
 
-static bool configure_tree(n88_handoff_t *g, size_t length, const uint16_t *seed) {
+static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t *options) {
     static const struct {
         const char *name;
         uint32_t hz;
@@ -115,11 +115,20 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const uint16_t *seed
     memcpy(fw, version, sizeof version);
     put32(reg, PRAM_PA);
     put32(reg + 4, S5L8920_RAM_BASE + S5L8920_RAM_SIZE - PRAM_PA);
-    if (seed) {
+    if (options && options->empty_config) {
+        /* Missing SrNm/SwBh records leave the original fields untouched.
+         * NVRAM is a freshly formatted bank, not an all-zero buffer. */
+        if (!prepare(g, &dt, &root, "serial-number", 32) ||
+            !prepare(g, &dt, &chosen, "software-behavior", 16)) return false;
+        uint8_t *bank = prepare(g, &dt, &chosen, "nvram-proxy-data", S5L8920_NVRAM_PROXY_SIZE);
+        if (!bank || !s5l8920_build_empty_nvram_proxy(bank, S5L8920_NVRAM_PROXY_SIZE))
+            return false;
+    }
+    if (options && options->has_seed) {
         uint8_t *field = prepare(g, &dt, &chosen, "random-seed", 2);
         if (!field) return false;
-        field[0] = (uint8_t)*seed;
-        field[1] = (uint8_t)(*seed >> 8);
+        field[0] = (uint8_t)options->seed;
+        field[1] = (uint8_t)(options->seed >> 8);
     }
     return true;
 }
@@ -198,7 +207,7 @@ static uint8_t *plain_ram(void *ctx, uint32_t address, uint32_t length) {
 }
 
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
-                      const uint16_t *seed) {
+                      const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
     if (!g || !tree || !length || length > N88_TREE_CAPACITY ||
         !s5l8920_init(&g->board)) return false;
@@ -209,7 +218,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     };
     if (!s5l8920_set_ram_boot_window(&g->board, true) ||
         !s5l8920_load(&g->board, N88_TREE_PA, tree, length) ||
-        !configure_tree(g, length, seed) ||
+        !configure_tree(g, length, options) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;
