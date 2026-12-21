@@ -12,6 +12,15 @@ pub struct InputEvent {
     pub text: [u8; 32],
 }
 
+// Both versions have the same C layout. Version 3 presents only the
+// active viewport, with no letterbox pixels in the frame or input space.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union PresentCallback {
+    pub legacy: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub viewport: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> i32>,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Presentation {
@@ -24,7 +33,7 @@ pub struct Presentation {
     pub make_current: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
     pub is_current: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool>,
     pub get_proc: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *const c_void>,
-    pub present: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub present: PresentCallback,
     pub poll_event: Option<unsafe extern "C" fn(*mut c_void, *mut InputEvent) -> i32>,
     pub text_input: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     pub idle_timer: Option<unsafe extern "C" fn(*mut c_void, bool)>,
@@ -34,7 +43,12 @@ pub struct Presentation {
 }
 impl Presentation {
     pub fn valid(&self) -> bool {
-        self.abi_version == 2
+        let has_present = match self.abi_version {
+            2 => unsafe { self.present.legacy.is_some() },
+            3 => unsafe { self.present.viewport.is_some() },
+            _ => return false,
+        };
+        has_present
             && (1..=4096).contains(&self.width)
             && (1..=4096).contains(&self.height)
             && self.create_gl.is_some()
@@ -42,7 +56,6 @@ impl Presentation {
             && self.make_current.is_some()
             && self.is_current.is_some()
             && self.get_proc.is_some()
-            && self.present.is_some()
             && self.poll_event.is_some()
             && self.graphics_enter.is_some()
             && self.graphics_leave.is_some()
@@ -90,7 +103,7 @@ mod tests {
             make_current: None,
             is_current: None,
             get_proc: None,
-            present: None,
+            present: PresentCallback { legacy: None },
             poll_event: None,
             text_input: None,
             idle_timer: None,

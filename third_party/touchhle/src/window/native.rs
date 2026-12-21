@@ -136,9 +136,15 @@ impl Window {
                     if !input.x.is_finite() || !input.y.is_finite() {
                         continue;
                     }
-                    let (vx, vy, vw, vh) = self.viewport();
-                    let x = (input.x * self.surface.width as f32 - vx as f32) / vw as f32 - 0.5;
-                    let y = (input.y * self.surface.height as f32 - vy as f32) / vh as f32 - 0.5;
+                    let (x, y) = if self.surface.abi_version == 3 {
+                        (input.x - 0.5, input.y - 0.5)
+                    } else {
+                        let (vx, vy, vw, vh) = self.viewport();
+                        (
+                            (input.x * self.surface.width as f32 - vx as f32) / vw as f32 - 0.5,
+                            (input.y * self.surface.height as f32 - vy as f32) / vh as f32 - 0.5,
+                        )
+                    };
                     let [x, y] = self.rotation_matrix().inverse().unwrap().transform([x, y]);
                     let (w, h) = self.size_unrotated_unscaled();
                     let touches = HashMap::from([(
@@ -235,11 +241,15 @@ impl Window {
         }
     }
     pub fn swap_window(&self) {
-        assert_eq!(
-            unsafe { (self.surface.present.unwrap())(self.surface.context) },
-            0,
-            "Native frame presentation failed"
-        );
+        // Presentation::valid checks the selected callback before startup.
+        let surface = self.surface;
+        let status = if surface.abi_version == 3 {
+            let (x, y, width, height) = self.viewport();
+            unsafe { (surface.present.viewport.unwrap())(surface.context, x, y, width, height) }
+        } else {
+            unsafe { (surface.present.legacy.unwrap())(surface.context) }
+        };
+        assert_eq!(status, 0, "Native frame presentation failed");
     }
     pub fn rotate_device(&mut self, orientation: DeviceOrientation) {
         self.orientation = orientation;
@@ -349,7 +359,7 @@ mod tests {
                 make_current: None,
                 is_current: None,
                 get_proc: None,
-                present: None,
+                present: crate::presentation::PresentCallback { legacy: None },
                 poll_event: Some(event),
                 text_input: None,
                 idle_timer: None,
@@ -442,6 +452,59 @@ mod tests {
                 assert!((x - 160.0).abs() <= 1.0 && (y - 240.0).abs() <= 1.0);
             }
             _ => panic!("Incorrect native touch release"),
+        }
+    }
+    #[test]
+    fn viewport_presentation_keeps_native_resolution_and_maps_off_center_taps() {
+        unsafe extern "C" fn record(ctx: *mut c_void, x: u32, y: u32, w: u32, h: u32) -> i32 {
+            unsafe { ctx.cast::<[u32; 4]>().write([x, y, w, h]) };
+            0
+        }
+
+        let mut queue = VecDeque::new();
+        let mut window = window(&mut queue);
+        window.surface.abi_version = 3;
+        window.surface.width = 480;
+        window.surface.present = crate::presentation::PresentCallback {
+            viewport: Some(record),
+        };
+        let input = window.surface.context;
+        for (rotation, dimensions, point) in [
+            (DeviceOrientation::Portrait, [80, 0, 320, 480], (80., 300.)),
+            (
+                DeviceOrientation::LandscapeLeft,
+                [0, 80, 480, 320],
+                (120., 120.),
+            ),
+            (
+                DeviceOrientation::LandscapeRight,
+                [0, 80, 480, 320],
+                (200., 360.),
+            ),
+            (
+                DeviceOrientation::PortraitUpsideDown,
+                [80, 0, 320, 480],
+                (240., 180.),
+            ),
+        ] {
+            let mut reported = [0u32; 4];
+            window.surface.context = reported.as_mut_ptr().cast();
+            window.rotate_device(rotation);
+            window.swap_window();
+            assert_eq!(reported, dimensions);
+            window.surface.context = input;
+            queue.push_back(InputEvent {
+                kind: 1,
+                finger: 3,
+                x: 0.25,
+                y: 0.625,
+                ..Default::default()
+            });
+            window.poll_for_events(&Options::default());
+            let Event::TouchesDown(touches) = window.pop_event().unwrap() else {
+                panic!("expected touch");
+            };
+            assert_eq!(touches[&FingerId::Touch(3)], point);
         }
     }
     #[test]

@@ -22,7 +22,7 @@ static _Thread_local NSUInteger GraphicsDepth;
 @interface VMTouchHLESurface ()
 - (void *)createContext:(BOOL)shared;
 - (void)destroyContext:(void *)handle;
-- (int)presentFrame;
+- (int)presentX:(uint32_t)x y:(uint32_t)y width:(uint32_t)width height:(uint32_t)height;
 - (int)pollEvent:(s5lbox_hle_input_event *)event;
 - (void)enterGraphics;
 - (void)leaveGraphics;
@@ -73,12 +73,16 @@ static const void *GetProc(void *owner,const char *name) {
     dispatch_once(&once, ^{ library=dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES",RTLD_LAZY|RTLD_LOCAL); });
     return library?dlsym(library,name):NULL;
 }
-static int32_t Present(void *owner) {
+static int32_t PresentViewport(void *owner,uint32_t x,uint32_t y,uint32_t width,uint32_t height) {
     VMTouchHLESurface *surface=(__bridge VMTouchHLESurface *)owner;
     [surface enterGraphics];
-    @autoreleasepool { @try { return [surface presentFrame]; }
+    @autoreleasepool { @try { return [surface presentX:x y:y width:width height:height]; }
         @catch (__unused NSException *error) { return -1; }
         @finally { [surface leaveGraphics]; } }
+}
+static int32_t Present(void *owner) {
+    VMTouchHLESurface *surface=(__bridge VMTouchHLESurface *)owner;
+    return PresentViewport(owner,0,0,surface.width,surface.height);
 }
 static void EnterGraphics(void *owner) { [(__bridge VMTouchHLESurface *)owner enterGraphics]; }
 static void LeaveGraphics(void *owner) { [(__bridge VMTouchHLESurface *)owner leaveGraphics]; }
@@ -101,6 +105,7 @@ static void Acceleration(void *owner,float *values) {
     NSMutableSet<HLEGLContext *> *_contexts;
     NSMutableData *_scratch;
     NSData *_latest;
+    uint32_t _frameWidth,_frameHeight;
     NSUInteger _frameCount;
     s5lbox_hle_input_event _events[256];
     NSUInteger _head,_count;
@@ -124,6 +129,12 @@ static void Acceleration(void *owner,float *values) {
     surface.text_input=TextInput; surface.idle_timer=IdleTimer;
     surface.acceleration=Acceleration;
     surface.graphics_enter=EnterGraphics; surface.graphics_leave=LeaveGraphics;
+    return surface;
+}
+- (s5lbox_hle_presentation)viewportConfiguration {
+    s5lbox_hle_presentation surface=self.configuration;
+    surface.abi_version=3;
+    surface.present_viewport=PresentViewport;
     return surface;
 }
 - (void)readAcceleration:(float *)values {
@@ -207,27 +218,39 @@ static void Acceleration(void *owner,float *values) {
     [_contexts removeObject:item];
     if (previous && previous!=item) MakeCurrent((__bridge void *)self,(__bridge void *)previous);
 }
-- (int)presentFrame {
+- (int)presentX:(uint32_t)left y:(uint32_t)bottom width:(uint32_t)width height:(uint32_t)height {
     HLEGLContext *context=Current();
     if (!context || ![_contexts containsObject:context]) return -1;
-    NSUInteger size=(NSUInteger)_width*_height*4;
-    if (!_scratch) _scratch=[NSMutableData dataWithLength:size];
+    if (!width || !height || width>_width || height>_height ||
+        left>_width-width || bottom>_height-height) return -1;
+    NSUInteger size=(NSUInteger)width*height*4;
+    if (_scratch.length<size) _scratch=[NSMutableData dataWithLength:size];
     GLint previous,pack;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING_OES,&previous); glGetIntegerv(GL_PACK_ALIGNMENT,&pack);
     glBindFramebufferOES(GL_FRAMEBUFFER_OES,context.framebuffer); glPixelStorei(GL_PACK_ALIGNMENT,1);
-    glReadPixels(0,0,_width,_height,GL_RGBA,GL_UNSIGNED_BYTE,_scratch.mutableBytes);
+    glReadPixels(left,bottom,width,height,GL_RGBA,GL_UNSIGNED_BYTE,_scratch.mutableBytes);
     glPixelStorei(GL_PACK_ALIGNMENT,pack); glBindFramebufferOES(GL_FRAMEBUFFER_OES,(GLuint)previous);
     NSMutableData *frame=[NSMutableData dataWithLength:size];
     const uint8_t *source=_scratch.bytes; uint8_t *target=frame.mutableBytes;
-    for (uint32_t y=0;y<_height;y++) for (uint32_t x=0;x<_width;x++) {
-        const uint8_t *p=source+((NSUInteger)(_height-y-1)*_width+x)*4;
-        uint8_t *q=target+((NSUInteger)y*_width+x)*4;
+    for (uint32_t y=0;y<height;y++) for (uint32_t x=0;x<width;x++) {
+        const uint8_t *p=source+((NSUInteger)(height-y-1)*width+x)*4;
+        uint8_t *q=target+((NSUInteger)y*width+x)*4;
         q[0]=p[2]; q[1]=p[1]; q[2]=p[0]; q[3]=255;
     }
-    @synchronized(self) { _latest=frame; _frameCount++; }
+    @synchronized(self) {
+        _latest=frame; _frameWidth=width; _frameHeight=height; _frameCount++;
+    }
     return 0;
 }
-- (NSData *)takeFrame { @synchronized(self) { NSData *result=_latest; _latest=nil; return result; } }
+- (NSData *)takeFrame { return [self takeFrameWithWidth:NULL height:NULL]; }
+- (NSData *)takeFrameWithWidth:(uint32_t *)width height:(uint32_t *)height {
+    @synchronized(self) {
+        NSData *result=_latest; _latest=nil;
+        if (width) *width=_frameWidth;
+        if (height) *height=_frameHeight;
+        return result;
+    }
+}
 - (NSUInteger)frameCount { @synchronized(self) { return _frameCount; } }
 - (BOOL)enqueueInput:(s5lbox_hle_input_event)event {
     @synchronized(self) {

@@ -5,8 +5,11 @@
 @interface VMTouchHLESurface : NSObject
 - (instancetype)initWithWidth:(uint32_t)width height:(uint32_t)height;
 - (s5lbox_hle_presentation)configuration;
+// ABI 3 presents and receives touches in the guest's visible rectangle.
+- (s5lbox_hle_presentation)viewportConfiguration;
 // Main-thread consumer; one immutable top-down BGRA frame, never a growing queue.
 - (NSData *)takeFrame;
+- (NSData *)takeFrameWithWidth:(uint32_t *)width height:(uint32_t *)height;
 @property(nonatomic,readonly) uint32_t width,height;
 @property(atomic,readonly) NSUInteger frameCount;
 // Main thread produces input; the runtime worker drains it.

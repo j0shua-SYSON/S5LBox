@@ -50,7 +50,8 @@ int32_t s5lbox_hle_run_live(const s5lbox_hle_config *, const s5lbox_hle_live_con
 /* Native callback backend. All callbacks run serially on the runtime worker;
  * UI work must be marshalled to the main thread by the host. Do not throw.
  * kind: 1 down, 2 move, 3 up, 4 UTF-8 text, 5 backspace, 6 return,
- * 7 resign-active, 8 quit, 9 cancel. Coordinates are normalized to the surface.
+ * 7 resign-active, 8 quit, 9 cancel. Coordinates are normalized to the surface
+ * in ABI 2, or to the displayed viewport in ABI 3.
  * poll_event returns 1 for an event, 0 for none, negative on failure.
  * The surface, callback targets and GL contexts must outlive the run.
  * Presentation ABI 2 adds graphics_enter/leave. They bracket each native GLES
@@ -70,7 +71,11 @@ typedef struct {
     int32_t (*make_current)(void *,void *);
     bool (*is_current)(void *,void *);
     const void *(*get_proc)(void *,const char *);
-    int32_t (*present)(void *);
+    union {
+        int32_t (*present)(void *); /* ABI 2, entire surface */
+        /* ABI 3, lower-left origin, in surface pixels */
+        int32_t (*present_viewport)(void *,uint32_t x,uint32_t y,uint32_t width,uint32_t height);
+    };
     int32_t (*poll_event)(void *,s5lbox_hle_input_event *);
     void (*text_input)(void *,bool);
     void (*idle_timer)(void *,bool);
