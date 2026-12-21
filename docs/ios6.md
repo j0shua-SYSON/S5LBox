@@ -2980,6 +2980,32 @@ and discovery. After 278,137,818 steps the kernel reads the display
 controller at `0x89000000` from `0x8087ad7e`. This run establishes
 neither a complete bank read nor a working display.
 
+### Display controller setup from iBoot
+
+`--iboot-dsim` uses `--iboot` and `--llb-clocks`. The host supplies the
+caller frame immediately after the log call at `0x4ff095b0`, with the
+N88 panel table at `0x4ff2b244`. A separate A8 interpreter runs the
+original controller body, gate helper and both delay calls. Execution
+is restricted to those routines and their timer and arithmetic helpers.
+The setup stack and globals are separate from guest RAM. Unsaved stack
+words are unreadable. The code must return normally with the saved
+registers restored, the ready byte set and both delay calls complete.
+
+The controller starts with idle status `0x0010010f`, clock control
+`0x0000ffff`, PLL control zero and timer `0xffffffff`. The reference
+is 24 MHz. Reset takes three system cycles. Stop, entry, exit and wakeup
+take 2, 5, 7 and 24,000 PHY cycles. Setup supplies one tick in each clock
+domain per instruction, with a separate 24 MHz timebase starting at zero.
+Kernel entry retains the programmed controller and gate. Each kernel
+timebase tick then supplies one system and one PHY cycle subject to that
+gate. These are functional timing assumptions.
+
+The routine completes 356,572 instructions and 26 controller writes.
+With the preceding NVRAM and sensor choices, the kernel gets as far as
+a read of TIMEOUT at `0x8900000c` after 278,138,210 steps. The register
+is unavailable until an initial observation is supplied. There is no
+panel attached or visible image at this stage.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

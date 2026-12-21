@@ -477,6 +477,24 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_display_guards(void) {
+    static const uint8_t empty[N88_IBOOT_SIZE];
+    const n88_options_t options = {.display_iboot = empty};
+    const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.board.dsim);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!guest.board.dsim && !guest.display.controller.configured);
+    CHECK(s5l8920_clock_gate_configure(&guest.board, S5L8920_DSIM_GATE, 0));
+    CHECK(!n88_display_init(&guest.display, &guest.board, NULL, &config));
+    CHECK(!n88_display_init(&guest.display, &guest.board, empty, &config));
+    CHECK(!guest.board.cpu.cycles && !guest.board.timebase_ticks && !guest.display.steps);
+    CHECK(!guest.board.bus_failure.reason);
+    n88_handoff_free(&guest);
+    CHECK(!guest.board.ram && !guest.board.dsim && !guest.display.controller.configured);
+    return 0;
+}
+
 static int test_nor_banks(void) {
     n88_options_t options = {.nor_empty_banks = true};
     CHECK(!n88_handoff_init(&guest, tree, used, &options));
@@ -548,6 +566,7 @@ int main(void) {
     CHECK(!test_dart());
     CHECK(!test_spi0());
     CHECK(!test_sensors());
+    CHECK(!test_display_guards());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.

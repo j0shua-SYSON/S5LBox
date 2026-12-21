@@ -14,7 +14,6 @@
 
 #define KERNEL_SIZE 11821056u
 #define TREE_SIZE 57856u
-#define IBOOT_SIZE 180224u
 #define PRODUCT_ID_OFFSET 0x2a834u
 #define GPIO_TABLE_OFFSET 0x295acu
 
@@ -23,7 +22,7 @@ typedef struct {
     const char *gpio_levels;
     const char *llb;
     const char *dart;
-    bool spi0;
+    bool spi0, dsim;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -144,7 +143,8 @@ static int run(n88_handoff_t *g, uint64_t budget) {
             n88_tick_result_t tick = n88_handoff_tick(g);
             if (tick != N88_TICK_OK) {
                 stop = tick == N88_TICK_SPI0 ? "spi0-stop" :
-                       tick == N88_TICK_I2C0 ? "i2c0-stop" : "timebase-stop";
+                       tick == N88_TICK_I2C0 ? "i2c0-stop" :
+                       tick == N88_TICK_DISPLAY ? "display-stop" : "timebase-stop";
                 break;
             }
             phase -= 25;
@@ -181,6 +181,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
+        } else if (!strcmp(argv[i], "--iboot-dsim") && !paths->dsim) {
+            paths->dsim = true;
         } else if (!strcmp(argv[i], "--spi0-sst") && !paths->spi0) {
             paths->spi0 = true;
         } else if (!strcmp(argv[i], "--i2c0-sensors") && !options->sensors) {
@@ -199,6 +201,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
     }
     return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
+           (!paths->dsim || (paths->iboot && paths->llb)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
 
@@ -210,7 +213,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] "
-              "[--i2c0-sensors] [--nor-empty-banks] kernel.macho devicetree.bin\n"
+              "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -226,11 +229,12 @@ int main(int argc, char **argv) {
         free(kernel);
         return 2;
     }
+    uint8_t *iboot = NULL;
     n88_gpio_t gpio;
     if (paths.iboot) {
         /* The product getter at 0x4ff1b520 in this build returns a pointer
          * to 20 immutable bytes at 0x4ff2a834. No board serial is involved. */
-        uint8_t *iboot = read_image(paths.iboot, IBOOT_SIZE, iboot_hash);
+        iboot = read_image(paths.iboot, N88_IBOOT_SIZE, iboot_hash);
         if (!iboot) {
             fputs("Expected the original iPhone2,1 10B500 iBoot payload.\n", stderr);
             free(tree);
@@ -254,13 +258,14 @@ int main(int argc, char **argv) {
             free(levels);
             options.gpio = &gpio;
         }
-        free(iboot);
+        if (paths.dsim) options.display_iboot = iboot;
     }
     uint8_t *llb = NULL;
     if (paths.llb) {
         llb = read_image(paths.llb, N88_LLB_SIZE, llb_hash);
         if (!llb) {
             fputs("Expected the original iPhone2,1 10B500 LLB payload.\n", stderr);
+            free(iboot);
             free(tree);
             free(kernel);
             return 2;
@@ -273,6 +278,7 @@ int main(int argc, char **argv) {
         if (!bytes) {
             fputs("Expected N88 DART inputs for both banks.\n", stderr);
             free(llb);
+            free(iboot);
             free(tree);
             free(kernel);
             return 2;
@@ -286,6 +292,7 @@ int main(int argc, char **argv) {
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  load_kernel(&guest, kernel);
     free(llb);
+    free(iboot);
     free(tree);
     free(kernel);
     if (!ready) {
@@ -319,6 +326,10 @@ int main(int argc, char **argv) {
                options.nor_empty_banks ? "with two fresh NVRAM banks only" : "without array");
     if (options.sensors)
         puts("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e without EEPROM, 1f absent");
+    if (paths.dsim)
+        printf("iBoot DSIM body %u instructions, %u delays, %u controller writes, "
+               "explicit idle state and 24 MHz clocks\n",
+               guest.display.steps, guest.display.delays, guest.display.writes);
     int result = run(&guest, steps);
     if (options.sensors) {
         const s5l8920_i2c_t *bus = &guest.board.i2c[0];

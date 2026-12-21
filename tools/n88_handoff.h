@@ -7,6 +7,7 @@
 #define S5LBOX_N88_HANDOFF_H
 
 #include "n88_clock.h"
+#include "n88_display.h"
 
 #define N88_KERNEL_VA     UINT32_C(0x80000000)
 #define N88_ARGS_PA       UINT32_C(0x41000000)
@@ -20,6 +21,7 @@ typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
     n88_clock_report_t clocks;
+    n88_display_t display;
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
     uint64_t spi0_bytes;
@@ -57,6 +59,7 @@ typedef struct {
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
     const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
+    const uint8_t *display_iboot; /* Optional verified N88_IBOOT_SIZE image. */
     const uint8_t *llb; /* Verified N88_LLB_SIZE bytes for the optional clock routine. */
     const n88_dart_inputs_t *dart; /* Borrowed only during preparation. */
 } n88_options_t;
@@ -79,7 +82,8 @@ typedef enum {
     N88_TICK_OK,
     N88_TICK_TIMEBASE,
     N88_TICK_SPI0,
-    N88_TICK_I2C0
+    N88_TICK_I2C0,
+    N88_TICK_DISPLAY
 } n88_tick_result_t;
 
 /* Deliver one 24 MHz tick to the board and any attached device. A device

@@ -57,3 +57,7 @@ expect_failure("Usage" ${args} 1 --empty-config --nor-empty-banks "${unknown}" "
 expect_failure("Usage" ${args} 1 ${spi_args} --nor-empty-banks "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 ${spi_args} --empty-config --nor-empty-banks --nor-empty-banks "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --nor-empty-banks ${spi_args} --empty-config "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot-dsim --iboot a "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot-dsim --llb-clocks b "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot-dsim --iboot a --llb-clocks b --iboot-dsim "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --iboot-dsim --llb-clocks b --iboot a "${unknown}" "${unknown}")

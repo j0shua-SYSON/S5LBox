@@ -1435,7 +1435,7 @@ add_test(NAME snapshot_store COMMAND test_snapshot_store)
 
 # Independent N88 handoff and host diagnostic. No default selection or
 # iPhone OS 3 kernel patch policy is shared with this entry point.
-add_library(host_n88_handoff STATIC ../tools/n88_handoff.c ../tools/n88_clock.c)
+add_library(host_n88_handoff STATIC ../tools/n88_handoff.c ../tools/n88_clock.c ../tools/n88_display.c)
 target_include_directories(host_n88_handoff PUBLIC ../tools)
 target_link_libraries(host_n88_handoff PUBLIC emucore)
 add_executable(bootios6 ../tools/bootios6.c)
