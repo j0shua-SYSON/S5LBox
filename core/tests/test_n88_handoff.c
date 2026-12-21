@@ -316,6 +316,20 @@ int main(void) {
     CHECK(!test_platform());
     CHECK(!test_product());
     CHECK(!test_gpio());
+
+    /* The CLI validates the complete LLB before the isolated call.
+     * An immediate return in a synthetic unit case cannot provide clocks. */
+    static uint8_t incomplete[N88_LLB_SIZE];
+    incomplete[0x86a8] = 0x70;
+    incomplete[0x86a9] = 0x47; /* BX LR */
+    n88_options_t early = {.llb = incomplete};
+    CHECK(!n88_handoff_init(&guest, tree, used, &early));
+    CHECK(!guest.board.ram && !guest.bus.ctx && !guest.clocks.steps);
+    /* LDR r0,[r0] attempts an unbacked read at zero. */
+    incomplete[0x86a8] = 0x00;
+    incomplete[0x86a9] = 0x68;
+    CHECK(!n88_handoff_init(&guest, tree, used, &early));
+    CHECK(!guest.board.ram && !guest.bus.ctx && !guest.clocks.pll_reads);
     n88_options_t options = {.has_seed = true, .seed = 0xa5c3};
     CHECK(n88_handoff_init(&guest, tree, used, &options));
     const arm_bus_t *b = guest.board.cpu.bus;

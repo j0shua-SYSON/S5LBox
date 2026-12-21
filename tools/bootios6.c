@@ -21,6 +21,7 @@
 typedef struct {
     const char *iboot;
     const char *gpio_levels;
+    const char *llb;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -41,6 +42,13 @@ static const uint8_t iboot_hash[IOS3_SHA256_DIGEST_SIZE] = {
     0x0c, 0x73, 0xf9, 0xe1, 0xdd, 0x3a, 0xe0, 0x6a,
     0xcf, 0xd4, 0x46, 0x3f, 0x3c, 0xdb, 0x60, 0xac,
     0x71, 0x7a, 0xad, 0xf8, 0xf0, 0x9e, 0x03, 0x1c
+};
+
+static const uint8_t llb_hash[IOS3_SHA256_DIGEST_SIZE] = {
+    0x98, 0xc5, 0x3b, 0x33, 0x92, 0x23, 0xe3, 0x8c,
+    0x5b, 0xc0, 0x70, 0x03, 0xc5, 0x31, 0xd8, 0x4c,
+    0x0b, 0xfc, 0x2f, 0xa3, 0x31, 0x99, 0x20, 0x59,
+    0x11, 0x75, 0xd0, 0x72, 0x70, 0xc4, 0x30, 0xa5
 };
 
 static uint8_t *read_exact(const char *path, size_t size) {
@@ -167,13 +175,15 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
-        } else if ((!strcmp(argv[i], "--iboot") || !strcmp(argv[i], "--gpio-levels")) &&
-                   i + 1 < argc - 2) {
-            const char **path = !strcmp(argv[i], "--iboot") ? &paths->iboot : &paths->gpio_levels;
-            if (*path || !*argv[i + 1] || !strncmp(argv[i + 1], "--", 2)) return false;
-            *path = argv[++i];
         } else {
-            return false;
+            const char **path;
+            if (!strcmp(argv[i], "--iboot")) path = &paths->iboot;
+            else if (!strcmp(argv[i], "--gpio-levels")) path = &paths->gpio_levels;
+            else if (!strcmp(argv[i], "--llb-clocks")) path = &paths->llb;
+            else return false;
+            if (*path || i + 1 >= argc - 2 || !*argv[i + 1] ||
+                !strncmp(argv[i + 1], "--", 2)) return false;
+            *path = argv[++i];
         }
     }
     return !paths->gpio_levels || paths->iboot;
@@ -185,7 +195,8 @@ int main(int argc, char **argv) {
     input_paths_t paths = {0};
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
-              "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] kernel.macho devicetree.bin\n"
+              "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
+              "[--llb-clocks FILE] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -231,9 +242,21 @@ int main(int argc, char **argv) {
         }
         free(iboot);
     }
+    uint8_t *llb = NULL;
+    if (paths.llb) {
+        llb = read_image(paths.llb, N88_LLB_SIZE, llb_hash);
+        if (!llb) {
+            fputs("Expected the original iPhone2,1 10B500 LLB payload.\n", stderr);
+            free(tree);
+            free(kernel);
+            return 2;
+        }
+        options.llb = llb;
+    }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  load_kernel(&guest, kernel);
+    free(llb);
     free(tree);
     free(kernel);
     if (!ready) {
@@ -254,6 +277,10 @@ int main(int argc, char **argv) {
         puts("Product ID from verified N88 iBoot payload");
     if (options.gpio)
         puts("Early N88 GPIO controls with explicit DATA observations");
+    if (paths.llb)
+        printf("LLB setup %u instructions, mode 0 and refresh %u instructions, "
+               "%u PLL reads, 24 MHz, 32 reference cycles to settle, zero initial gates\n",
+               guest.clocks.steps, guest.clocks.mode_steps, guest.clocks.pll_reads);
     int result = run(&guest, steps);
     n88_handoff_free(&guest);
     return result;

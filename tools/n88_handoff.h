@@ -6,7 +6,7 @@
 #ifndef S5LBOX_N88_HANDOFF_H
 #define S5LBOX_N88_HANDOFF_H
 
-#include "s5l8920.h"
+#include "n88_clock.h"
 
 #define N88_KERNEL_VA     UINT32_C(0x80000000)
 #define N88_ARGS_PA       UINT32_C(0x41000000)
@@ -19,6 +19,7 @@
 typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
+    n88_clock_report_t clocks;
     uint8_t unprepared[N88_TREE_CAPACITY];
     uint32_t blocked_address;
 } n88_handoff_t;
@@ -40,6 +41,7 @@ typedef struct {
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
     const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
+    const uint8_t *llb; /* Verified N88_LLB_SIZE bytes for the optional clock routine. */
 } n88_options_t;
 
 /* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2

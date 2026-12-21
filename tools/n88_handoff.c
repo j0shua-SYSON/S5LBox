@@ -98,9 +98,16 @@ static bool configure_io(n88_handoff_t *g, const dt_t *dt, const dt_node_t *root
     uint8_t *usb = prepare(g, dt, &io, "usbphy-frequency", 4);
     uint8_t *ref = prepare(g, dt, &audio, "ncoref-frequency", 4);
     if (!array || !usb || !ref) return false;
+    const uint32_t *selected = rates;
+    if (options && options->llb) {
+        /* The LLB must agree with the independent iBoot rate calculation
+         * before any result is used as a kernel input. */
+        if (memcmp(g->clocks.hz, rates, sizeof rates)) return false;
+        selected = g->clocks.hz;
+    }
     for (size_t i = 0; i < sizeof rates / sizeof rates[0]; ++i)
-        put32(array + i * 4, rates[i]);
-    put32(usb, rates[27]);
+        put32(array + i * 4, selected[i]);
+    put32(usb, selected[27]);
     put32(ref, 162000000); /* PLL1 rate from the separate index 15 getter. */
     if (options && options->chip_b5) {
         uint8_t *revision = prepare(g, dt, &io, "chip-revision", 4);
@@ -291,6 +298,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     };
     if (!s5l8920_set_ram_boot_window(&g->board, true) ||
         !s5l8920_load(&g->board, N88_TREE_PA, tree, length) ||
+        (options && options->llb &&
+         !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {

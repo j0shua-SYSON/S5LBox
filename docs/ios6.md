@@ -144,6 +144,32 @@ read at `0xbf100010` (PC `0x8078a08c`) after 183,813,130 steps. Withholding
 only the final pin's observation stops at `0x830005bc` after 182,690,458
 steps. The level choices are test inputs without physical measurements.
 
+### Clock programming by two N88 LLB routines
+
+`--llb-clocks FILE` requires the 81,920-byte N88 10B500 LLB payload
+(SHA-256 `98c53b339223e38c5bc07003c531d84c0bfc2fa3319920591175d07270c430a5`).
+This runs two isolated Thumb calls before kernel entry. Each has a fresh
+CPU context, a private stack and access to the same clock state. Only
+clock registers and the DMC refresh word are accessible outside those
+buffers and the read-only image. The host assumes zero initial gate
+words, disabled PLLs and a 24 MHz reference with a 32-cycle settling
+interval. One reference cycle is supplied per completed setup instruction.
+
+1. The setup routine at `0x840086a8` programs 52 gates, writes 25 selectors
+   twice, and disables and programs the three PLLs. It returns to
+   `0x84008190` after 64,666 instructions and 39 PLL reads.
+2. The routine at `0x8400897c` receives mode zero, the argument used by
+   the call at `0x8400821c`. It changes from mode 2 to mode 0, computes
+   refresh `0x617` via the original helper at `0x840033c0`, and writes
+   `0xc0301` to selector 15. It returns after 7,214 instructions.
+
+The calculated 28 rates must match the nominal N88 rates before being
+copied to the device tree. Kernel steps and timebase ticks start at zero.
+The calls leave the DRAM model in Config. They do not establish a working
+PHY or a continuous boot from reset. With the GPIO inputs above, the
+kernel reaches an unsupported gate-zero write of `0x501f` at
+`0xbf100078`, PC `0x8078a094`, after 183,934,767 steps.
+
 ## Optional AMC software control component
 
 A standalone AMC r2 component supports the start-address register and its
