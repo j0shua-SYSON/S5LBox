@@ -4057,6 +4057,70 @@ static bool test_clock_gates(s5l8920_t *m) {
     return true;
 }
 
+static bool test_cpu_gate_setup(s5l8920_t *m) {
+    static s5l8920_t before,after;
+    const uint32_t addr=S5L8920_CLOCK_GATE_BASE;
+    const uint32_t inputs[]={15u,0u,0x1fu,0x100fu,0x400fu,0xa5a5000fu};
+    for(unsigned p=0;p<sizeof inputs/sizeof inputs[0];p++) {
+        s5l8920_free(m);
+        bool ready=s5l8920_init(m);CHECK(ready,"CPU setup initialize");if(!ready)return false;
+        uint32_t initial=inputs[p],programmed=initial|0x5010u;
+        CHECK(s5l8920_clock_gate_configure(m,0,initial),"CPU setup initial input");
+        put(m,0x100u,0xbf005042u); /* Thumb STR r2,[r0,r1] at 0x8078a094. */
+        m->cpu.r[0]=0xbf100000u;m->cpu.r[1]=0x78u;m->cpu.r[2]=programmed;
+        m->cpu.r[15]=S5L8920_RAM_BASE+0x100u;
+        m->cpu.cpsr=ARM_MODE_SVC|ARM_CPSR_T|ARM_CPSR_I|ARM_CPSR_F|ARM_CPSR_C;
+        uint32_t flags=m->cpu.cpsr,pc=m->cpu.r[15];
+        CHECK(arm_step(&m->cpu)==ARM_OK && m->cpu.r[15]==pc+2u && m->cpu.cycles==1u &&
+              m->cpu.cpsr==flags && !m->bus_failure.reason && m->bus.read32(m,addr)==programmed,
+              "CPU setup store failed");
+        if(m->bus_failure.reason)continue;
+        before=*m;
+        m->bus.write32(m,addr,programmed);
+        m->bus.write32(m,addr,programmed&~16u);
+        CHECK(m->bus.read32(m,addr)==(programmed&~16u),"idle update lost setup flags");
+        m->bus.write32(m,addr,programmed);
+        CHECK(!memcmp(&before,m,sizeof before),"setup or idle updates changed unrelated board state");
+        const uint32_t clear[]={0x1000u,0x4000u,0x5000u};
+        for(unsigned i=0;i<sizeof clear/sizeof clear[0];i++) {
+            m->bus.write32(m,addr,programmed&~clear[i]);after=*m;
+            CHECK(after.bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"setup flags cleared");
+            s5l8920_clear_bus_failure(m);
+            CHECK(!memcmp(&before,m,sizeof before),"refused flag clear changed board");
+        }
+        CHECK(s5l8920_reset(m) && m->bus.read32(m,addr)==initial,"reset kept CPU setup");
+    }
+    s5l8920_free(m);
+    bool ready=s5l8920_init(m);CHECK(ready,"CPU setup boundaries");if(!ready)return false;
+    m->bus.write32(m,addr,0x501fu);
+    CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"setup accepted without input");
+    s5l8920_clear_bus_failure(m);
+    for(unsigned i=0;i<S5L8920_CLOCK_GATE_COUNT;i++)
+        CHECK(s5l8920_clock_gate_configure(m,i,15u),"gate boundary input");
+    before=*m;
+    const uint32_t bad[]={0x101fu,0x401fu,0x500fu,0x5010u,0x5011u,0x503fu,0x8000501fu};
+    for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++) {
+        m->bus.write32(m,addr,bad[i]);after=*m;
+        CHECK(after.bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"unsupported setup operation");
+        m->bus.write32(m,addr,0x501fu);
+        CHECK(!memcmp(&after,m,sizeof after),"latched failure allowed setup");
+        s5l8920_clear_bus_failure(m);
+        CHECK(!memcmp(&before,m,sizeof before),"partial setup changed board");
+    }
+    for(unsigned i=1;i<S5L8920_CLOCK_GATE_COUNT;i++) {
+        m->bus.write32(m,addr+4u*i,0x501fu);
+        CHECK(m->bus_failure.reason==S5L8920_BUS_REGISTER_REFUSED,"CPU setup accepted at other gate");
+        s5l8920_clear_bus_failure(m);
+        CHECK(!memcmp(&before,m,sizeof before),"other gate partially changed");
+    }
+    m->bus.write16(m,addr,0x501fu);
+    CHECK(m->bus_failure.reason==S5L8920_BUS_ACCESS_UNIMPLEMENTED,"narrow CPU setup write");
+    s5l8920_clear_bus_failure(m);
+    CHECK(!memcmp(&before,m,sizeof before),"narrow setup changed board");
+    s5l8920_free(m);
+    return true;
+}
+
 static bool test_cpu_idle_gate(s5l8920_t *m) {
     static s5l8920_t before,after;
     s5l8920_free(m);
@@ -4481,6 +4545,7 @@ int main(void) {
     test_dsim_board();
     test_empty_nvram_proxy();
     s5l8920_t m = {0};
+    if (!test_cpu_gate_setup(&m)) return 1;
     if (!test_cpu_idle_gate(&m)) return 1;
     test_pmu_pin_image(&m);
     CHECK(s5l8920_init(&m), "initialization");

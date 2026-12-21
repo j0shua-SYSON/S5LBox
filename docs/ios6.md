@@ -167,8 +167,9 @@ The calculated 28 rates must match the nominal N88 rates before being
 copied to the device tree. Kernel steps and timebase ticks start at zero.
 The calls leave the DRAM model in Config. They do not establish a working
 PHY or a continuous boot from reset. With the GPIO inputs above, the
-kernel reaches an unsupported gate-zero write of `0x501f` at
-`0xbf100078`, PC `0x8078a094`, after 183,934,767 steps.
+kernel programs gate zero at `0x8078a094` after 183,934,767 steps and
+stops at the first unconfigured DART read after 216,560,768 steps
+(PC `0x808b0e4e`, address `0xbfe0000c`).
 
 ## Optional AMC software control component
 
@@ -2387,7 +2388,8 @@ The separate full kernel GPIO stop remains unchanged.
 The 52 aligned gate words at `0xbf100078..0xbf100144` require independent
 initial inputs through `s5l8920_clock_gate_configure`. Guest writes can set
 the low nibble to `0xf` or `0`. Gate zero also retains bit 4 as CPU idle
-control. The attached IOP/FMI gates retain their separately modeled bit-31
+control and accepts the combined setup operation described below.
+The attached IOP/FMI gates retain their separately modeled bit-31
 reset behavior. Other upper-bit changes, unconfigured accesses, mixed modes,
 other widths and misalignment remain checked failures. Reapplying an identical
 initial input preserves guest programming; replacing it fails. Functional reset restores the supplied
@@ -2412,6 +2414,22 @@ The delay reads the supplied 64-bit counter through `0x6dc0` and divides by
 24 through `0x6dfc`. Reads and CPU execution do not supply those ticks.
 This models the observed register path; physical clock/reset latency remains
 unmeasured and no chip response or FTL readiness follows from its completion.
+
+The 10B500 performance controller at `0x80789f2c` visits gates 1 through 51,
+programs the 25 selectors, then reads gate zero and ORs in `0x5010`
+at `0x8078a06a..0x8078a072`. Its tail call writes the result through
+the same accessor as the idle method. The implementation allows setting
+bits 12 and 14 together with idle enabled, preserving the gate mode.
+Independent flag edits, clearing either flag and changing the mode during
+setup remain unsupported. The existing idle and gate operations can
+preserve the flags. No power or clock status is inferred.
+
+A separate host check runs the original initializer, both idle directions
+and a second initialization through the original virtual table with
+explicit object storage, masks and starting words. Previously, six of
+eight starting words stopped at the final store. All eight now return.
+Starting at `0xf` produces `0x501f` without supplying either flag. Later
+idle updates produce `0x500f` and `0x501f`.
 
 The matching kernel method at `0x80789e10` reads offset `0x78`, sets bit 4
 when its third argument is one, clears it otherwise, and writes the resulting

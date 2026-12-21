@@ -111,7 +111,14 @@ static bool clock_gate_write(s5l8920_t *m,unsigned index,uint32_t value) {
     s5l8920_fmi_t *fmi=index>=S5L8920_FMI_GATE && index<S5L8920_FMI_GATE+S5L8920_FMI_COUNT?
         m->fmi[index-S5L8920_FMI_GATE]:NULL;
     uint32_t writable=iop_reset || fmi?0x8000000fu:15u;
-    if(index==S5L8920_CPU_GATE)writable|=S5L8920_CPU_IDLE_CONTROL;
+    if(index==S5L8920_CPU_GATE) {
+        writable|=S5L8920_CPU_IDLE_CONTROL;
+        /* The N88 performance controller sets both flags with idle enabled
+         * and retains the gate mode. No independent writes or clears. */
+        const uint32_t setup=S5L8920_CPU_INIT_FLAGS|S5L8920_CPU_IDLE_CONTROL;
+        if((value&setup)==setup && !((value^gate->value)&15u))
+            writable|=S5L8920_CPU_INIT_FLAGS;
+    }
     if(!gate->configured || ((value^gate->value)&~writable) ||
        ((value&15u)!=0u && (value&15u)!=15u) ||
        (iop_reset && !s5l8920_iop_reset_line(m->iop,(value>>31)!=0u)) ||
