@@ -3194,6 +3194,21 @@ write. The narrower handoff reached the same word write to
 unprepared field remains `enable-diff-dqs`. Other disk defaults and
 physical board timing remain unverified.
 
+## Flash controllers at kernel entry
+
+`--fmi` requires `--llb-clocks`. It attaches both cold FMI register
+banks to their board gates. The earlier iBoot discovery board remains
+separate. The kernel and IOP can address the controllers through the
+existing shared board dispatch. FMI register access follows gate, reset
+and programming checks. A command that requires an unavailable endpoint
+stays pending and produces a separate `fmi-stop` on service.
+
+With the ordinary disk experiment the original IOP enables bank 0 and
+programs its masks. At the next stop neither bank has issued a NAND
+command. The application processor is waiting for an I2C0 byte from
+address `0x74`, register zero. This stage supplies no page, spare,
+ready-status or ECC data.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

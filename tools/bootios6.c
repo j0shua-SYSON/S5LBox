@@ -25,7 +25,7 @@ typedef struct {
     const char *readback;
     const char *panel;
     const char *nand;
-    bool spi0, dsim, swi, iop;
+    bool spi0, dsim, swi, iop, fmi;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -149,7 +149,8 @@ static int run(n88_handoff_t *g, uint64_t budget) {
                        tick == N88_TICK_I2C0 ? "i2c0-stop" :
                        tick == N88_TICK_DISPLAY ? "display-stop" :
                        tick == N88_TICK_SWI ? "swi-stop" :
-                       tick == N88_TICK_IOP ? "iop-stop" : "timebase-stop";
+                       tick == N88_TICK_IOP ? "iop-stop" :
+                       tick == N88_TICK_FMI ? "fmi-stop" : "timebase-stop";
                 break;
             }
             phase -= 25;
@@ -194,6 +195,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->audio_routes = true;
         } else if (!strcmp(argv[i], "--nand-ordinary") && !options->nand_ordinary) {
             options->nand_ordinary = true;
+        } else if (!strcmp(argv[i], "--fmi") && !paths->fmi) {
+            paths->fmi = true;
         } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
             paths->iop = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
@@ -222,7 +225,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            ((!paths->dsim && !paths->nand) || (paths->iboot && paths->llb)) &&
            (!options->nand_ordinary || paths->nand) &&
            (!paths->readback || paths->dsim) &&
-           ((!paths->swi && !paths->iop && !options->audio_routes && !options->no_device_keys) ||
+           ((!paths->swi && !paths->iop && !paths->fmi &&
+             !options->audio_routes && !options->no_device_keys) ||
             paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
@@ -236,7 +240,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] [--iop] [--nand-ids file [--nand-ordinary]] "
+              "[--no-device-keys] [--iop] [--fmi] [--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -360,6 +364,7 @@ int main(int argc, char **argv) {
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  (!paths.swi || n88_swi_attach(&guest)) &&
+                 (!paths.fmi || n88_fmi_attach(&guest)) &&
                  (!paths.iop || n88_iop_attach(&guest)) &&
                  load_kernel(&guest, kernel);
     free(panel);
@@ -429,7 +434,18 @@ int main(int argc, char **argv) {
     }
     if (options.nand_ordinary)
         puts("Non-toggle, non-PPN disk, retaining 15 unchanged layout words");
+    if (paths.fmi) puts("Two cold FMI controllers without page media");
     int result = run(&guest, steps);
+    if (paths.fmi) {
+        for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
+            const s5l8920_fmi_t *f = &guest.fmi[i];
+            printf("FMI%u enabled=%u held=%u programmed=%04x selected=%02x "
+                   "pending=%u commands=%" PRIu64 " sector=%u\n",
+                   i, (unsigned)f->enabled, (unsigned)f->reset_asserted,
+                   (unsigned)f->programmed, (unsigned)f->selected, (unsigned)f->pending,
+                   f->commands, (unsigned)f->sector_pending);
+        }
+    }
     if (paths.iop) {
         const s5l8920_iop_t *iop = &guest.iop->core;
         const s5l8920_iop_failure_t *f = &iop->failure;

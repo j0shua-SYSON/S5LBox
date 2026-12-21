@@ -502,6 +502,42 @@ static int test_nand_guards(void) {
     return 0;
 }
 
+static int test_fmi(void) {
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(!n88_fmi_attach(NULL) && !n88_fmi_attach(&guest));
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!n88_fmi_attach(&guest) && !m->fmi[0] && !m->fmi[1]);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE, 15));
+    CHECK(!n88_fmi_attach(&guest) && !m->fmi[0] && !m->fmi[1]);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE + 1, 15));
+    CHECK(n88_fmi_attach(&guest) && !n88_fmi_attach(&guest));
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t base = S5L8920_FMI_BASE + S5L8920_FMI_STRIDE * i;
+        CHECK(m->fmi[i] == &guest.fmi[i] && !m->fmi[i]->enabled && !m->fmi[i]->programmed);
+        b->write32(b->ctx, base + 0x400, 1);
+        b->write32(b->ctx, base + 0x440, 0);
+        b->write32(b->ctx, base + 0x010, 0);
+        b->write32(b->ctx, base + 0x444, 0x31ffff);
+        b->write32(b->ctx, base + 0x00c, 0x0f);
+        b->write32(b->ctx, base + 0x814, 0);
+        CHECK(m->fmi[i]->enabled && m->fmi[i]->programmed == 0x320);
+        CHECK(!arm_bus_access_failed(b) && n88_handoff_tick(&guest) == N88_TICK_OK);
+    }
+    uint32_t base = S5L8920_FMI_BASE;
+    b->write32(b->ctx, base + 0x408, 0x11111);
+    b->write32(b->ctx, base + 0x40c, 1);
+    b->write32(b->ctx, base + 0x414, 0xff);
+    b->write32(b->ctx, base + 0x410, 1);
+    CHECK(!arm_bus_access_failed(b) && m->fmi[0]->pending && !m->fmi[1]->pending);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_FMI && m->fmi[0]->pending);
+    CHECK(!m->fmi[0]->commands && !m->fmi[0]->status && !m->fmi[0]->data_valid);
+    CHECK(!m->cpu.cycles && !m->bus_failure.reason && m->timebase_ticks == 3);
+    n88_handoff_free(&guest);
+    CHECK(!m->fmi[0] && !m->fmi[1] && !m->ram);
+    return 0;
+}
+
 static int test_iop(void) {
     const uint32_t reset = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_RESET_GATE;
     const uint32_t clock = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_IOP_DEPENDENCY_GATE;
@@ -771,6 +807,7 @@ int main(void) {
     CHECK(!test_audio_guards());
     CHECK(!test_unavailable_slots());
     CHECK(!test_iop());
+    CHECK(!test_fmi());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
 

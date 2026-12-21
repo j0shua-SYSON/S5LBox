@@ -36,6 +36,7 @@ typedef struct {
     n88_display_t display;
     s5l8920_swi_t swi;
     n88_iop_t *iop;
+    s5l8920_fmi_t fmi[S5L8920_FMI_COUNT];
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
     uint64_t spi0_bytes;
@@ -106,6 +107,9 @@ bool n88_swi_attach(n88_handoff_t *guest);
  * firmware, RAM mapping and run command. */
 bool n88_iop_attach(n88_handoff_t *guest);
 
+/* Optional pair of cold flash controllers. No attached page media. */
+bool n88_fmi_attach(n88_handoff_t *guest);
+
 typedef enum {
     N88_TICK_OK,
     N88_TICK_TIMEBASE,
@@ -113,7 +117,8 @@ typedef enum {
     N88_TICK_I2C0,
     N88_TICK_DISPLAY,
     N88_TICK_SWI,
-    N88_TICK_IOP
+    N88_TICK_IOP,
+    N88_TICK_FMI
 } n88_tick_result_t;
 
 /* Deliver one 24 MHz tick to the board and any attached device. A device
