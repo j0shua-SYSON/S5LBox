@@ -90,3 +90,6 @@ expect_failure("Usage" ${args} 1 --nand-ids c --llb-clocks b "${unknown}" "${unk
 expect_failure("Usage" ${args} 1 ${nand_args} --nand-ids c "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --iboot a --llb-clocks b --nand-ids "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 ${nand_args} "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --nand-ordinary "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${nand_args} --nand-ordinary --nand-ordinary "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --nand-ordinary ${nand_args} "${unknown}" "${unknown}")

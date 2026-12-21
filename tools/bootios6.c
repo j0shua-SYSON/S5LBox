@@ -192,6 +192,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->no_device_keys = true;
         } else if (!strcmp(argv[i], "--llb-audio") && !options->audio_routes) {
             options->audio_routes = true;
+        } else if (!strcmp(argv[i], "--nand-ordinary") && !options->nand_ordinary) {
+            options->nand_ordinary = true;
         } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
             paths->iop = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
@@ -218,6 +220,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
     return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            ((!paths->dsim && !paths->nand) || (paths->iboot && paths->llb)) &&
+           (!options->nand_ordinary || paths->nand) &&
            (!paths->readback || paths->dsim) &&
            ((!paths->swi && !paths->iop && !options->audio_routes && !options->no_device_keys) ||
             paths->llb) &&
@@ -233,7 +236,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] [--iop] [--nand-ids file] "
+              "[--no-device-keys] [--iop] [--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -424,6 +427,8 @@ int main(int argc, char **argv) {
                r->steps, r->irqs, r->resets[0], r->resets[1], r->reads[0], r->reads[1],
                r->value[2], r->value[3]);
     }
+    if (options.nand_ordinary)
+        puts("Non-toggle, non-PPN disk, retaining 15 unchanged layout words");
     int result = run(&guest, steps);
     if (paths.iop) {
         const s5l8920_iop_t *iop = &guest.iop->core;

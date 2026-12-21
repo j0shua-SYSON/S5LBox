@@ -3176,6 +3176,24 @@ bitmap and data-bus count before its first unresolved differential
 signal setting. No physical geometry, page contents, ECC results or
 filesystem mount are established by this experiment.
 
+## Ordinary disk layout settings
+
+`--nand-ordinary` requires successful `--nand-ids` discovery with
+both `toggle-device` and `ppn-device` clear. It explicitly treats
+15 additional unchanged words in the disk node as final firmware
+settings. The ordinary publisher omits the differential and PPN
+fields. The test keeps the supplied zero values for those fields and
+the geometry hints read by the storage driver. Only the four-byte
+zero length of `ppn-features` becomes readable. Its remaining 36
+bytes stay guarded. No new values are written.
+
+An N88 trace read all 100 published bytes and exactly 60 more bytes
+from the unchanged placeholders before the first IOP flash-controller
+write. The narrower handoff reached the same word write to
+`0x81200400` at IOP PC `0x2884`. Without this setting, the first
+unprepared field remains `enable-diff-dqs`. Other disk defaults and
+physical board timing remain unverified.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

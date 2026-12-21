@@ -224,6 +224,27 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
             memset(g->unprepared + offset, 0, 4);
         }
     }
+    if (options && options->nand_ordinary) {
+        /* The ordinary disk publisher leaves the optional differential
+         * settings, PPN metadata and these layout hints unchanged. Accept
+         * only the fields consumed by the configuration and storage readers.
+         * A zero feature-list length leaves its payload unavailable. */
+        static const char *const unchanged[] = {
+            "enable-diff-dqs", "enable-diff-re", "enable-vref",
+            "ppn-ftl-ver", "ppn-spec-version", "blocks-cau", "caus-ce",
+            "slc-pages", "mlc-pages", "match-oddeven-caus",
+            "cau-bits", "page-bits", "block-bits", "max-transaction-size"
+        };
+        dt_node_t disk;
+        uint32_t toggle, ppn;
+        if (!options->nand ||
+            dt_path(&dt, &root, "arm-io/flash-controller0/disk", &disk) != DT_OK ||
+            dt_property_u32(&dt, &disk, "toggle-device", &toggle) != DT_OK || toggle ||
+            dt_property_u32(&dt, &disk, "ppn-device", &ppn) != DT_OK || ppn ||
+            !prepare_prefix(g, &dt, &disk, "ppn-features", 40, 4)) return false;
+        for (unsigned i = 0; i < sizeof unchanged / sizeof unchanged[0]; ++i)
+            if (!prepare(g, &dt, &disk, unchanged[i], 4)) return false;
+    }
     if (options && options->has_seed) {
         uint8_t *field = prepare(g, &dt, &chosen, "random-seed", 2);
         if (!field) return false;

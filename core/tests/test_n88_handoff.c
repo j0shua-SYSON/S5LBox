@@ -482,7 +482,10 @@ static int test_nand_guards(void) {
     const arm_a8_config_t config = {ARM_A8_R3P2, 32, 32, 256};
     n88_nand_inputs_t samples = {0};
     n88_nand_report_t result = {.steps = 77};
-    n88_options_t options = {.nand = &samples};
+    n88_options_t options = {.nand_ordinary = true};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.nand.steps);
+    options = (n88_options_t){.nand = &samples};
     CHECK(!n88_handoff_init(&guest, tree, used, &options));
     options.nand_iboot = empty_iboot;
     CHECK(!n88_handoff_init(&guest, tree, used, &options));
