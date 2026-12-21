@@ -23,6 +23,7 @@ typedef struct {
     const char *gpio_levels;
     const char *llb;
     const char *dart;
+    bool spi0;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -140,8 +141,9 @@ static int run(n88_handoff_t *g, uint64_t budget) {
          * actual interpreter progression, including interrupt entry. */
         phase += (unsigned)(cpu->cycles - before);
         if (phase >= 25) {
-            if (!s5l8920_timebase_clock(&g->board, 1)) {
-                stop = "timebase-stop";
+            n88_tick_result_t tick = n88_handoff_tick(g);
+            if (tick != N88_TICK_OK) {
+                stop = tick == N88_TICK_SPI0 ? "spi0-stop" : "timebase-stop";
                 break;
             }
             phase -= 25;
@@ -176,6 +178,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
+        } else if (!strcmp(argv[i], "--spi0-sst") && !paths->spi0) {
+            paths->spi0 = true;
         } else {
             const char **path;
             if (!strcmp(argv[i], "--iboot")) path = &paths->iboot;
@@ -188,7 +192,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             *path = argv[++i];
         }
     }
-    return !paths->gpio_levels || paths->iboot;
+    return (!paths->gpio_levels || paths->iboot) &&
+           (!paths->spi0 || (paths->gpio_levels && paths->llb));
 }
 
 int main(int argc, char **argv) {
@@ -198,7 +203,7 @@ int main(int argc, char **argv) {
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
-              "[--llb-clocks FILE] [--dart-inputs FILE] kernel.macho devicetree.bin\n"
+              "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -271,6 +276,7 @@ int main(int argc, char **argv) {
     }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
+                 (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  load_kernel(&guest, kernel);
     free(llb);
     free(tree);
@@ -301,7 +307,14 @@ int main(int argc, char **argv) {
         printf("External DART observations, table input masks %04x/%04x\n",
                (unsigned)guest.board.dart[0].table_input_mask,
                (unsigned)guest.board.dart[1].table_input_mask);
+    if (paths.spi0)
+        puts("SPI0 cold SST25VF080B candidate without array, 24 MHz NCLK, GPIO 148, gate 9");
     int result = run(&guest, steps);
+    if (paths.spi0)
+        printf("SPI0 bytes=%" PRIu64 " flash-sr=%02x selected=%u command=%02x address=%06" PRIx32 "\n",
+               guest.spi0_bytes, (unsigned)guest.spi0_flash.status,
+               (unsigned)guest.spi0_flash.selected, (unsigned)guest.spi0_flash.command,
+               guest.spi0_flash.address);
     if (options.dart) {
         for (unsigned i = 0; i < S5L8920_DART_COUNT; ++i)
             printf("DART%u segments=%04x config=%08" PRIx32 "\n", i,

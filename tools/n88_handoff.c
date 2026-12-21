@@ -333,6 +333,41 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     return true;
 }
 
+bool n88_spi0_attach(n88_handoff_t *g) {
+    /* Explicit candidate timings in ns. CE must start high for power-up.
+     * WP and HOLD are high, TX/RX thresholds 0/1, undriven MISO high. */
+    const sst25vf080b_timing_t timing = {7000, 18000000, 19000000, 20000000, 35000000};
+    if (!g || !g->board.ram || g->board.timebase_ticks || g->board.spi_flash[0] ||
+        !sst25vf080b_init_unbacked(&g->spi0_flash, &timing, true, true)) return false;
+    if (s5l8920_spi_attach_flash(&g->board, 0, &g->spi0_flash, 148, 9, 0, 1, 0xff, 0xff))
+        return true;
+    memset(&g->spi0_flash, 0, sizeof g->spi0_flash);
+    return false;
+}
+
+n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
+    if (!g || !s5l8920_timebase_clock(&g->board, 1)) return N88_TICK_TIMEBASE;
+    s5l8920_t *m = &g->board;
+    if (!m->spi_flash[0]) return N88_TICK_OK;
+
+    /* At 24 MHz, three ticks deliver 41 + 42 + 42 nanoseconds. */
+    unsigned ns = m->timebase_ticks % 3 == 1 ? 41 : 42;
+    if (m->spi_flash[0] != &g->spi0_flash ||
+        !sst25vf080b_advance(&g->spi0_flash, ns)) return N88_TICK_SPI0;
+    const s5l8920_spi_t *s = &m->spi[0];
+    if (!s->control_programmed || s->stopped || !s->tx_count_programmed ||
+        !s->rx_count_programmed || !s->tx_words || (!s->busy && !s->tx.count))
+        return N88_TICK_OK;
+    /* Only the NCLK path observed in early NOR discovery is clocked.
+     * Other PCLK ratios and nonzero word delays need separate inputs. */
+    if (!(s->config & 0x4000u) || s->word_delay || !m->clock_selector[19].programmed ||
+        m->clock_selector[19].value != 0xf01u) return N88_TICK_SPI0;
+    size_t count;
+    if (!s5l8920_spi_bank_flash_clock(m, 0, true, 1, &count)) return N88_TICK_SPI0;
+    g->spi0_bytes += count;
+    return N88_TICK_OK;
+}
+
 void n88_handoff_free(n88_handoff_t *g) {
     if (!g) return;
     s5l8920_free(&g->board);

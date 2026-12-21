@@ -328,6 +328,89 @@ static int test_dart(void) {
     return 0;
 }
 
+static int spi0_request(const uint8_t *tx, unsigned length) {
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_SPI_BASE;
+    b->write32(b->ctx, base, 0);
+    b->write32(b->ctx, base + 12, 0);
+    b->write32(b->ctx, base + 4, 0x4038);
+    b->write32(b->ctx, base + 0x30, 2);
+    b->write32(b->ctx, base + 0x38, 0);
+    b->write32(b->ctx, base, 13);
+    b->write32(b->ctx, base + 0x4c, length);
+    b->write32(b->ctx, base + 0x34, length);
+    b->write32(b->ctx, base + 4, 0x2041b8);
+    for (unsigned i = 0; i < length; ++i) b->write32(b->ctx, base + 0x10, tx[i]);
+    b->write32(b->ctx, S5L8920_GPIO_BASE + 4 * 148, 0x212);
+    CHECK(!arm_bus_access_failed(b) && guest.spi0_flash.selected);
+    return 0;
+}
+
+static int test_spi0(void) {
+    const uint32_t cs = S5L8920_GPIO_BASE + 4 * 148;
+    const uint32_t gate = S5L8920_CLOCK_GATE_BASE + 4 * 9;
+    const uint32_t source = S5L8920_CLOCK_SELECT_BASE + 4 * 19;
+    const uint32_t base = S5L8920_SPI_BASE;
+    CHECK(!n88_spi0_attach(NULL) && !n88_spi0_attach(&guest));
+    CHECK(n88_handoff_tick(NULL) == N88_TICK_TIMEBASE);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    arm_bus_t *b = &guest.bus;
+    s5l8920_t *m = &guest.board;
+    CHECK(!m->spi_flash[0] && !n88_spi0_attach(&guest));
+    b->write32(b->ctx, cs, 0x213);
+    CHECK(!n88_spi0_attach(&guest) && !guest.spi0_flash.initialized);
+    CHECK(s5l8920_clock_gate_configure(m, 9, 0));
+    b->write32(b->ctx, cs, 0x212);
+    CHECK(!n88_spi0_attach(&guest) && !m->spi_flash[0]);
+    b->write32(b->ctx, cs, 0x213);
+    CHECK(n88_spi0_attach(&guest) && !n88_spi0_attach(&guest));
+    CHECK(!guest.spi0_flash.image && guest.spi0_flash.powerup_ns == 100000);
+    for (unsigned i = 0; i < 2399; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(guest.spi0_flash.powerup_ns == 42);
+    b->write32(b->ctx, cs, 0x212);
+    CHECK(m->bus_failure.reason == S5L8920_BUS_REGISTER_REFUSED && !guest.spi0_flash.selected);
+    s5l8920_clear_bus_failure(m);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && !guest.spi0_flash.powerup_ns);
+    b->write32(b->ctx, S5L8920_VIC_BASE + 0x10, 1u << 29);
+    const uint8_t id[] = {0x9f, 0xff, 0xff, 0xff}, expected[] = {0xff, 0xbf, 0x25, 0x8e};
+    CHECK(!spi0_request(id, sizeof id));
+    s5l8920_spi_t idle = m->spi[0];
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_SPI0 && m->timebase_ticks == 2401);
+    b->write32(b->ctx, source, 0xf02);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_SPI0);
+    b->write32(b->ctx, source, 0xf01);
+    for (unsigned i = 0; i < 64; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(!guest.spi0_bytes && !memcmp(&idle, &m->spi[0], sizeof idle));
+    b->write32(b->ctx, gate, 15);
+    for (unsigned i = 0; i < 64; ++i) {
+        CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+        CHECK(guest.spi0_bytes == (i + 1) / 16);
+    }
+    CHECK(m->cpu.irq_line && !m->cpu.fiq_line);
+    for (unsigned i = 0; i < sizeof expected; ++i)
+        CHECK(b->read32(b->ctx, base + 0x20) == expected[i]);
+    b->write32(b->ctx, base + 8, S5L8920_SPI_EVENT_MASK);
+    b->write32(b->ctx, cs, 0x213);
+    CHECK(!guest.spi0_flash.selected && !m->cpu.irq_line);
+
+    const uint8_t read[] = {3, 0, 0, 0, 0xff};
+    CHECK(!spi0_request(read, sizeof read));
+    for (unsigned i = 0; i < 79; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    idle = m->spi[0];
+    sst25vf080b_t peer = guest.spi0_flash;
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_SPI0 && guest.spi0_bytes == 8);
+    CHECK(!memcmp(&idle, &m->spi[0], sizeof idle) && !memcmp(&peer, &guest.spi0_flash, sizeof peer));
+    CHECK(!m->bus_failure.reason && !m->cpu.cycles);
+    n88_handoff_free(&guest);
+    CHECK(!guest.spi0_bytes && !guest.spi0_flash.initialized);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_TIMEBASE);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && m->timebase_ticks == 1);
+    CHECK(!m->spi_flash[0] && !n88_spi0_attach(&guest));
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -354,6 +437,7 @@ int main(void) {
     CHECK(!test_product());
     CHECK(!test_gpio());
     CHECK(!test_dart());
+    CHECK(!test_spi0());
 
     /* The CLI validates the complete LLB before the isolated call.
      * An immediate return in a synthetic unit case cannot provide clocks. */

@@ -2924,6 +2924,26 @@ register `14` has not been initialized, so the prepared-field guard refuses.
 No NOR array bytes are supplied. The 82-test strict and 77-test shipping
 configurations pass; complete boot and physical-device behavior remain unproven.
 
+### SPI0 discovery in the N88 host runner
+
+`--spi0-sst` connects the existing SST25VF080B candidate to the host's
+SPI0 controller. It requires the early GPIO table, level observations
+and LLB clock setup. The initial control for pin 148 is `0x213`, with
+CE high. The candidate starts with WP and HOLD high, undriven MISO high,
+TX/RX thresholds 0/1 and no backing array. Its 100 µs power-up interval
+elapses from kernel entry. Gate 9 controls the serial clock. During
+a transfer the runner requires NCLK, selector 19 set to `0xf01` and
+zero word delay. The runner supplies one NCLK cycle per timebase tick.
+This 24 MHz schedule is an explicit test input.
+
+With both DART banks prepared, the kernel exchanges eight bytes and
+reaches an I2C0 start write of `4` to `0x83200024` at `0x8078c1e0`
+after 247,423,952 steps. The SPI chip remains selected at that stop.
+Host tests check power-up timing, closed and open gate behavior,
+identification bytes, interrupt delivery and refusal of the first
+unavailable array byte without a partial transfer. These checks do not
+identify a physical chip or establish the contents of its storage.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

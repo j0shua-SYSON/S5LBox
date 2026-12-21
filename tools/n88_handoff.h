@@ -20,6 +20,8 @@ typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
     n88_clock_report_t clocks;
+    sst25vf080b_t spi0_flash;
+    uint64_t spi0_bytes;
     uint8_t unprepared[N88_TREE_CAPACITY];
     uint32_t blocked_address;
 } n88_handoff_t;
@@ -61,5 +63,19 @@ typedef struct {
 bool n88_handoff_init(n88_handoff_t *guest, const uint8_t *tree, size_t tree_size,
                       const n88_options_t *options);
 void n88_handoff_free(n88_handoff_t *guest);
+
+/* Optional cold NOR discovery with no flash array. Requires the early
+ * GPIO and gate programming. No device is attached by default. */
+bool n88_spi0_attach(n88_handoff_t *guest);
+
+typedef enum {
+    N88_TICK_OK,
+    N88_TICK_TIMEBASE,
+    N88_TICK_SPI0
+} n88_tick_result_t;
+
+/* Deliver one 24 MHz tick to the board and any attached device. A device
+ * refusal leaves the timebase advanced and stops the host run. */
+n88_tick_result_t n88_handoff_tick(n88_handoff_t *guest);
 
 #endif
