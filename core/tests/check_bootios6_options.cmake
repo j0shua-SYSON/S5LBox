@@ -35,3 +35,7 @@ expect_failure("Usage" ${args} 1 --iboot --zero-backlight "${unknown}" "${unknow
 expect_failure("Usage" ${args} 1 --iboot a --iboot b "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --zero-backlight --zero-backlight "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --iboot x --zero-backlight "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --gpio-levels x "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot x --gpio-levels "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --gpio-levels x --gpio-levels y --iboot z "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --gpio-levels x --iboot z "${unknown}" "${unknown}")

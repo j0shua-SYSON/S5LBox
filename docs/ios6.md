@@ -123,6 +123,27 @@ inherited pin state.
 bootios6 --generic-a8-r3p2 --steps 200000000 --seed 42300 --empty-config --chip-b5 --zero-backlight --iboot iboot.bin kernel.macho devicetree.bin
 ```
 
+### Early GPIO controls and explicit inputs
+
+With `--iboot`, the optional `--gpio-levels FILE` selects the early
+pin table at iBoot offset `0x295ac`. The same 368 little-endian halfwords
+occur at offset `0x112b0` in the matching LLB. The host issues the ordered
+word writes used by its initializer at `0x84001078`. Later bootloader pin
+changes are outside this starting state.
+
+The input file contains exactly 368 bytes in pin order. A byte of `00`
+or `01` provides the low or high sample for an enabled input, or the
+observed data bit for a disabled sampler in interrupt-off mode. A byte
+of `ff` leaves the observation unavailable. Ordinary GPIO outputs require
+`ff` and use their own latches. Missing samples remain guarded. Writing
+a new pin configuration invalidates a disabled sampler's observation.
+
+In two host cases, unresolved input levels were explicitly set low or high
+while retaining previously supplied levels. Both reached the clock selector
+read at `0xbf100010` (PC `0x8078a08c`) after 183,813,130 steps. Withholding
+only the final pin's observation stops at `0x830005bc` after 182,690,458
+steps. The level choices are test inputs without physical measurements.
+
 ## Optional AMC software control component
 
 A standalone AMC r2 component supports the start-address register and its

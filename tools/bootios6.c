@@ -16,6 +16,12 @@
 #define TREE_SIZE 57856u
 #define IBOOT_SIZE 180224u
 #define PRODUCT_ID_OFFSET 0x2a834u
+#define GPIO_TABLE_OFFSET 0x295acu
+
+typedef struct {
+    const char *iboot;
+    const char *gpio_levels;
+} input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
     0xec, 0x47, 0x87, 0xac, 0x01, 0x25, 0x67, 0xf9,
@@ -37,14 +43,23 @@ static const uint8_t iboot_hash[IOS3_SHA256_DIGEST_SIZE] = {
     0x71, 0x7a, 0xad, 0xf8, 0xf0, 0x9e, 0x03, 0x1c
 };
 
-/* Authenticate exactly the bytes we will load, without rereading the files. */
-static uint8_t *read_image(const char *path, size_t size, const uint8_t *expected) {
+static uint8_t *read_exact(const char *path, size_t size) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     uint8_t *data = malloc(size);
-    uint8_t digest[IOS3_SHA256_DIGEST_SIZE];
     bool ok = data && fread(data, 1, size, f) == size && fgetc(f) == EOF && !ferror(f);
-    if (fclose(f) || !ok || !ios3_sha256(data, size, digest) ||
+    if (fclose(f) || !ok) {
+        free(data);
+        return NULL;
+    }
+    return data;
+}
+
+/* Authenticate exactly the bytes we will load, without rereading the files. */
+static uint8_t *read_image(const char *path, size_t size, const uint8_t *expected) {
+    uint8_t *data = read_exact(path, size);
+    uint8_t digest[IOS3_SHA256_DIGEST_SIZE];
+    if (!data || !ios3_sha256(data, size, digest) ||
         memcmp(digest, expected, sizeof digest)) {
         free(data);
         return NULL;
@@ -137,7 +152,7 @@ static int run(n88_handoff_t *g, uint64_t budget) {
 }
 
 static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t *options,
-                          const char **iboot_path) {
+                          input_paths_t *paths) {
     if (argc < 6 || strcmp(argv[1], "--generic-a8-r3p2") || strcmp(argv[2], "--steps") ||
         !decimal(argv[3], UINT64_MAX, steps) || !*steps) return false;
     for (int i = 4; i < argc - 2; ++i) {
@@ -152,23 +167,25 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
-        } else if (!strcmp(argv[i], "--iboot") && !*iboot_path && i + 1 < argc - 2) {
-            if (!*argv[i + 1] || !strncmp(argv[i + 1], "--", 2)) return false;
-            *iboot_path = argv[++i];
+        } else if ((!strcmp(argv[i], "--iboot") || !strcmp(argv[i], "--gpio-levels")) &&
+                   i + 1 < argc - 2) {
+            const char **path = !strcmp(argv[i], "--iboot") ? &paths->iboot : &paths->gpio_levels;
+            if (*path || !*argv[i + 1] || !strncmp(argv[i + 1], "--", 2)) return false;
+            *path = argv[++i];
         } else {
             return false;
         }
     }
-    return true;
+    return !paths->gpio_levels || paths->iboot;
 }
 
 int main(int argc, char **argv) {
     uint64_t steps;
     n88_options_t options = {0};
-    const char *iboot_path = NULL;
-    if (!parse_options(argc, argv, &steps, &options, &iboot_path)) {
+    input_paths_t paths = {0};
+    if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
-              "[--zero-backlight] [--iboot FILE] kernel.macho devicetree.bin\n"
+              "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -184,10 +201,11 @@ int main(int argc, char **argv) {
         free(kernel);
         return 2;
     }
-    if (iboot_path) {
+    n88_gpio_t gpio;
+    if (paths.iboot) {
         /* The product getter at 0x4ff1b520 in this build returns a pointer
          * to 20 immutable bytes at 0x4ff2a834. No board serial is involved. */
-        uint8_t *iboot = read_image(iboot_path, IBOOT_SIZE, iboot_hash);
+        uint8_t *iboot = read_image(paths.iboot, IBOOT_SIZE, iboot_hash);
         if (!iboot) {
             fputs("Expected the original iPhone2,1 10B500 iBoot payload.\n", stderr);
             free(tree);
@@ -196,6 +214,21 @@ int main(int argc, char **argv) {
         }
         memcpy(options.product_id, iboot + PRODUCT_ID_OFFSET, N88_PRODUCT_ID_SIZE);
         options.has_product_id = true;
+        if (paths.gpio_levels) {
+            /* Same early table as 10B500 LLB offset 0x112b0. */
+            memcpy(gpio.controls, iboot + GPIO_TABLE_OFFSET, sizeof gpio.controls);
+            uint8_t *levels = read_exact(paths.gpio_levels, sizeof gpio.levels);
+            if (!levels) {
+                fputs("Expected one byte per N88 GPIO pin.\n", stderr);
+                free(iboot);
+                free(tree);
+                free(kernel);
+                return 2;
+            }
+            memcpy(gpio.levels, levels, sizeof gpio.levels);
+            free(levels);
+            options.gpio = &gpio;
+        }
         free(iboot);
     }
     static n88_handoff_t guest;
@@ -219,6 +252,8 @@ int main(int argc, char **argv) {
         puts("Selected zero display backlight calibration");
     if (options.has_product_id)
         puts("Product ID from verified N88 iBoot payload");
+    if (options.gpio)
+        puts("Early N88 GPIO controls with explicit DATA observations");
     int result = run(&guest, steps);
     n88_handoff_free(&guest);
     return result;

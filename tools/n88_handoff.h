@@ -23,6 +23,14 @@ typedef struct {
     uint32_t blocked_address;
 } n88_handoff_t;
 
+/* N88 early setup table and explicit DATA observations for that state.
+ * Each level is 0, 1, or 0xff (unavailable). Ordinary output latches
+ * require 0xff. No synthesized pin levels are supplied by the board. */
+typedef struct {
+    uint8_t controls[S5L8920_GPIO_PIN_COUNT * 2u];
+    uint8_t levels[S5L8920_GPIO_PIN_COUNT];
+} n88_gpio_t;
+
 typedef struct {
     bool has_seed;
     uint16_t seed;
@@ -31,6 +39,7 @@ typedef struct {
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
+    const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
 } n88_options_t;
 
 /* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2

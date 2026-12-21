@@ -258,6 +258,27 @@ static uint8_t *plain_ram(void *ctx, uint32_t address, uint32_t length) {
     return g->board.bus.host_ram(g->board.bus.ctx, address, length);
 }
 
+/* Apply the halfword table as aligned word writes, in the same order as
+ * the LLB initializer at 0x84001078. The levels are separate observations,
+ * never inferred from the data bit in an input or disabled control. */
+static bool configure_gpio(s5l8920_t *board, const n88_gpio_t *gpio) {
+    for (unsigned i = 0; i < S5L8920_GPIO_PIN_COUNT; ++i) {
+        uint32_t word = gpio->controls[2 * i] | ((uint32_t)gpio->controls[2 * i + 1] << 8);
+        board->bus.write32(board->bus.ctx, S5L8920_GPIO_BASE + 4 * i, word);
+        if (arm_bus_access_failed(&board->bus)) return false;
+        uint8_t level = gpio->levels[i];
+        if (level == 0xff) continue;
+        if (level > 1) return false;
+        if (word & 0x200) {
+            if ((word & 0x6e) == 2 || !s5l8920_gpio_input(board, i, level != 0))
+                return false;
+        } else if (!s5l8920_gpio_inactive_readback(board, i, level != 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                       const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
@@ -271,6 +292,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     if (!s5l8920_set_ram_boot_window(&g->board, true) ||
         !s5l8920_load(&g->board, N88_TREE_PA, tree, length) ||
         !configure_tree(g, length, options) ||
+        (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;

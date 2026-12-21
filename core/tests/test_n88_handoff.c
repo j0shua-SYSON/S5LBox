@@ -242,6 +242,55 @@ static int test_product(void) {
     return 0;
 }
 
+static void pin(n88_gpio_t *gpio, unsigned index, uint16_t word, uint8_t level) {
+    gpio->controls[2 * index] = (uint8_t)word;
+    gpio->controls[2 * index + 1] = (uint8_t)(word >> 8);
+    gpio->levels[index] = level;
+}
+
+static int test_gpio(void) {
+    n88_gpio_t gpio;
+    n88_options_t options = {.gpio = &gpio};
+    const unsigned last = S5L8920_GPIO_PIN_COUNT - 1;
+    const uint32_t base = S5L8920_GPIO_BASE;
+    for (unsigned i = 0; i <= last; ++i) pin(&gpio, i, 0xd1e, 0xff);
+    pin(&gpio, 0, 0xd1e, 1);    /* Disabled sampler, supplied readback */
+    pin(&gpio, 1, 0x231, 0);    /* Peripheral pin with a low sample */
+    pin(&gpio, 2, 0x213, 0xff); /* Enabled ordinary output */
+    pin(&gpio, last, 0x210, 1);
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    const arm_bus_t *b = guest.board.cpu.bus;
+    pin(&gpio, last, 0x210, 0);
+    CHECK(b->read32(b->ctx, base) == 0xd1f);
+    CHECK(b->read32(b->ctx, base + 4) == 0x230);
+    CHECK(b->read32(b->ctx, base + 8) == 0x213);
+    CHECK(b->read32(b->ctx, base + 4 * last) == 0x211);
+    CHECK(!arm_bus_access_failed(b) && !guest.board.gpio_irq);
+    CHECK(!guest.board.gpio[0].input_valid && guest.board.gpio[0].inactive_valid);
+    CHECK(guest.board.gpio[1].input_valid && !guest.board.gpio[2].input_valid);
+    b->write32(b->ctx, base, 0xd1e);
+    b->read32(b->ctx, base);
+    CHECK(guest.board.bus_failure.address == base && !guest.blocked_address);
+    n88_handoff_free(&guest);
+
+    /* A missing level is a valid starting condition. Reads still fail. */
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    b->read32(b->ctx, base + 12);
+    CHECK(guest.board.bus_failure.address == base + 12);
+    n88_handoff_free(&guest);
+    pin(&gpio, last, 0x210, 2);
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    pin(&gpio, last, 0xffff, 0xff);
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    pin(&gpio, last, 0x213, 0);
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.bus.ctx);
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!guest.board.gpio[0].programmed && !guest.board.gpio[last].input_valid);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -266,6 +315,7 @@ int main(void) {
     CHECK(!test_empty_config());
     CHECK(!test_platform());
     CHECK(!test_product());
+    CHECK(!test_gpio());
     n88_options_t options = {.has_seed = true, .seed = 0xa5c3};
     CHECK(n88_handoff_init(&guest, tree, used, &options));
     const arm_bus_t *b = guest.board.cpu.bus;
