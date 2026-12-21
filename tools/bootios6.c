@@ -25,7 +25,7 @@ typedef struct {
     const char *readback;
     const char *panel;
     const char *nand;
-    bool spi0, dsim, swi, iop, fmi;
+    bool spi0, dsim, swi, iop, fmi, ecc;
     n88_sdhc_mode_t sdhc;
 } input_paths_t;
 
@@ -215,6 +215,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             else return false;
         } else if (!strcmp(argv[i], "--fmi") && !paths->fmi) {
             paths->fmi = true;
+        } else if (!strcmp(argv[i], "--fmi-ecc") && !paths->ecc) {
+            paths->ecc = true;
         } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
             paths->iop = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
@@ -242,6 +244,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            ((!paths->dsim && !paths->nand) || (paths->iboot && paths->llb)) &&
            (!options->nand_ordinary || paths->nand) &&
+           (!paths->ecc || paths->fmi) &&
            (!options->pmu0.mode || options->sensors) &&
            (!paths->readback || paths->dsim) &&
            ((!paths->swi && !paths->iop && !paths->fmi && !paths->sdhc &&
@@ -259,7 +262,8 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] [--iop] [--fmi] [--sdhc stopped|reset|clocked] "
+              "[--no-device-keys] [--iop] [--fmi [--fmi-ecc]] "
+              "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
@@ -384,7 +388,7 @@ int main(int argc, char **argv) {
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  (!paths.swi || n88_swi_attach(&guest)) &&
-                 (!paths.fmi || n88_fmi_attach(&guest)) &&
+                 (!paths.fmi || n88_fmi_attach(&guest, paths.ecc)) &&
                  (!paths.sdhc || n88_sdhc_attach(&guest, paths.sdhc)) &&
                  (!paths.iop || n88_iop_attach(&guest)) &&
                  load_kernel(&guest, kernel);
@@ -456,6 +460,7 @@ int main(int argc, char **argv) {
     if (options.nand_ordinary)
         puts("Non-toggle, non-PPN disk, retaining 15 unchanged layout words");
     if (paths.fmi) puts("Two cold FMI controllers without page media");
+    if (paths.ecc) puts("Empty FMI ECC queues, unknown pending bits, no result or event source");
     if (paths.sdhc)
         printf("Cold SDHC, functional reset clock=%u internal source=%u, no card model\n",
                (unsigned)(paths.sdhc != N88_SDHC_STOPPED), (unsigned)(paths.sdhc == N88_SDHC_CLOCKED));
@@ -481,6 +486,17 @@ int main(int argc, char **argv) {
                    i, (unsigned)f->enabled, (unsigned)f->reset_asserted,
                    (unsigned)f->programmed, (unsigned)f->selected, (unsigned)f->pending,
                    f->commands, (unsigned)f->sector_pending);
+            if (paths.ecc) {
+                printf("FMI%u ECC cleared=%u results=%zu known=%02" PRIx32
+                       " events=%02" PRIx32 " sector-config=%08" PRIx32 " control=%08" PRIx32 "\n",
+                       i, (unsigned)f->ecc_clear_seen, f->ecc_count, f->ecc_pending_known,
+                       f->ecc_pending, f->sector_configuration, f->ecc_control);
+                if (f->pending)
+                    printf("FMI%u command=%08" PRIx32 " address=%08" PRIx32 " high=%08" PRIx32
+                           " end=%08" PRIx32 " bytes=%" PRIu64 " stream=%" PRIu64 "\n",
+                           i, f->command, f->address, f->address_high, f->address_end,
+                           f->bytes_latched, f->stream_bytes);
+            }
         }
     }
     if (paths.iop) {

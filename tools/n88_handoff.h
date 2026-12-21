@@ -21,6 +21,9 @@
 /* Execution budget for the functional IOP cache, in 16-byte lines. */
 #define N88_IOP_CACHE_LINES 4096u
 
+/* Owner storage for optional empty result queues. No physical depth implied. */
+#define N88_FMI_ECC_WORDS 8u
+
 typedef struct {
     s5l8920_iop_t core;
     s5l8920_iop_cache_line_t lines[N88_IOP_CACHE_LINES];
@@ -51,6 +54,7 @@ typedef struct {
     s5l8920_swi_t swi;
     n88_iop_t *iop;
     s5l8920_fmi_t fmi[S5L8920_FMI_COUNT];
+    uint32_t ecc[S5L8920_FMI_COUNT][N88_FMI_ECC_WORDS];
     s5l8920_sdhc_t sdhc;
     n88_sdhc_mode_t sdhc_mode;
     uint64_t sdhc_resets, sdhc_starts;
@@ -127,8 +131,9 @@ bool n88_swi_attach(n88_handoff_t *guest);
  * firmware, RAM mapping and run command. */
 bool n88_iop_attach(n88_handoff_t *guest);
 
-/* Optional pair of cold flash controllers. No attached page media. */
-bool n88_fmi_attach(n88_handoff_t *guest);
+/* Optional pair of cold flash controllers. ecc selects empty result
+ * queues and unknown pending latches. No page media or event source. */
+bool n88_fmi_attach(n88_handoff_t *guest, bool ecc);
 
 /* Optional cold SDIO host. Controller reset and internal clock
  * progress use explicit functional inputs, independent of reads. */

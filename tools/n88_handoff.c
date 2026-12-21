@@ -487,7 +487,7 @@ static bool sdhc_tick(n88_handoff_t *g) {
     return true;
 }
 
-bool n88_fmi_attach(n88_handoff_t *g) {
+bool n88_fmi_attach(n88_handoff_t *g, bool ecc) {
     if (!g || !g->board.ram || g->board.timebase_ticks || failed(g)) return false;
     s5l8920_t *m = &g->board;
     for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
@@ -495,9 +495,13 @@ bool n88_fmi_attach(n88_handoff_t *g) {
         if (m->fmi[i] || !m->clock_gate[gate].configured ||
             (m->clock_gate[gate].value & 0x80000000u) || g->fmi[i].servicing) return false;
     }
-    for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i)
-        if (!s5l8920_fmi_init(&g->fmi[i]) || !s5l8920_fmi_attach(m, i, &g->fmi[i]))
-            return false;
+    for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
+        s5l8920_fmi_t *f = &g->fmi[i];
+        if (!s5l8920_fmi_init(f)) return false;
+        if (ecc && (!s5l8920_fmi_ecc_configure(f, g->ecc[i], N88_FMI_ECC_WORDS) ||
+                    !s5l8920_fmi_ecc_pending_configure(f))) return false;
+        if (!s5l8920_fmi_attach(m, i, f)) return false;
+    }
     return true;
 }
 

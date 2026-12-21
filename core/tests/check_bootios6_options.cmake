@@ -109,3 +109,6 @@ expect_failure("Usage" ${args} 1 --llb-clocks b --sdhc reset --sdhc clocked "${u
 foreach(source IN ITEMS stopped reset clocked)
     expect_failure("10B500 kernel" ${args} 1 --llb-clocks b --sdhc ${source} "${unknown}" "${unknown}")
 endforeach()
+expect_failure("Usage" ${args} 1 --llb-clocks b --fmi-ecc "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --llb-clocks b --fmi --fmi-ecc --fmi-ecc "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --llb-clocks b --fmi-ecc --fmi "${unknown}" "${unknown}")

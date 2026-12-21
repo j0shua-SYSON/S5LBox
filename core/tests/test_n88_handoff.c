@@ -587,19 +587,51 @@ static int test_sdhc(void) {
     return 0;
 }
 
+static int test_fmi_ecc(void) {
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE, 15));
+    CHECK(!n88_fmi_attach(&guest, true) && !guest.fmi[0].ecc_results);
+    CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE + 1, 15));
+    CHECK(n88_fmi_attach(&guest, true) && !n88_fmi_attach(&guest, true));
+    for (unsigned i = 0; i < 2; ++i) {
+        const s5l8920_fmi_t *f = m->fmi[i];
+        uint32_t base = S5L8920_FMI_BASE + S5L8920_FMI_STRIDE * i;
+        CHECK(f && f->ecc_results == guest.ecc[i] && f->ecc_capacity == N88_FMI_ECC_WORDS);
+        CHECK(f->ecc_pending_configured && !f->ecc_pending_known && !f->ecc_clear_seen);
+        b->write32(b->ctx, base + 0x400, 1);
+        b->write32(b->ctx, base + 0x80c, 1);
+        CHECK(f->ecc_clear_seen && !f->ecc_count && !f->ecc_pending_known);
+        b->write32(b->ctx, base + 0x810, 0x08);
+        CHECK(f->ecc_pending_known == 0x08 && !f->ecc_pending);
+        b->write32(b->ctx, base + 0x810, 0x60);
+        CHECK(f->ecc_pending_known == 0x68 && !b->read32(b->ctx, base + 0x810));
+        CHECK(!arm_bus_access_failed(b) && n88_handoff_tick(&guest) == N88_TICK_OK);
+        CHECK(!f->commands && !f->ecc_count && !f->ecc_pending && !f->interrupt_pending);
+    }
+    b->read32(b->ctx, S5L8920_FMI_BASE + 0x80c);
+    CHECK(arm_bus_access_failed(b) && m->bus_failure.address == S5L8920_FMI_BASE + 0x80c);
+    CHECK(!m->fmi[0]->ecc_count && !m->fmi[1]->ecc_count && !m->cpu.irq_line);
+    n88_handoff_free(&guest);
+    CHECK(!m->ram && !m->fmi[0] && !m->fmi[1] && !guest.fmi[0].ecc_results);
+    return 0;
+}
+
 static int test_fmi(void) {
     s5l8920_t *m = &guest.board;
     arm_bus_t *b = &guest.bus;
-    CHECK(!n88_fmi_attach(NULL) && !n88_fmi_attach(&guest));
+    CHECK(!n88_fmi_attach(NULL, false) && !n88_fmi_attach(&guest, false));
     CHECK(n88_handoff_init(&guest, tree, used, NULL));
-    CHECK(!n88_fmi_attach(&guest) && !m->fmi[0] && !m->fmi[1]);
+    CHECK(!n88_fmi_attach(&guest, false) && !m->fmi[0] && !m->fmi[1]);
     CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE, 15));
-    CHECK(!n88_fmi_attach(&guest) && !m->fmi[0] && !m->fmi[1]);
+    CHECK(!n88_fmi_attach(&guest, false) && !m->fmi[0] && !m->fmi[1]);
     CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE + 1, 15));
-    CHECK(n88_fmi_attach(&guest) && !n88_fmi_attach(&guest));
+    CHECK(n88_fmi_attach(&guest, false) && !n88_fmi_attach(&guest, false));
     for (unsigned i = 0; i < 2; ++i) {
         uint32_t base = S5L8920_FMI_BASE + S5L8920_FMI_STRIDE * i;
         CHECK(m->fmi[i] == &guest.fmi[i] && !m->fmi[i]->enabled && !m->fmi[i]->programmed);
+        CHECK(!m->fmi[i]->ecc_results && !m->fmi[i]->ecc_pending_configured);
         b->write32(b->ctx, base + 0x400, 1);
         b->write32(b->ctx, base + 0x440, 0);
         b->write32(b->ctx, base + 0x010, 0);
@@ -895,6 +927,7 @@ int main(void) {
     CHECK(!test_iop());
     CHECK(!test_sdhc());
     CHECK(!test_fmi());
+    CHECK(!test_fmi_ecc());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
 

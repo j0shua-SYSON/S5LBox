@@ -3243,6 +3243,21 @@ two clock-ready transitions. It next writes `1` to `0x8120080c` on
 the flash controller. Timing inputs are explicit. There is no SD card
 model, command completion, SDIO interrupt or measured clock frequency.
 
+## FMI result and acknowledgement state at kernel entry
+
+`--fmi-ecc` requires `--fmi`. It supplies each controller with its own
+empty result queue and pending latch. Eight words are reserved per
+queue, without an assumption about silicon depth. Pending bits remain
+unknown until acknowledged. A clear makes no results available and an
+empty queue still refuses reads.
+
+During the ordinary disk experiment with SDHC clocks available, the
+IOP clears the first queue, acknowledges mask `0x68` and programs
+`0x64a29` and `0xf00` for the page read. The first command on bank 0
+selects chip 0 and row `0x0fff80`. With no page backing, service stops
+while the request is pending. No data, ready status, correction result
+or ECC interrupt is generated.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use
