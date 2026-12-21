@@ -30,3 +30,8 @@ expect_failure("10B500 kernel" ${args} 1 --seed 1 --empty-config "${unknown}" "$
 expect_failure("Usage" ${args} 1 --chip-b5 --chip-b5 "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --chip-b6 "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --chip-b5 --seed 5 --empty-config "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot --zero-backlight "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --iboot a --iboot b "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --zero-backlight --zero-backlight "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --iboot x --zero-backlight "${unknown}" "${unknown}")

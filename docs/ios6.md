@@ -102,6 +102,27 @@ Adding it to the empty configuration above reaches the backlight
 calibration read at `0x804bb8c6`, physical `0x4110dc9c`, after 163,897,630
 steps.
 
+Two independent inputs cover the next two properties.
+
+- `--zero-backlight` selects zero for the four-byte backlight calibration.
+  This is a possible output of the matching iBoot type-8 panel path. It
+  neither identifies a physical panel nor drives a backlight.
+- `--iboot FILE` accepts the exact 180,224-byte N88 10B500 iBoot payload
+  (SHA-256 `ef527ad3d131cc220c73f9e1dd3ae06acfd4463f3cdb60ac717aadf8f09e031c`).
+  Its product getter points to 20 immutable bytes at offset `0x2a834`.
+  This option copies those bytes to `product/product-id` in guest RAM.
+  It supplies no per-device identity and does not execute iBoot.
+
+Adding only `--zero-backlight` to the B5 example stops on the product
+read at `0x80089764`, physical `0x4110e0c4`, after 169,800,053 steps.
+The following invocation reaches the GPIO driver after 182,680,916 steps.
+Its word read from pin 0 at `0x83000000`, PC `0x807887ba`, still needs
+inherited pin state.
+
+```text
+bootios6 --generic-a8-r3p2 --steps 200000000 --seed 42300 --empty-config --chip-b5 --zero-backlight --iboot iboot.bin kernel.macho devicetree.bin
+```
+
 ## Optional AMC software control component
 
 A standalone AMC r2 component supports the start-address register and its

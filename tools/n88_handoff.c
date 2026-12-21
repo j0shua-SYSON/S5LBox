@@ -155,6 +155,18 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
     memcpy(fw, version, sizeof version);
     put32(reg, PRAM_PA);
     put32(reg + 4, S5L8920_RAM_BASE + S5L8920_RAM_SIZE - PRAM_PA);
+    if (options && options->zero_backlight) {
+        dt_node_t light;
+        if (dt_child(&dt, &root, "backlight", &light) != DT_OK ||
+            !prepare(g, &dt, &light, "display-backlight-calibration", 4)) return false;
+    }
+    if (options && options->has_product_id) {
+        dt_node_t product;
+        if (dt_child(&dt, &root, "product", &product) != DT_OK) return false;
+        uint8_t *id = prepare(g, &dt, &product, "product-id", N88_PRODUCT_ID_SIZE);
+        if (!id) return false;
+        memcpy(id, options->product_id, N88_PRODUCT_ID_SIZE);
+    }
     if (options && options->empty_config) {
         /* Missing SrNm/SwBh records leave the original fields untouched.
          * NVRAM is a freshly formatted bank, not an all-zero buffer. */

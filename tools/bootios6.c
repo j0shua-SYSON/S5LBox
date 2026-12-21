@@ -14,6 +14,8 @@
 
 #define KERNEL_SIZE 11821056u
 #define TREE_SIZE 57856u
+#define IBOOT_SIZE 180224u
+#define PRODUCT_ID_OFFSET 0x2a834u
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
     0xec, 0x47, 0x87, 0xac, 0x01, 0x25, 0x67, 0xf9,
@@ -26,6 +28,13 @@ static const uint8_t tree_hash[IOS3_SHA256_DIGEST_SIZE] = {
     0xa4, 0xd3, 0xf5, 0xd2, 0x99, 0xb8, 0xb9, 0x58,
     0x2b, 0xcb, 0x27, 0x26, 0x22, 0x06, 0x15, 0x2e,
     0xa4, 0x02, 0x9c, 0xa1, 0xa2, 0x57, 0x18, 0xad
+};
+
+static const uint8_t iboot_hash[IOS3_SHA256_DIGEST_SIZE] = {
+    0xef, 0x52, 0x7a, 0xd3, 0xd1, 0x31, 0xcc, 0x22,
+    0x0c, 0x73, 0xf9, 0xe1, 0xdd, 0x3a, 0xe0, 0x6a,
+    0xcf, 0xd4, 0x46, 0x3f, 0x3c, 0xdb, 0x60, 0xac,
+    0x71, 0x7a, 0xad, 0xf8, 0xf0, 0x9e, 0x03, 0x1c
 };
 
 /* Authenticate exactly the bytes we will load, without rereading the files. */
@@ -127,7 +136,8 @@ static int run(n88_handoff_t *g, uint64_t budget) {
     return !strcmp(stop, "step-limit") ? 0 : 3;
 }
 
-static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t *options) {
+static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t *options,
+                          const char **iboot_path) {
     if (argc < 6 || strcmp(argv[1], "--generic-a8-r3p2") || strcmp(argv[2], "--steps") ||
         !decimal(argv[3], UINT64_MAX, steps) || !*steps) return false;
     for (int i = 4; i < argc - 2; ++i) {
@@ -140,6 +150,11 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->empty_config = true;
         } else if (!strcmp(argv[i], "--chip-b5") && !options->chip_b5) {
             options->chip_b5 = true;
+        } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
+            options->zero_backlight = true;
+        } else if (!strcmp(argv[i], "--iboot") && !*iboot_path && i + 1 < argc - 2) {
+            if (!*argv[i + 1] || !strncmp(argv[i + 1], "--", 2)) return false;
+            *iboot_path = argv[++i];
         } else {
             return false;
         }
@@ -150,9 +165,10 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
 int main(int argc, char **argv) {
     uint64_t steps;
     n88_options_t options = {0};
-    if (!parse_options(argc, argv, &steps, &options)) {
+    const char *iboot_path = NULL;
+    if (!parse_options(argc, argv, &steps, &options, &iboot_path)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
-              "kernel.macho devicetree.bin\n"
+              "[--zero-backlight] [--iboot FILE] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -167,6 +183,20 @@ int main(int argc, char **argv) {
         fputs("Expected the original iPhone2,1 10B500 device tree.\n", stderr);
         free(kernel);
         return 2;
+    }
+    if (iboot_path) {
+        /* The product getter at 0x4ff1b520 in this build returns a pointer
+         * to 20 immutable bytes at 0x4ff2a834. No board serial is involved. */
+        uint8_t *iboot = read_image(iboot_path, IBOOT_SIZE, iboot_hash);
+        if (!iboot) {
+            fputs("Expected the original iPhone2,1 10B500 iBoot payload.\n", stderr);
+            free(tree);
+            free(kernel);
+            return 2;
+        }
+        memcpy(options.product_id, iboot + PRODUCT_ID_OFFSET, N88_PRODUCT_ID_SIZE);
+        options.has_product_id = true;
+        free(iboot);
     }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
@@ -185,6 +215,10 @@ int main(int argc, char **argv) {
         puts("No SrNm or SwBh factory records, fresh empty NVRAM variables");
     if (options.chip_b5)
         puts("Selected N88 chip revision B5 (0x15)");
+    if (options.zero_backlight)
+        puts("Selected zero display backlight calibration");
+    if (options.has_product_id)
+        puts("Product ID from verified N88 iBoot payload");
     int result = run(&guest, steps);
     n88_handoff_free(&guest);
     return result;

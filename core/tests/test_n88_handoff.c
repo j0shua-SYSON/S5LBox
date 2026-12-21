@@ -14,7 +14,7 @@
 static n88_handoff_t guest;
 static uint8_t tree[16384];
 static uint32_t serial, behavior, proxy;
-static uint32_t chip, io_rates, usb_hz, audio_hz, vic_off;
+static uint32_t chip, io_rates, usb_hz, audio_hz, vic_off, calibration, product_id;
 static uint32_t used, model, bus_hz, seed_at, unknown, debug, cpu_id, vram, cells_at, pwm, pmu;
 
 static void word(uint32_t v) {
@@ -41,7 +41,7 @@ static void build(void) {
     static const char compatible[] = "N88AP\0iPhone2,1\0AppleARM";
     memset(tree, 0, sizeof tree);
     used = 0;
-    node("device-tree", 3, 6);
+    node("device-tree", 3, 8);
     model = property("model", "iPhone2,1", 10);
     property("compatible", compatible, sizeof compatible);
     serial = property("serial-number", NULL, 32);
@@ -69,6 +69,10 @@ static void build(void) {
     property("reg", NULL, 8);
     node("vram", 1, 0);
     vram = property("reg", NULL, 8);
+    node("backlight", 1, 0);
+    calibration = property("display-backlight-calibration", NULL, 4);
+    node("product", 1, 0);
+    product_id = property("product-id", NULL, N88_PRODUCT_ID_SIZE);
     node("arm-io", 3, 5);
     chip = property("chip-revision", NULL, 4);
     io_rates = property("clock-frequencies", NULL, 128);
@@ -203,6 +207,41 @@ static int test_platform(void) {
     return 0;
 }
 
+static int test_product(void) {
+    n88_options_t options = {.has_product_id = true};
+    for (unsigned i = 0; i < N88_PRODUCT_ID_SIZE; ++i)
+        options.product_id[i] = (uint8_t)(0x40 + i);
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    const arm_bus_t *b = guest.board.cpu.bus;
+    memset(options.product_id, 0, sizeof options.product_id);
+    for (unsigned i = 0; i < N88_PRODUCT_ID_SIZE; ++i) {
+        CHECK(!tree[product_id + i]);
+        CHECK(b->read8(b->ctx, N88_TREE_PA + product_id + i) == 0x40 + i);
+    }
+    b->read32(b->ctx, N88_TREE_PA + calibration);
+    CHECK(guest.blocked_address == N88_TREE_PA + calibration);
+    n88_handoff_free(&guest);
+    options = (n88_options_t){.zero_backlight = true};
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!b->read32(b->ctx, N88_TREE_PA + calibration) && !arm_bus_access_failed(b));
+    b->read8(b->ctx, N88_TREE_PA + product_id);
+    CHECK(guest.blocked_address == N88_TREE_PA + product_id);
+    n88_handoff_free(&guest);
+    tree[calibration] = 4;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    tree[calibration] = 0;
+    options.has_product_id = true;
+    options.product_id[0] = 1;
+    tree[product_id - 4] = N88_PRODUCT_ID_SIZE - 1;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    tree[product_id - 4] = N88_PRODUCT_ID_SIZE;
+    tree[product_id + N88_PRODUCT_ID_SIZE - 1] = 1;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    tree[product_id + N88_PRODUCT_ID_SIZE - 1] = 0;
+    CHECK(!guest.board.ram && !guest.bus.ctx);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -226,6 +265,7 @@ int main(void) {
 
     CHECK(!test_empty_config());
     CHECK(!test_platform());
+    CHECK(!test_product());
     n88_options_t options = {.has_seed = true, .seed = 0xa5c3};
     CHECK(n88_handoff_init(&guest, tree, used, &options));
     const arm_bus_t *b = guest.board.cpu.bus;

@@ -14,6 +14,8 @@
 #define N88_TREE_CAPACITY UINT32_C(0x00010000)
 #define N88_VIDEO_PA      UINT32_C(0x4fe3a000)
 
+#define N88_PRODUCT_ID_SIZE 20u
+
 typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
@@ -25,6 +27,9 @@ typedef struct {
     bool has_seed;
     uint16_t seed;
     bool empty_config;
+    bool zero_backlight;
+    bool has_product_id;
+    uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
 } n88_options_t;
 
