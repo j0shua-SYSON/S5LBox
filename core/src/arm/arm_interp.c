@@ -1644,12 +1644,12 @@ static arm_status_t exec_coprocessor(arm_cpu_t *c, uint32_t pc, uint32_t insn) {
     unsigned cp   = (insn >> 8)  & 0xfu;
 
     /*
-     * CP14 is the debug coprocessor. The kernel probes it during init (reading
-     * DBGDIDR) to decide whether a debug unit is present. Reporting "no debug
-     * hardware" — zeros — is truthful for this emulator and lets the probe
-     * proceed; trapping it would stop a boot over a feature query.
+     * Keep the legacy debug probe behavior local to its original profiles.
+     * No Cortex-A8 CP14 register bank is modeled. Refuse A32 transfers just
+     * as the Thumb decoder does, before publishing a read or losing a write.
      */
     if (cp == 14) {
+        if (c->arch == ARM_ARCH_V7_CORTEX_A8) return ARM_UNDEFINED;
         /* Every CP14 register on this part is privileged-access-only, and with
          * the debug unit absent there is nothing here for a user process at
          * all. Answering zeros to unprivileged code would be inventing a

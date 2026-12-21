@@ -2876,6 +2876,14 @@ reproduces the preceding configuration checkpoint's trace with its archived
 library. These host diagnostics establish neither the N88 CPU configuration
 nor a complete kernel boot. The canonical ECC guard remains unchanged.
 
+Cortex-A8 now stops on unsupported A32 CP14 transfers in the interpreter
+itself. Earlier diagnostics had to guard these transfers separately because
+the shared A32 path could return zero or ignore a privileged write. Both
+the unconfigured and generic r3p2 profiles preserve the current PC, flags
+and destination on refusal. A failed instruction condition still skips the
+transfer. Thumb transfers remain unsupported. The existing ARM1176 and
+Swift behavior is unchanged.
+
 ## Cortex-A8 address translation queries
 
 Privileged current-state `ATS1CPR`, `ATS1CPW`, `ATS1CUR` and `ATS1CUW` now

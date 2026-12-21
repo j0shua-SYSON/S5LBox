@@ -1614,6 +1614,58 @@ static void test_cp15_wfi_uses_only_the_exact_privileged_hook(void) {
     }
 }
 
+static void test_cortex_a8_cp14_boundary(void) {
+    /* The A8 has no modeled debug register bank. Privileged A32 transfers
+     * must stop just like their Thumb equivalents, including Rt=PC. */
+    const uint32_t transfers[] = {
+        0xee101e10u, 0xee001e10u, 0xee111e11u, 0xee011e11u, 0xee10fe10u
+    };
+    const arm_a8_config_t generic = {ARM_A8_R3P2, 32, 32, 256};
+    for (unsigned configured = 0; configured < 2; ++configured) {
+        for (unsigned thumb = 0; thumb < 2; ++thumb) {
+            for (size_t i = 0; i < sizeof transfers / sizeof transfers[0]; ++i) {
+                arm_cpu_t c;
+                CHECK(configured ? arm_reset_cortex_a8(&c, &g_bus, &generic) :
+                      arm_reset_profile(&c, &g_bus, ARM_ARCH_V7_CORTEX_A8), "A8 reset");
+                c.cpsr |= ARM_CPSR_N | ARM_CPSR_C | (thumb ? ARM_CPSR_T : 0u);
+                c.r[1] = 0x12345678u;
+                uint32_t flags = c.cpsr;
+                if (thumb) {
+                    m_w16(NULL, 0, (uint16_t)(transfers[i] >> 16));
+                    m_w16(NULL, 2, (uint16_t)transfers[i]);
+                } else {
+                    m_w32(NULL, 0, transfers[i]);
+                }
+                CHECK(arm_step(&c) == ARM_UNDEFINED && c.r[15] == 0 &&
+                      c.r[1] == 0x12345678u && c.cpsr == flags,
+                      "A8 CP14 transfer %08x configured=%u thumb=%u", transfers[i], configured, thumb);
+            }
+        }
+    }
+    arm_cpu_t c;
+    CHECK(arm_reset_cortex_a8(&c, &g_bus, &generic), "generic A8 reset");
+    c.cpsr = ARM_MODE_USR;
+    m_w32(NULL, 0, transfers[0]);
+    CHECK(arm_step(&c) == ARM_UNDEFINED && !c.r[15], "A8 User read of CP14");
+    CHECK(arm_reset_cortex_a8(&c, &g_bus, &generic), "generic A8 reset");
+    c.cpsr &= ~ARM_CPSR_Z;
+    c.r[1] = 0x12345678u;
+    m_w32(NULL, 0, 0x0e101e10u); /* MRCEQ, condition false */
+    CHECK(arm_step(&c) == ARM_OK && c.r[15] == 4 && c.cycles == 1 &&
+          c.r[1] == 0x12345678u, "A8 CP14 ignored condition");
+    const arm_arch_t original[] = {ARM_ARCH_V6_ARM1176, ARM_ARCH_V7_SWIFT};
+    for (size_t i = 0; i < sizeof original / sizeof original[0]; ++i) {
+        CHECK(arm_reset_profile(&c, &g_bus, original[i]), "legacy reset");
+        c.r[1] = 0x12345678u;
+        m_w32(NULL, 0, transfers[0]);
+        CHECK(arm_step(&c) == ARM_OK && c.r[15] == 4 && c.r[1] == 0,
+              "A8 CP14 policy changed legacy reads");
+        m_w32(NULL, 4, transfers[1]);
+        CHECK(arm_step(&c) == ARM_OK && c.r[15] == 8,
+              "A8 CP14 policy changed legacy writes");
+    }
+}
+
 static void test_cortex_a8_cp15_selector_boundary(void) {
     /* These are the backed data-register coordinates in DDI0344K table3-3.
      * A legal selector does not by itself prove all of its control bits. */
@@ -13400,6 +13452,7 @@ int main(void) {
     test_cp15_ttbcr_masks_only_reserved_bits();
     test_cp15_cache_op_is_accepted();
     test_cp15_wfi_uses_only_the_exact_privileged_hook();
+    test_cortex_a8_cp14_boundary();
     test_cortex_a8_cp15_selector_boundary();
     test_cortex_a8_generic_configuration();
     test_thumb_plain_immediates();
