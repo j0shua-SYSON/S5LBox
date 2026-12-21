@@ -11,6 +11,10 @@
 #define PRAM_PA UINT32_C(0x4fffc000)
 #define PAGE_SIZE_BYTES 4096u
 
+static uint32_t get32(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
 static void put32(uint8_t *p, uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8u * i));
 }
@@ -286,6 +290,23 @@ static bool configure_gpio(s5l8920_t *board, const n88_gpio_t *gpio) {
     return true;
 }
 
+static bool configure_dart(s5l8920_t *board, const n88_dart_inputs_t *inputs) {
+    for (unsigned bank = 0; bank < S5L8920_DART_COUNT; ++bank) {
+        s5l8920_dart_t *d = &board->dart[bank];
+        const uint8_t *p = inputs->bank[bank];
+        uint32_t mask = get32(p + 12);
+        if (mask >> S5L8920_DART_SEGMENTS ||
+            !s5l8920_dart_configure(d, get32(p), get32(p + 4), get32(p + 8))) return false;
+        for (unsigned i = 0; i < S5L8920_DART_SEGMENTS; ++i) {
+            uint32_t sample = get32(p + 16 + 4 * i);
+            if (mask & (1u << i)) {
+                if (!s5l8920_dart_table_input(d, i, sample)) return false;
+            } else if (sample) return false;
+        }
+    }
+    return true;
+}
+
 bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                       const n88_options_t *options) {
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
@@ -302,6 +323,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
+        (options && options->dart && !configure_dart(&g->board, options->dart)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;

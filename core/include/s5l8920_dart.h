@@ -16,7 +16,8 @@
 typedef struct {
     uint32_t initial_config, initial_command, initial_table_port;
     uint32_t config, segment[S5L8920_DART_SEGMENTS];
-    uint16_t programmed;
+    uint32_t table_port, table_input[S5L8920_DART_SEGMENTS];
+    uint16_t programmed, table_input_mask;
     bool configured, command_readable, table_port_readable;
 } s5l8920_dart_t;
 
@@ -28,6 +29,12 @@ bool s5l8920_dart_configure(s5l8920_dart_t *d, uint32_t config,
                            uint32_t command, uint32_t table_port);
 void s5l8920_dart_reset(s5l8920_dart_t *d);
 
+/* External observation of port 08 if the first write selecting the segment
+ * installs a valid entry. Supply before any segment is programmed.
+ * The upper nibble must match the initial observation. Reads never supply
+ * translation data. Each reset rearms the original inputs. */
+bool s5l8920_dart_table_input(s5l8920_dart_t *d, unsigned index, uint32_t value);
+
 /* Aligned word offsets. Config0c retains the original driver's fields0..6/31,
  * preserving supplied opaque bits. Table port08 programs one segment: address
  * bits12..27, selector8..11, valid0, preserving the observed upper nibble.
@@ -35,9 +42,10 @@ void s5l8920_dart_reset(s5l8920_dart_t *d);
  * the functional walker is uncached, so there is no stale translation to retain.
  * No cache topology, completion delay or DMA completion is inferred.
  *
- * A write INVALIDATES the corresponding command/table-port read observation.
- * Post-write readback, indexed data04, status10, miss counter14 and other
- * commands remain refused: the driver alone does not establish their values.
+ * A write invalidates the corresponding command/table-port observation.
+ * Only a separately supplied table input can make the new port readable.
+ * It expires on the next accepted register write. Post-command readback,
+ * indexed data04, status10, miss counter14 and other commands remain refused.
  * No last-written command is silently presented as hardware readback. Config
  * RMW retains its programmed value. Rejections preserve state/output. */
 bool s5l8920_dart_read(const s5l8920_dart_t *d, uint32_t offset, uint32_t *value);

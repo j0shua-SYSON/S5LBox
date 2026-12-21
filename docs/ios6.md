@@ -1650,38 +1650,56 @@ encoding, counters, interrupt delivery and peripheral DMA clients remain
 unimplemented. The observed `0x702` flush command has no cache work in this
 uncached model; no cache topology or completion timing is claimed.
 
-Initial config and command-window observations must be supplied explicitly;
-there are no power-on defaults. Initial config must disable translation.
-Config reads retain the programmed fields. Writes to the command or table
-window invalidate that window's read observation: subsequent reads remain
-guarded because their values are not established. In particular, the model
-does not return a last-written command as guessed readback. Indexed data,
-error status, miss counts and unsupported commands also remain guarded.
-Functional reset restores supplied initial observations and invalidates every
-segment; free/init discards them. The two banks are independent.
+Initial config, command and table-port observations are explicit inputs.
+The initial config must disable translation. Writes to either window
+invalidate its read observation. The command port remains guarded after
+a flush. The table entry always comes from the guest write. Indexed data,
+status and miss counts remain guarded.
 
-The original complete initializer passed 54 cases with production writes and
-config reads, using fifteen explicitly supplied post-write table-port
-observations per case. These observations are a private fixture input, not
-production behavior. Four direct-bus original-code cases verify the cold
-config-read stop and the next unknown table-port read after one segment write.
-Twenty-one original map/dummy-page/unmap cases produce entries that the
-production walker translates and then refuses after unmapping. These block
-fixtures use explicit objects/registers; they do not execute IOKit allocation.
-Host tests cover every device page, both banks, boundaries and rejected state.
-This adds functional translation, not a completed DART driver or boot.
+`s5l8920_dart_table_input` associates an external sample with the first
+write selecting a segment after reset. Only a valid entry can expose it.
+Invalidation or a repeat write cannot reuse the sample. The next accepted
+register write retires the observation. The upper nibble must agree with
+the initial port input, as required by this model of the original driver's
+read-modify-write sequence. A sample cannot supply a mapping, enable
+translation or complete a flush. Reset discards the segment entries and
+rearms the supplied inputs. Free/init discards all observations.
 
-The strict host suite passes 80 tests and the shipping configuration passes
-75. The existing prepared-kernel trace and all three bootloader validation
-traces are unchanged. With no supplied DART observations, the farther
-prepared-kernel diagnostic still stops after 216,561,265 instructions on the
-config read at `0xbfe0000c`; its checked failure now identifies unavailable
-register state. That diagnostic retains unmeasured GPIO/clock/handoff inputs
-and is not a complete bootloader-to-kernel execution.
-Supplying three explicit, unmeasured zero initial observations for each DART
-allows the original initializer to program its first segment. It then stops
-29 instructions later, at `0x808b0e7c`, on the unknown post-write table-port
-read at `0xbfe00008`. No such initial values are production defaults.
+The original initializer at `0x808b0e44` passed 54 cases with 21 board
+reads and 21 writes each. Each case supplies independent observations for
+the 15 intermediate table reads. The original code discards the low 28
+bits and preserves the upper nibble. On the direct board bus, both banks
+return in 241 steps with all observations present. In 32 cases with
+unavailable inputs, execution stops before the dependent write. These
+method tests use explicit caller objects. Twenty-one original mapping,
+dummy-page and unmap cases exercise the page walker separately.
+
+### DART inputs for the N88 host runner
+
+`--dart-inputs FILE` takes exactly 160 bytes. Each 80-byte record holds
+20 little-endian 32-bit words. The first record is for `0xbfe00000`, the
+second for `0xbff00000`.
+
+| Word | Input |
+| --- | --- |
+| 0 | Initial config at offset 12 with bit 31 clear |
+| 1 | Initial command observation at offset 0 |
+| 2 | Initial table-port observation at offset 8 |
+| 3 | Mask with bit *i* set for each supplied segment, bits 16–31 clear |
+| 4–19 | Table-port samples for segments 0–15, zero storage when absent |
+
+Without the file, the preceding clock setup run stops on the first DART
+config read. With only the three initial words per bank, the guest
+programs one segment and stops at `0x808b0e7c` on the first unavailable
+table read from `0xbfe00008` after 216,560,797 steps. The command is
+never echoed as readback.
+
+Two test files with different initial words and table observations for
+segments 0–14 let the kernel program all sixteen segments of each bank.
+Both runs stop at PC `0x8061caa6` after 226,951,186 steps, writing
+`0x002041b8` to SPI0 at `0x82000004`. The observations are unmeasured.
+These tests establish guest programming only. Silicon readback, cache
+behavior and DMA through the configured tables remain unverified.
 
 ## DRAM controller configuration
 

@@ -291,6 +291,43 @@ static int test_gpio(void) {
     return 0;
 }
 
+static int test_dart(void) {
+    n88_dart_inputs_t dart = {0};
+    const n88_options_t options = {.dart = &dart};
+    dart.bank[0][0] = 0x70;
+    dart.bank[0][4] = 0xa5;
+    dart.bank[0][8] = 0x7b;
+    dart.bank[1][11] = 0xc0;
+    dart.bank[1][13] = 0x80;
+    dart.bank[1][76] = 0x12;
+    dart.bank[1][79] = 0xc4;
+    CHECK(n88_handoff_init(&guest, tree, used, &options));
+    memset(&dart, 0, sizeof dart);
+    arm_bus_t *b = &guest.bus;
+    uint32_t first = S5L8920_DART_BASE, second = first + S5L8920_DART_STRIDE;
+    CHECK(b->read32(b->ctx, first) == 0xa5 && b->read32(b->ctx, first + 12) == 0x70);
+    CHECK(b->read32(b->ctx, first + 8) == 0x7b && b->read32(b->ctx, second + 8) == 0xc0000000);
+    b->write32(b->ctx, second + 8, 0xc0001f01);
+    CHECK(!arm_bus_access_failed(b) && b->read32(b->ctx, second + 8) == 0xc4000012);
+    CHECK(guest.board.dart[1].segment[15] == 0x1001 && !guest.board.dart[0].programmed);
+    b->write32(b->ctx, first + 8, 0x1f01);
+    b->read32(b->ctx, first + 8);
+    CHECK(guest.board.bus_failure.reason == S5L8920_BUS_REGISTER_REFUSED);
+    n88_handoff_free(&guest);
+    const unsigned bad[] = {3, 14, 15, 16, 79};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        dart.bank[1][bad[i]] = 0x80;
+        CHECK(!n88_handoff_init(&guest, tree, used, &options));
+        CHECK(!guest.board.ram && !guest.bus.ctx && !guest.board.dart[0].configured);
+        dart.bank[1][bad[i]] = 0;
+    }
+    dart.bank[1][12] = 1;
+    dart.bank[1][19] = 0x10;
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram && !guest.bus.ctx);
+    return 0;
+}
+
 int main(void) {
     build();
     CHECK(!n88_handoff_init(NULL, tree, used, NULL));
@@ -316,6 +353,7 @@ int main(void) {
     CHECK(!test_platform());
     CHECK(!test_product());
     CHECK(!test_gpio());
+    CHECK(!test_dart());
 
     /* The CLI validates the complete LLB before the isolated call.
      * An immediate return in a synthetic unit case cannot provide clocks. */

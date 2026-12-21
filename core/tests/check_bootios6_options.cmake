@@ -42,3 +42,6 @@ expect_failure("10B500 kernel" ${args} 1 --gpio-levels x --iboot z "${unknown}" 
 expect_failure("Usage" ${args} 1 --llb-clocks "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --llb-clocks a --llb-clocks b "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --llb-clocks x "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --dart-inputs "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --dart-inputs x --dart-inputs y "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --dart-inputs x "${unknown}" "${unknown}")

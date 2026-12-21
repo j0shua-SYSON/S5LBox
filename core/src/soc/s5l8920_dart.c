@@ -18,9 +18,21 @@ bool s5l8920_dart_configure(s5l8920_dart_t *d, uint32_t config,
 void s5l8920_dart_reset(s5l8920_dart_t *d) {
     if (!d) return;
     d->config=d->initial_config;
+    d->table_port=d->initial_table_port;
     memset(d->segment,0,sizeof d->segment);
     d->programmed=0u;
     d->command_readable=d->table_port_readable=d->configured;
+}
+
+bool s5l8920_dart_table_input(s5l8920_dart_t *d, unsigned index, uint32_t value) {
+    if (!d || !d->configured || index>=S5L8920_DART_SEGMENTS ||
+        ((value^d->initial_table_port)&0xf0000000u)) return false;
+    uint16_t bit=(uint16_t)(1u<<index);
+    if (d->table_input_mask&bit) return d->table_input[index]==value;
+    if (d->programmed) return false;
+    d->table_input[index]=value;
+    d->table_input_mask|=bit;
+    return true;
 }
 
 bool s5l8920_dart_read(const s5l8920_dart_t *d, uint32_t offset, uint32_t *value) {
@@ -31,7 +43,7 @@ bool s5l8920_dart_read(const s5l8920_dart_t *d, uint32_t offset, uint32_t *value
         *value=d->initial_command; return true;
     case 8u:
         if (!d->table_port_readable) return false;
-        *value=d->initial_table_port; return true;
+        *value=d->table_port; return true;
     case 12u: *value=d->config; return true;
     default: return false;
     }
@@ -46,20 +58,24 @@ bool s5l8920_dart_write(s5l8920_dart_t *d, uint32_t offset, uint32_t value) {
         /* All translations walk current RAM; flushing has no cache work.
          * Command-port readback after submission has not been established. */
         d->command_readable=false;
+        if (d->programmed) d->table_port_readable=false;
         return true;
     case 8u: {
         if ((d->config&0x80000000u) || (value&0xfeu) ||
             ((value^d->initial_table_port)&0xf0000000u) ||
             (!(value&1u) && (value&0x0ffff000u))) return false;
         unsigned index=(value>>8)&15u;
+        uint16_t bit=(uint16_t)(1u<<index);
+        d->table_port_readable=(value&1u) && !(d->programmed&bit) && (d->table_input_mask&bit);
+        if (d->table_port_readable) d->table_port=d->table_input[index];
         d->segment[index]=value&0x0ffff001u;
-        d->programmed|=(uint16_t)(1u<<index);
-        d->table_port_readable=false;
+        d->programmed|=bit;
         return true;
     }
     case 12u:
         if (((value^d->config)&~0x8000007fu) ||
             ((value&0x80000000u) && (value&0x7fu)!=0x70u)) return false;
+        if (d->programmed) d->table_port_readable=false;
         d->config=value;
         return true;
     default: return false;

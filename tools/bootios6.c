@@ -22,6 +22,7 @@ typedef struct {
     const char *iboot;
     const char *gpio_levels;
     const char *llb;
+    const char *dart;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -180,6 +181,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             if (!strcmp(argv[i], "--iboot")) path = &paths->iboot;
             else if (!strcmp(argv[i], "--gpio-levels")) path = &paths->gpio_levels;
             else if (!strcmp(argv[i], "--llb-clocks")) path = &paths->llb;
+            else if (!strcmp(argv[i], "--dart-inputs")) path = &paths->dart;
             else return false;
             if (*path || i + 1 >= argc - 2 || !*argv[i + 1] ||
                 !strncmp(argv[i + 1], "--", 2)) return false;
@@ -196,7 +198,7 @@ int main(int argc, char **argv) {
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
-              "[--llb-clocks FILE] kernel.macho devicetree.bin\n"
+              "[--llb-clocks FILE] [--dart-inputs FILE] kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -253,6 +255,20 @@ int main(int argc, char **argv) {
         }
         options.llb = llb;
     }
+    n88_dart_inputs_t dart;
+    if (paths.dart) {
+        uint8_t *bytes = read_exact(paths.dart, sizeof dart.bank);
+        if (!bytes) {
+            fputs("Expected N88 DART inputs for both banks.\n", stderr);
+            free(llb);
+            free(tree);
+            free(kernel);
+            return 2;
+        }
+        memcpy(dart.bank, bytes, sizeof dart.bank);
+        free(bytes);
+        options.dart = &dart;
+    }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  load_kernel(&guest, kernel);
@@ -281,7 +297,16 @@ int main(int argc, char **argv) {
         printf("LLB setup %u instructions, mode 0 and refresh %u instructions, "
                "%u PLL reads, 24 MHz, 32 reference cycles to settle, zero initial gates\n",
                guest.clocks.steps, guest.clocks.mode_steps, guest.clocks.pll_reads);
+    if (options.dart)
+        printf("External DART observations, table input masks %04x/%04x\n",
+               (unsigned)guest.board.dart[0].table_input_mask,
+               (unsigned)guest.board.dart[1].table_input_mask);
     int result = run(&guest, steps);
+    if (options.dart) {
+        for (unsigned i = 0; i < S5L8920_DART_COUNT; ++i)
+            printf("DART%u segments=%04x config=%08" PRIx32 "\n", i,
+                   (unsigned)guest.board.dart[i].programmed, guest.board.dart[i].config);
+    }
     n88_handoff_free(&guest);
     return result;
 }

@@ -32,6 +32,13 @@ typedef struct {
     uint8_t levels[S5L8920_GPIO_PIN_COUNT];
 } n88_gpio_t;
 
+/* Two banks. Each has four little-endian header words (initial config,
+ * command and table-port observations, presence mask), then one optional
+ * table-port sample per segment. Omitted samples must have zero storage. */
+typedef struct {
+    uint8_t bank[S5L8920_DART_COUNT][4u * (4u + S5L8920_DART_SEGMENTS)];
+} n88_dart_inputs_t;
+
 typedef struct {
     bool has_seed;
     uint16_t seed;
@@ -42,6 +49,7 @@ typedef struct {
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
     const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
     const uint8_t *llb; /* Verified N88_LLB_SIZE bytes for the optional clock routine. */
+    const n88_dart_inputs_t *dart; /* Borrowed only during preparation. */
 } n88_options_t;
 
 /* Prepare an empty board for the N88 boot ABI using the generic A8 r3p2

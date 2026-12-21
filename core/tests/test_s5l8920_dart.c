@@ -61,6 +61,53 @@ static void configuration(void) {
     CHECK(d.config==0x1234560fu && !d.programmed && !d.segment[3] &&
           d.command_readable && d.table_port_readable,"reset discards mappings and restores supplied observations");
 }
+static void table_inputs(void) {
+    s5l8920_dart_t d={0};uint32_t value;
+    const uint32_t initial=0xb1234567u, sample=0xbff739dcu;
+    CHECK(!s5l8920_dart_table_input(NULL,0,sample) &&
+          !s5l8920_dart_table_input(&d,0,sample),"table input before initial observations");
+    CHECK(s5l8920_dart_configure(&d,0,0,initial),"table inputs configuration");
+    s5l8920_dart_t before=d;
+    CHECK(!s5l8920_dart_table_input(&d,16,sample) &&
+          !s5l8920_dart_table_input(&d,UINT32_MAX,sample) &&
+          !s5l8920_dart_table_input(&d,1,sample^0x10000000u) &&
+          !memcmp(&d,&before,sizeof d),"invalid index or changed upper nibble");
+    for(unsigned i=0;i<16;i++) {
+        if(i!=6) CHECK(s5l8920_dart_table_input(&d,i,sample+i),"configure table input");
+    }
+    CHECK(s5l8920_dart_read(&d,8,&value) && value==initial,"input changed initial read");
+    for(unsigned n=0;n<16;n++) {
+        unsigned i=(n*7u+3u)&15u;
+        CHECK(s5l8920_dart_write(&d,8,0xb0234001u|(i<<8)) &&
+              d.segment[i]==0x234001u,"input influenced segment entry");
+        before=d;
+        CHECK(s5l8920_dart_table_input(&d,3,sample+3) &&
+              !s5l8920_dart_table_input(&d,3,sample) &&
+              !s5l8920_dart_table_input(&d,6,sample+6) &&
+              !memcmp(&before,&d,sizeof d),"table inputs changed after programming");
+        rejected_write(&d,8,0xb00000ffu);
+        if(i==6) rejected_read(&d,8);
+        else CHECK(s5l8920_dart_read(&d,8,&value) && value==sample+i &&
+                   s5l8920_dart_read(&d,8,&value) && value==sample+i &&
+                   !memcmp(&before,&d,sizeof d),"sample not selected by segment");
+    }
+    CHECK(d.programmed==0xffffu && !d.config,"samples activated translation");
+    CHECK(s5l8920_dart_write(&d,8,0xb0234001u),"repeat segment");
+    rejected_read(&d,8);
+    s5l8920_dart_reset(&d);
+    CHECK(s5l8920_dart_write(&d,8,0xb0000000u),"invalidate segment");
+    rejected_read(&d,8);
+    CHECK(s5l8920_dart_write(&d,8,0xb0000001u),"reprogram invalidated segment");
+    rejected_read(&d,8);
+    for(unsigned cmd=0;cmd<2u;cmd++) {
+        s5l8920_dart_reset(&d);
+        CHECK(s5l8920_dart_read(&d,8,&value) && value==initial &&
+              s5l8920_dart_write(&d,8,0xb0000001u) &&
+              s5l8920_dart_read(&d,8,&value) && value==sample,"reset did not rearm input");
+        CHECK(s5l8920_dart_write(&d,cmd?0u:12u,cmd?0x702u:0x70u),"new command or config");
+        rejected_read(&d,8);
+    }
+}
 static void page_walk(void) {
     s5l8920_dart_t d={0};uint32_t va=S5L8920_DART_DVA_BASE;
     expect_translation(&d,va,4,S5L8920_RAM_SIZE,S5L8920_DART_UNCONFIGURED,0);
@@ -166,7 +213,7 @@ static void board(void) {
 }
 int main(void) {
     if(!s5l8920_init(&m)) return 1;
-    configuration();page_walk();board();s5l8920_free(&m);
+    configuration();table_inputs();page_walk();board();s5l8920_free(&m);
     CHECK(!m.dart[0].configured && !m.dart[1].configured,"free invalidates external observations");
     printf("s5l8920_dart: %u passed, %u failed\n",passed,failed);
     return failed?1:0;
