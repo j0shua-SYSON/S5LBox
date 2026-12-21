@@ -508,6 +508,77 @@ extern BOOL CFPreferencesAppSynchronize(id);
 - (BOOL)isExecuting;
 - (BOOL)isMainThread;
 @end
+@interface NSCondition : NSObject
+- (void)setName:(id)name;
+- (id)name;
+- (void)lock;
+- (void)unlock;
+- (void)wait;
+- (BOOL)waitUntilDate:(id)limit;
+- (void)signal;
+- (void)broadcast;
+@end
+@interface ConditionProbe : NSObject {
+@public NSCondition *gate; unsigned entered, permits, finished;
+}
+- (void)worker:(id)unused;
+@end
+@implementation ConditionProbe
+- (void)worker:(id)unused {
+    (void)unused;
+    [gate lock];
+    entered++;
+    while (!permits) [gate wait];
+    permits--; finished++;
+    [gate unlock];
+}
+@end
+static unsigned condition_smoke(void) {
+    unsigned failures=0;
+    ConditionProbe *probe=[[ConditionProbe alloc] init];
+    NSCondition *gate=probe->gate=[[NSCondition alloc] init];
+    NSMutableString *name=[@"door" mutableCopy];
+    [gate setName:name]; [name setString:@"changed"]; [name release];
+    failures += ![[gate name] isEqualToString:@"door"];
+    [gate lock];
+    [gate signal]; // Signals are not sticky.
+    failures += [gate waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.003]];
+    [gate unlock];
+    NSThread *workers[2];
+    for (unsigned i=0;i<2;i++) {
+        workers[i]=[[NSThread alloc] initWithTarget:probe selector:@selector(worker:) object:0];
+        [workers[i] start];
+    }
+    for (unsigned i=0;i<1000;i++) {
+        [gate lock]; unsigned ready=probe->entered; [gate unlock];
+        if (ready==2) break;
+        [NSThread sleepForTimeInterval:0.001];
+    }
+    [gate lock];
+    failures += probe->entered!=2 || probe->finished!=0;
+    probe->permits=1;
+    [gate signal];
+    [gate unlock];
+    for (unsigned i=0;i<1000;i++) {
+        [gate lock]; unsigned count=probe->finished; [gate unlock];
+        if (count) break;
+        [NSThread sleepForTimeInterval:0.001];
+    }
+    [gate lock];
+    failures += probe->finished!=1;
+    probe->permits=2;
+    [gate broadcast];
+    [gate unlock];
+    for (unsigned j=0;j<2;j++) {
+        for (unsigned i=0;i<1000 && ![workers[j] isFinished];i++) [NSThread sleepForTimeInterval:0.001];
+        failures += ![workers[j] isFinished];
+        [workers[j] release];
+    }
+    [gate lock]; failures += probe->finished!=2; [gate unlock];
+    [gate release]; [probe release];
+    printf("S5LBOX-HLE-CONDITIONS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static id observedMainThread,observedWorkerThread;
 static volatile unsigned threadIdentityFailures;
 @interface ThreadIdentityProbe : NSObject
@@ -4563,7 +4634,7 @@ static unsigned foundation_compat_smoke(void) {
     failures += [[basicCopy toValue] longValue]!=2 || [[basicCopy byValue] longValue]!=3;
     failures += ![[basicCopy keyPath] isEqualToString:@"opacity"];
     [basicCopy release]; failures += [from retainCount]!=1; [from release];
-    return failures+screenFailures+kvc_smoke()+sort_smoke()+toolbar_smoke()+redraw_smoke()+transaction_smoke()+archive_smoke()+passive_view_smoke()+toolbar_archive_smoke()+geometry_dictionary_smoke()+progress_view_smoke()+cell_background_smoke()+scanner_string_smoke()+binary_heap_smoke()+thread_identity_smoke()+thread_dispatch_smoke()+png_export_smoke()+file_manager_lifetime_smoke()+text_shadow_smoke()+control_lifetime_smoke()+view_order_smoke();
+    return failures+screenFailures+kvc_smoke()+sort_smoke()+toolbar_smoke()+redraw_smoke()+transaction_smoke()+archive_smoke()+passive_view_smoke()+toolbar_archive_smoke()+geometry_dictionary_smoke()+progress_view_smoke()+cell_background_smoke()+scanner_string_smoke()+binary_heap_smoke()+thread_identity_smoke()+condition_smoke()+thread_dispatch_smoke()+png_export_smoke()+file_manager_lifetime_smoke()+text_shadow_smoke()+control_lifetime_smoke()+view_order_smoke();
 }
 
 int main(int argc,char **argv) {

@@ -175,7 +175,7 @@ fn pthread_cond_timedwait_relative_np(
     wait(env, cond, mutex, Some(deadline))
 }
 
-fn wait(
+pub(crate) fn wait(
     env: &mut Environment,
     cond: MutPtr<pthread_cond_t>,
     mutex: MutPtr<pthread_mutex_t>,

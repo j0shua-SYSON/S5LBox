@@ -33,7 +33,6 @@ macro_rules! type_ids {
             $(export_c_func!($function()),)+
         ];
     };
-    (CFReadStreamGetTypeID, "NSInputStream", 20),
 }
 
 fn CFBooleanGetTypeID(_env: &mut Environment) -> CFTypeID {
@@ -59,6 +58,7 @@ type_ids! {
     (CFUUIDGetTypeID, "_touchHLE_CFUUID", 17),
     (CFErrorGetTypeID, "NSError", 18),
     (CFBinaryHeapGetTypeID, "_touchHLE_CFBinaryHeap", 19),
+    (CFReadStreamGetTypeID, "NSInputStream", 20),
 }
 
 fn CFGetTypeID(env: &mut Environment, object: CFTypeRef) -> CFTypeID {

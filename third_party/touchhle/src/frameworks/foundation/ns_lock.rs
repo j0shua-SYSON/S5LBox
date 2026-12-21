@@ -13,15 +13,17 @@ use crate::environment::MutexType::PTHREAD_MUTEX_RECURSIVE;
 use crate::environment::{MutexId, PTHREAD_MUTEX_DEFAULT};
 use crate::frameworks::foundation::NSInteger;
 use crate::libc::pthread::cond::{
-    pthread_cond_broadcast, pthread_cond_destroy, pthread_cond_init, pthread_cond_t,
-    pthread_cond_wait,
+    pthread_cond_broadcast, pthread_cond_destroy, pthread_cond_init, pthread_cond_signal,
+    pthread_cond_t, pthread_cond_wait, wait as wait_for_condition, CondDeadline,
 };
 use crate::libc::pthread::mutex::{
     pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_t,
     pthread_mutex_trylock, pthread_mutex_unlock,
 };
 use crate::mem::{guest_size_of, ConstPtr, MutPtr};
-use crate::objc::{id, msg, nil, objc_classes, release, ClassExports, HostObject};
+use crate::objc::{id, msg, nil, objc_classes, release, ClassExports, HostObject, NSZonePtr};
+use crate::Environment;
+use std::time::{Duration, SystemTime};
 
 struct NSLockHostObject {
     mutex_id: MutexId,
@@ -37,6 +39,43 @@ struct NSConditionLockHostObject {
     name: id,
 }
 impl HostObject for NSConditionLockHostObject {}
+
+fn allocate_condition(env: &mut Environment, class: id) -> id {
+    let mutex = env.mem.alloc(guest_size_of::<pthread_mutex_t>()).cast();
+    let cond = env.mem.alloc(guest_size_of::<pthread_cond_t>()).cast();
+    pthread_mutex_init(env, mutex, ConstPtr::null());
+    pthread_cond_init(env, cond, ConstPtr::null());
+    let host = NSConditionLockHostObject {
+        mutex,
+        cond,
+        condition: 0,
+        name: nil,
+    };
+    env.objc.alloc_object(class, Box::new(host), &mut env.mem)
+}
+
+fn destroy_condition(env: &mut Environment, this: id) {
+    let &NSConditionLockHostObject {
+        mutex, cond, name, ..
+    } = env.objc.borrow(this);
+    release(env, name);
+    pthread_cond_destroy(env, cond);
+    pthread_mutex_destroy(env, mutex);
+    env.mem.free(mutex.cast());
+    env.mem.free(cond.cast());
+    env.objc.dealloc_object(this, &mut env.mem);
+}
+
+fn condition_deadline(env: &mut Environment, date: id) -> Option<CondDeadline> {
+    if date == nil {
+        return None;
+    }
+    let unix: f64 = msg![env; date timeIntervalSince1970];
+    let duration = Duration::try_from_secs_f64(unix.max(0.0)).ok()?;
+    SystemTime::UNIX_EPOCH
+        .checked_add(duration)
+        .map(CondDeadline::Absolute)
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -148,17 +187,48 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @end
 
+@implementation NSCondition: NSObject
+
++ (id)allocWithZone:(NSZonePtr)_zone { allocate_condition(env,this) }
+
+- (())lock {
+    let mutex=env.objc.borrow::<NSConditionLockHostObject>(this).mutex;
+    pthread_mutex_lock(env,mutex);
+}
+- (())unlock {
+    let mutex=env.objc.borrow::<NSConditionLockHostObject>(this).mutex;
+    pthread_mutex_unlock(env,mutex);
+}
+- (())wait {
+    let &NSConditionLockHostObject {mutex,cond,..}=env.objc.borrow(this);
+    pthread_cond_wait(env,cond,mutex);
+}
+- (bool)waitUntilDate:(id)limit {
+    let Some(deadline)=condition_deadline(env,limit) else {return false;};
+    let &NSConditionLockHostObject {mutex,cond,..}=env.objc.borrow(this);
+    wait_for_condition(env,cond,mutex,Some(deadline))==0
+}
+- (())signal {
+    let cond=env.objc.borrow::<NSConditionLockHostObject>(this).cond;
+    pthread_cond_signal(env,cond);
+}
+- (())broadcast {
+    let cond=env.objc.borrow::<NSConditionLockHostObject>(this).cond;
+    pthread_cond_broadcast(env,cond);
+}
+- (id)name { env.objc.borrow::<NSConditionLockHostObject>(this).name }
+- (())setName:(id)name {
+    let copy:id=msg![env; name copy];
+    let old=std::mem::replace(&mut env.objc.borrow_mut::<NSConditionLockHostObject>(this).name,copy);
+    release(env,old);
+}
+- (())dealloc { destroy_condition(env,this); }
+
+@end
+
 @implementation NSConditionLock: NSObject
 
-+ (id)alloc {
-    log_dbg!("[NSConditionLock alloc]");
-    let mutex = env.mem.alloc(guest_size_of::<pthread_mutex_t>()).cast();
-    let cond = env.mem.alloc(guest_size_of::<pthread_cond_t>()).cast();
-    pthread_mutex_init(env, mutex, ConstPtr::null());
-    pthread_cond_init(env, cond, ConstPtr::null());
-    let host_object = NSConditionLockHostObject { mutex, cond, condition: 0, name: nil };
-    env.objc.alloc_object(this, Box::new(host_object), &mut env.mem)
-}
++ (id)allocWithZone:(NSZonePtr)_zone { allocate_condition(env,this) }
 
 - (id)initWithCondition:(NSInteger)condition {
     env.objc.borrow_mut::<NSConditionLockHostObject>(this).condition = condition;
@@ -227,16 +297,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow::<NSConditionLockHostObject>(this).name
 }
 
-- (())dealloc {
-    log_dbg!("[(NSConditionLock *){:?} dealloc]", this);
-    release(env, env.objc.borrow::<NSConditionLockHostObject>(this).name);
-    let &NSConditionLockHostObject { mutex, cond, .. } = env.objc.borrow(this);
-    pthread_cond_destroy(env, cond);
-    pthread_mutex_destroy(env, mutex);
-    env.mem.free(mutex.cast());
-    env.mem.free(cond.cast());
-    env.objc.dealloc_object(this, &mut env.mem)
-}
+- (())dealloc { destroy_condition(env,this); }
 
 @end
 
