@@ -1339,7 +1339,7 @@ bool s5l8920_pmu_events_service(s5l8920_t *m,uint64_t sequence) {
         value=e->masks>>(8u*offset);
     } else return false;
     uint8_t bytes[4];
-    for (unsigned n=0;n<length;n++) bytes[n]=(uint8_t)(value>>(8u*n));
+    for (unsigned n=0;n<sizeof bytes;n++) bytes[n]=(uint8_t)(value>>(8u*n));
     if (!s5l8920_i2c_complete(m,0u,sequence,true,bytes,length)) return false;
     if (consume) { e->pending&=~consume;pmu_events_refresh(m); }
     return true;
