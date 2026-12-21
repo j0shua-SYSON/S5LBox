@@ -3006,6 +3006,24 @@ a read of TIMEOUT at `0x8900000c` after 278,138,210 steps. The register
 is unavailable until an initial observation is supplied. There is no
 panel attached or visible image at this stage.
 
+### Passive controller inputs for the display snapshot
+
+`--dsim-readback FILE` requires `--iboot-dsim`. Supply 34 little-endian
+32-bit words. The first word contains a presence mask. The second selects
+the enabled PLL timer view (0 unknown, 1 reload, 2 remaining). The last
+32 words are indexed by register offset divided by four. Fields without
+a presence bit must be zero and stay unavailable. The controller rejects
+mask bits outside `0xffe4f008` and reserved values, including unsupported
+MEMACCHR power settings. A file cannot override status, PLL readiness,
+interrupt sources or the configuration written by iBoot.
+
+One test uses the full allowed mask, timer view 1, TIMEOUT `0x00ffffff`,
+INTMSK `0xb337ffff`, MEMACCHR `0x4040` and explicit zeros for the other
+passive words. With the configuration above, the kernel reads 32 words
+and reaches the guarded LCD panel ID at `0x4110bc9c` from `0x8093f860`
+after 280,222,200 steps. These inputs describe an unmeasured scenario.
+The panel ID remains unavailable.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

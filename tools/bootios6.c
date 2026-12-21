@@ -22,6 +22,7 @@ typedef struct {
     const char *gpio_levels;
     const char *llb;
     const char *dart;
+    const char *readback;
     bool spi0, dsim;
 } input_paths_t;
 
@@ -193,6 +194,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             else if (!strcmp(argv[i], "--gpio-levels")) path = &paths->gpio_levels;
             else if (!strcmp(argv[i], "--llb-clocks")) path = &paths->llb;
             else if (!strcmp(argv[i], "--dart-inputs")) path = &paths->dart;
+            else if (!strcmp(argv[i], "--dsim-readback")) path = &paths->readback;
             else return false;
             if (*path || i + 1 >= argc - 2 || !*argv[i + 1] ||
                 !strncmp(argv[i + 1], "--", 2)) return false;
@@ -202,6 +204,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
     return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            (!paths->dsim || (paths->iboot && paths->llb)) &&
+           (!paths->readback || paths->dsim) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
 
@@ -213,7 +216,8 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE] [--dart-inputs FILE] [--spi0-sst] "
-              "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim] kernel.macho devicetree.bin\n"
+              "[--i2c0-sensors] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE]] "
+              "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
         return 2;
@@ -287,6 +291,21 @@ int main(int argc, char **argv) {
         free(bytes);
         options.dart = &dart;
     }
+    n88_dsim_inputs_t readback;
+    if (paths.readback) {
+        uint8_t *bytes = read_exact(paths.readback, sizeof readback.bytes);
+        if (!bytes) {
+            fputs("Expected N88 DSIM readback inputs.\n", stderr);
+            free(llb);
+            free(iboot);
+            free(tree);
+            free(kernel);
+            return 2;
+        }
+        memcpy(readback.bytes, bytes, sizeof readback.bytes);
+        free(bytes);
+        options.readback = &readback;
+    }
     static n88_handoff_t guest;
     bool ready = n88_handoff_init(&guest, tree, TREE_SIZE, &options) &&
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
@@ -330,6 +349,10 @@ int main(int argc, char **argv) {
         printf("iBoot DSIM body %u instructions, %u delays, %u controller writes, "
                "explicit idle state and 24 MHz clocks\n",
                guest.display.steps, guest.display.delays, guest.display.writes);
+    if (paths.readback) {
+        const s5l8920_dsim_readback_input_t *r = &guest.display.controller.readback_initial;
+        printf("DSIM passive inputs %08" PRIx32 ", PLL timer view %u\n", r->known, (unsigned)r->timer);
+    }
     int result = run(&guest, steps);
     if (options.sensors) {
         const s5l8920_i2c_t *bus = &guest.board.i2c[0];

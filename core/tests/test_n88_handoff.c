@@ -477,6 +477,47 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_dsim_inputs(void) {
+    n88_dsim_inputs_t data = {0};
+    n88_options_t options = {.readback = &data};
+    CHECK(!n88_handoff_init(&guest, tree, used, &options));
+    CHECK(!guest.board.ram);
+    s5l8920_dsim_t d = {0};
+    const s5l8920_dsim_input_t input = {
+        {24000000, 0x0010010f, 0xffff, 0, UINT32_MAX}, 3, 2, 5, 7, 24000
+    };
+    CHECK(!n88_display_readback(&d, &data));
+    CHECK(s5l8920_dsim_configure(&d, &input));
+    CHECK(!n88_display_readback(NULL, &data) && !n88_display_readback(&d, NULL));
+    data.bytes[0] = 1;
+    CHECK(!n88_display_readback(&d, &data));
+    data.bytes[0] = 8;
+    data.bytes[7] = 1;
+    CHECK(!n88_display_readback(&d, &data));
+    data.bytes[7] = 0;
+    data.bytes[4] = 2;
+    data.bytes[20] = 0x34;
+    data.bytes[21] = 0xab;
+    data.bytes[22] = 0x56;
+    data.bytes[23] = 1;
+    CHECK(!n88_display_readback(&d, &data));
+    data.bytes[23] = 0;
+    data.bytes[135] = 0x91;
+    CHECK(!n88_display_readback(&d, &data));
+    CHECK(!d.readback_configured);
+    data.bytes[3] = 0x80;
+    CHECK(n88_display_readback(&d, &data));
+    uint32_t value;
+    CHECK(d.readback_initial.timer == S5L8920_DSIM_TIMER_REMAINING);
+    CHECK(s5l8920_dsim_read(&d, 12, &value) && value == 0x56ab34);
+    CHECK(s5l8920_dsim_read(&d, 124, &value) && value == 0x91000000);
+    CHECK(!s5l8920_dsim_read(&d, 120, &value));
+    data.bytes[20] = 0;
+    CHECK(!n88_display_readback(&d, &data));
+    CHECK(s5l8920_dsim_read(&d, 12, &value) && value == 0x56ab34);
+    return 0;
+}
+
 static int test_display_guards(void) {
     static const uint8_t empty[N88_IBOOT_SIZE];
     const n88_options_t options = {.display_iboot = empty};
@@ -486,8 +527,8 @@ static int test_display_guards(void) {
     CHECK(n88_handoff_init(&guest, tree, used, NULL));
     CHECK(!guest.board.dsim && !guest.display.controller.configured);
     CHECK(s5l8920_clock_gate_configure(&guest.board, S5L8920_DSIM_GATE, 0));
-    CHECK(!n88_display_init(&guest.display, &guest.board, NULL, &config));
-    CHECK(!n88_display_init(&guest.display, &guest.board, empty, &config));
+    CHECK(!n88_display_init(&guest.display, &guest.board, NULL, &config, NULL));
+    CHECK(!n88_display_init(&guest.display, &guest.board, empty, &config, NULL));
     CHECK(!guest.board.cpu.cycles && !guest.board.timebase_ticks && !guest.display.steps);
     CHECK(!guest.board.bus_failure.reason);
     n88_handoff_free(&guest);
@@ -567,6 +608,7 @@ int main(void) {
     CHECK(!test_spi0());
     CHECK(!test_sensors());
     CHECK(!test_display_guards());
+    CHECK(!test_dsim_inputs());
     CHECK(!test_nor_banks());
 
     /* The CLI validates the complete LLB before the isolated call.

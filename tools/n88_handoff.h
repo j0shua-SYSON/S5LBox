@@ -59,6 +59,7 @@ typedef struct {
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
     const n88_gpio_t *gpio; /* Borrowed only during handoff preparation. */
+    const n88_dsim_inputs_t *readback; /* Optional DSIM observations. */
     const uint8_t *display_iboot; /* Optional verified N88_IBOOT_SIZE image. */
     const uint8_t *llb; /* Verified N88_LLB_SIZE bytes for the optional clock routine. */
     const n88_dart_inputs_t *dart; /* Borrowed only during preparation. */

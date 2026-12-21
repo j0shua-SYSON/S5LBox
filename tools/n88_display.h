@@ -15,10 +15,19 @@ typedef struct {
     unsigned steps, delays, writes;
 } n88_display_t;
 
+/* Little-endian presence mask, timer view and 32 register words.
+ * Only passive observations are accepted by the controller. */
+typedef struct {
+    uint8_t bytes[34 * 4];
+} n88_dsim_inputs_t;
+
+bool n88_display_readback(s5l8920_dsim_t *controller, const n88_dsim_inputs_t *inputs);
+
 /* Borrow a verified N88_IBOOT_SIZE image for this call only. On failure
  * discard the fresh board and display together. Both must remain at fixed
  * addresses for the lifetime of the board. */
 bool n88_display_init(n88_display_t *display, s5l8920_t *board,
-                      const uint8_t *iboot, const arm_a8_config_t *config);
+                      const uint8_t *iboot, const arm_a8_config_t *config,
+                      const n88_dsim_inputs_t *inputs);
 
 #endif

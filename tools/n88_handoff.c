@@ -344,8 +344,9 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         (options && options->dart && !configure_dart(&g->board, options->dart)) ||
         (options && options->sensors && !configure_sensors(g)) ||
+        (options && options->readback && !options->display_iboot) ||
         (options && options->display_iboot &&
-         !n88_display_init(&g->display, &g->board, options->display_iboot, &a8)) ||
+         !n88_display_init(&g->display, &g->board, options->display_iboot, &a8, options->readback)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;

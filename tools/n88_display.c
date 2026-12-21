@@ -44,15 +44,18 @@ static bool failed(void *context) {
     return c->refused || arm_bus_access_failed(&c->board->bus);
 }
 
+static uint32_t little_endian(const uint8_t *p, unsigned n) {
+    uint32_t value = 0;
+    for (unsigned i = 0; i < n; ++i) value |= (uint32_t)p[i] << (8 * i);
+    return value;
+}
+
 static uint32_t read_value(void *context, uint32_t address, unsigned n) {
     display_call_t *c = context;
     if (failed(c)) return 0;
     if (code(address, n) || within(address, PANEL_TABLE, 64, n) ||
         within(address, IMAGE + 0x97ec, 8, n)) {
-        const uint8_t *p = c->image + (address - IMAGE);
-        uint32_t value = 0;
-        for (unsigned i = 0; i < n; ++i) value |= (uint32_t)p[i] << (8 * i);
-        return value;
+        return little_endian(c->image + (address - IMAGE), n);
     }
     if (n == 4 && !(address & 3)) {
         if (within(address, STACK - 384, sizeof c->stack, n)) {
@@ -144,8 +147,22 @@ static bool initialize(display_call_t *c, arm_cpu_t *cpu, const arm_bus_t *bus,
     return !cpu->r[0] && cpu->r[13] == STACK + 28 && c->ready && c->delays == 2;
 }
 
+bool n88_display_readback(s5l8920_dsim_t *controller, const n88_dsim_inputs_t *inputs) {
+    if (!controller || !inputs) return false;
+    const uint8_t *p = inputs->bytes;
+    uint32_t timer = little_endian(p + 4, 4);
+    if (timer > S5L8920_DSIM_TIMER_REMAINING) return false;
+    s5l8920_dsim_readback_input_t r = {
+        .known = little_endian(p, 4),
+        .timer = (s5l8920_dsim_timer_readback_t)timer
+    };
+    for (unsigned i = 0; i < 32; ++i) r.word[i] = little_endian(p + 8 + i * 4, 4);
+    return s5l8920_dsim_configure_readback(controller, &r);
+}
+
 bool n88_display_init(n88_display_t *display, s5l8920_t *board,
-                      const uint8_t *iboot, const arm_a8_config_t *config) {
+                      const uint8_t *iboot, const arm_a8_config_t *config,
+                      const n88_dsim_inputs_t *inputs) {
     if (!display || !board || !board->ram || board->dsim || board->timebase_ticks ||
         !board->clock_gate[S5L8920_DSIM_GATE].configured || !iboot || !config) return false;
     /* Explicit idle/reset and settling assumptions for this experiment.
@@ -154,6 +171,7 @@ bool n88_display_init(n88_display_t *display, s5l8920_t *board,
         {24000000, 0x0010010f, 0xffff, 0, UINT32_MAX}, 3, 2, 5, 7, 24000
     };
     if (!s5l8920_dsim_configure(&display->controller, &input) ||
+        (inputs && !n88_display_readback(&display->controller, inputs)) ||
         !s5l8920_dsim_attach(board, &display->controller)) return false;
     display_call_t call = {.board = board, .image = iboot};
     arm_bus_t bus = {

@@ -61,3 +61,8 @@ expect_failure("Usage" ${args} 1 --iboot-dsim --iboot a "${unknown}" "${unknown}
 expect_failure("Usage" ${args} 1 --iboot-dsim --llb-clocks b "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --iboot-dsim --iboot a --llb-clocks b --iboot-dsim "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --iboot-dsim --llb-clocks b --iboot a "${unknown}" "${unknown}")
+set(dsim_args --iboot-dsim --llb-clocks b --iboot a)
+expect_failure("Usage" ${args} 1 --dsim-readback f "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${dsim_args} --dsim-readback f --dsim-readback f "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${dsim_args} --dsim-readback "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --dsim-readback f ${dsim_args} "${unknown}" "${unknown}")
