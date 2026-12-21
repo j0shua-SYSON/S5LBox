@@ -153,6 +153,9 @@ fn reflow(env: &mut Environment, scroll: id) {
     let mut offset: CGPoint = msg![env; scroll contentOffset];
     offset.y = offset.y.min((size.height - bounds.size.height).max(0.0));
     () = msg![env; scroll setContentOffset:offset];
+    // A new document can be laid out over an already displayed blank page
+    // without moving the viewport. Redraw even when the offset is unchanged.
+    () = msg![env; scroll setNeedsDisplay];
 }
 
 fn layout(env: &mut Environment, this: id) {

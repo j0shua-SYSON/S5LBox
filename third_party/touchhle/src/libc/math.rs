@@ -440,6 +440,9 @@ fn rint(env: &mut Environment, arg: f64) -> f64 {
         _ => unimplemented!(),
     }
 }
+fn rintf(env: &mut Environment, arg: f32) -> f32 {
+    rint(env, arg.into()) as f32
+}
 fn lrint(env: &mut Environment, arg: f64) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
@@ -613,6 +616,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(modf(_, _)),
     export_c_func!(modff(_, _)),
     export_c_func!(rint(_)),
+    export_c_func!(rintf(_)),
     export_c_func!(lrint(_)),
     export_c_func!(lrintf(_)),
     // Rounding direction

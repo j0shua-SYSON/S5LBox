@@ -142,6 +142,27 @@ pub(super) fn CFNumberGetValue(
     }
 }
 
+fn CFNumberGetType(env: &mut Environment, num: CFNumberRef) -> CFNumberType {
+    crate::frameworks::foundation::ns_value::number_storage_type(env, num)
+}
+
+fn CFNumberGetByteSize(env: &mut Environment, num: CFNumberRef) -> CFIndex {
+    match CFNumberGetType(env, num) {
+        kCFNumberSInt8Type => 1,
+        kCFNumberSInt16Type => 2,
+        kCFNumberSInt32Type | kCFNumberFloat32Type => 4,
+        kCFNumberSInt64Type | kCFNumberFloat64Type => 8,
+        _ => unreachable!(),
+    }
+}
+
+fn CFNumberIsFloatType(env: &mut Environment, num: CFNumberRef) -> bool {
+    matches!(
+        CFNumberGetType(env, num),
+        kCFNumberFloat32Type | kCFNumberFloat64Type
+    )
+}
+
 fn CFNumberCompare(
     env: &mut Environment,
     num1: CFNumberRef,
@@ -177,6 +198,9 @@ pub const CONSTANTS: ConstantExports = &[
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFNumberCreate(_, _, _)),
+    export_c_func!(CFNumberGetType(_)),
+    export_c_func!(CFNumberGetByteSize(_)),
+    export_c_func!(CFNumberIsFloatType(_)),
     export_c_func!(CFNumberGetValue(_, _, _)),
     export_c_func!(CFNumberCompare(_, _, _)),
     export_c_func!(CFBooleanGetValue(_)),

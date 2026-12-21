@@ -31,6 +31,159 @@ const ALL_SPECIFIERS: [u8; 25] = [
 const INTEGER_SPECIFIERS: [u8; 6] = *b"diouxX";
 const FLOAT_SPECIFIERS: [u8; 3] = *b"feg";
 
+#[derive(Copy, Clone)]
+enum Field {
+    Number(i32),
+    Star(Option<usize>),
+}
+
+struct Conversion {
+    position: Option<usize>,
+    prepend_sign: bool,
+    pad_char: char,
+    left_justified: bool,
+    width: Field,
+    precision: Option<Field>,
+    length_modifier: Option<&'static str>,
+    specifier: u8,
+}
+
+fn decimal(byte: &impl Fn(GuestUSize) -> u8, i: &mut GuestUSize) -> i32 {
+    let mut value = 0i32;
+    while let c @ b'0'..=b'9' = byte(*i) {
+        value = value.saturating_mul(10).saturating_add((c - b'0') as i32);
+        *i += 1;
+    }
+    value
+}
+
+fn position(byte: &impl Fn(GuestUSize) -> u8, i: &mut GuestUSize) -> Option<usize> {
+    let mut end = *i;
+    let n = decimal(byte, &mut end);
+    if n > 0 && byte(end) == b'$' {
+        *i = end + 1;
+        Some(n as usize)
+    } else {
+        None
+    }
+}
+
+fn conversion(byte: &impl Fn(GuestUSize) -> u8, i: &mut GuestUSize) -> Conversion {
+    let field = |i: &mut GuestUSize| {
+        if byte(*i) == b'*' {
+            *i += 1;
+            Field::Star(position(byte, i))
+        } else {
+            Field::Number(decimal(byte, i))
+        }
+    };
+    let position = position(byte, i);
+    let mut prepend_sign = false;
+    let mut left_justified = false;
+    let mut pad_char = ' ';
+    loop {
+        match byte(*i) {
+            b'+' => prepend_sign = true,
+            b'0' => pad_char = '0',
+            b'-' => left_justified = true,
+            b'#' => {} // Alternative form is not yet implemented.
+            _ => break,
+        }
+        *i += 1;
+    }
+    let width = field(i);
+    let precision = if byte(*i) == b'.' {
+        *i += 1;
+        Some(field(i))
+    } else {
+        None
+    };
+    let length_modifier = match byte(*i) {
+        c @ (b'h' | b'l') => {
+            *i += 1;
+            let repeated = byte(*i) == c;
+            *i += repeated as GuestUSize;
+            Some(match (c, repeated) {
+                (b'h', true) => "hh",
+                (b'h', false) => "h",
+                (_, true) => "ll",
+                (_, false) => "l",
+            })
+        }
+        b'q' | b'j' => {
+            *i += 1;
+            Some("ll")
+        }
+        b't' | b'z' => {
+            *i += 1;
+            Some("l")
+        }
+        b'L' => {
+            *i += 1;
+            None
+        }
+        _ => None,
+    };
+    let specifier = byte(*i);
+    *i += 1;
+    Conversion {
+        position,
+        prepend_sign,
+        pad_char,
+        left_justified,
+        width,
+        precision,
+        length_modifier,
+        specifier,
+    }
+}
+
+// Localized strings can reorder or reuse values. An argument index is not
+// a word offset: doubles and 64-bit integers occupy two ARM argument words.
+// Compute the layout only for numbered formats, without consuming arguments.
+fn numbered_arguments(byte: &impl Fn(GuestUSize) -> u8, mut cursor: VaList) -> Option<Vec<VaList>> {
+    let mut sizes = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while byte(i) != 0 {
+        i += 1;
+        if byte(i - 1) != b'%' {
+            continue;
+        }
+        let spec = conversion(byte, &mut i);
+        if spec.specifier == b'%' {
+            continue;
+        }
+        if !ALL_SPECIFIERS.contains(&spec.specifier) {
+            return None;
+        }
+        let wide = b"aAeEfFgG".contains(&spec.specifier)
+            || (spec.length_modifier == Some("ll") && INTEGER_SPECIFIERS.contains(&spec.specifier));
+        let mut record = |n, words| {
+            let old = sizes.insert(n, words);
+            if old.is_some_and(|size| size != words) {
+                None
+            } else {
+                Some(())
+            }
+        };
+        record(spec.position?, if wide { 2 } else { 1 })?;
+        for field in [Some(spec.width), spec.precision] {
+            if let Some(Field::Star(n)) = field {
+                record(n?, 1)?;
+            }
+        }
+    }
+    let mut cursors = Vec::with_capacity(sizes.len());
+    for (position, words) in sizes {
+        if position != cursors.len() + 1 {
+            return None;
+        }
+        cursors.push(cursor);
+        cursor = cursor.skipping_words(words);
+    }
+    Some(cursors)
+}
+
 /// String formatting implementation for `printf` and `NSLog` function families.
 ///
 /// `NS_LOG` is [true] for the `NSLog` format string type, or [false] for the
@@ -41,11 +194,13 @@ const FLOAT_SPECIFIERS: [u8; 3] = *b"feg";
 pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
     env: &mut Environment,
     get_format_char: F,
-    mut args: VaList,
+    initial: VaList,
 ) -> Vec<u8> {
     let mut res = Vec::<u8>::new();
 
     let mut format_char_idx = 0;
+    let mut numbered = None;
+    let mut sequential = initial;
 
     loop {
         let c = get_format_char(&env.mem, format_char_idx);
@@ -59,121 +214,66 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
             continue;
         }
 
-        let prepend_sign = if get_format_char(&env.mem, format_char_idx) == b'+' {
-            format_char_idx += 1;
-            true
-        } else {
-            false
-        };
-
-        if get_format_char(&env.mem, format_char_idx) == b'#' {
-            // Alternative form handling
-            format_char_idx += 1;
-            // TODO: other specifiers
-            assert!(get_format_char(&env.mem, format_char_idx) == b'.');
-            // TODO: other cases
-            assert!(get_format_char(&env.mem, format_char_idx + 2) == b'd');
+        let byte = |i| get_format_char(&env.mem, i);
+        let Conversion {
+            position,
+            prepend_sign,
+            pad_char,
+            mut left_justified,
+            width,
+            precision,
+            length_modifier,
+            specifier,
+        } = conversion(&byte, &mut format_char_idx);
+        if specifier == 0 {
+            break;
         }
-
-        let pad_char = if get_format_char(&env.mem, format_char_idx) == b'0' {
-            format_char_idx += 1;
-            '0'
-        } else {
-            ' '
-        };
-
-        let left_justified = if get_format_char(&env.mem, format_char_idx) == b'-' {
-            format_char_idx += 1;
-            true
-        } else {
-            false
-        };
-        let pad_width = if get_format_char(&env.mem, format_char_idx) == b'*' {
-            let pad_width = args.next::<i32>(env);
-            format_char_idx += 1;
-            pad_width
-        } else {
-            let mut pad_width: i32 = 0;
-            while let c @ b'0'..=b'9' = get_format_char(&env.mem, format_char_idx) {
-                pad_width = pad_width * 10 + (c - b'0') as i32;
-                format_char_idx += 1;
-            }
-            pad_width
-        };
-        assert!(pad_width >= 0); // TODO: Implement right-padding
-
-        let precision = if get_format_char(&env.mem, format_char_idx) == b'.' {
-            format_char_idx += 1;
-            let precision = if get_format_char(&env.mem, format_char_idx) == b'*' {
-                let precision = args.next::<i32>(env);
-                assert!(precision >= 0); // TODO: ignore negative
-                format_char_idx += 1;
-                precision as usize
-            } else {
-                let mut precision = 0;
-                while let c @ b'0'..=b'9' = get_format_char(&env.mem, format_char_idx) {
-                    precision = precision * 10 + (c - b'0') as usize;
-                    format_char_idx += 1;
-                }
-                precision
-            };
-            Some(precision)
-        } else {
-            None
-        };
-
-        let length_modifier = match get_format_char(&env.mem, format_char_idx) {
-            b'h' => {
-                format_char_idx += 1;
-                if get_format_char(&env.mem, format_char_idx) == b'h' {
-                    format_char_idx += 1;
-                    Some("hh")
-                } else {
-                    Some("h")
-                }
-            }
-            b'l' => {
-                format_char_idx += 1;
-                if get_format_char(&env.mem, format_char_idx) == b'l' {
-                    format_char_idx += 1;
-                    Some("ll")
-                } else {
-                    Some("l")
-                }
-            }
-            // q seems to be an equivalent of 'll'
-            // https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Strings/Articles/formatSpecifiers.html#//apple_ref/doc/uid/TP40004265-SW1
-            b'q' => {
-                format_char_idx += 1;
-                Some("ll")
-            }
-            b'j' | b'z' | b't' | b'L' => unimplemented!(),
-            _ => None,
-        };
-
-        let specifier = get_format_char(&env.mem, format_char_idx);
-        format_char_idx += 1;
-
         if !ALL_SPECIFIERS.contains(&specifier) {
-            // According to `printf` specs, this behaviour is undefined.
-            // But as seen on both macOS and iOS, the '%' just got skipped.
-            // Also, we need to back-track 1 position
+            // Keep the original unknown character, skipping the percent.
             format_char_idx -= 1;
             continue;
-        }
-
-        if specifier == b'\0' {
-            // Apparently, errno is not set in this case (tested on macOS),
-            // thus we treat this situation as a normal
-            // and just stop the formatting.
-            assert_eq!(b'%', get_format_char(&env.mem, format_char_idx - 2));
-            log!("printf_inner encountered '%' at the end of format string, ignoring.");
-            break;
         }
         if specifier == b'%' {
             res.push(b'%');
             continue;
         }
+        if position.is_some() && numbered.is_none() {
+            numbered = numbered_arguments(&byte, initial);
+        }
+        // Never guess the offset of a missing or inconsistently typed argument.
+        if position.is_some() != numbered.is_some() {
+            break;
+        }
+        let mut field_value = |field| -> Option<i32> {
+            match field {
+                Field::Number(value) => Some(value),
+                Field::Star(None) if numbered.is_none() => Some(sequential.next(env)),
+                Field::Star(Some(n)) => Some(numbered.as_ref()?.get(n - 1)?.to_owned().next(env)),
+                _ => None,
+            }
+        };
+        let Some(mut pad_width) = field_value(width) else {
+            break;
+        };
+        if pad_width < 0 {
+            left_justified = true;
+            pad_width = pad_width.saturating_abs();
+        }
+        let precision = match precision {
+            Some(field) => {
+                let Some(p) = field_value(field) else { break };
+                usize::try_from(p).ok()
+            }
+            None => None,
+        };
+        // Use a copy of the numbered cursor to allow repeated references.
+        let mut indexed;
+        let args = if let Some(n) = position {
+            indexed = numbered.as_ref().unwrap()[n - 1];
+            &mut indexed
+        } else {
+            &mut sequential
+        };
 
         if precision.is_some() {
             assert!(
@@ -321,7 +421,10 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
                 assert!(length_modifier.is_none());
                 let object: id = args.next(env);
                 // TODO: use localized description if available?
+                // A guest description method can clobber arguments in r0-r3.
+                let regs = *env.cpu.regs();
                 let description: id = msg![env; object description];
+                env.cpu.regs_mut().copy_from_slice(&regs);
                 if description != nil {
                     // TODO: avoid copy
                     // TODO: what if the description isn't valid UTF-16?

@@ -606,6 +606,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+/// The concrete value stored by NSNumber, independent of the typedef used by
+/// the caller. CFNumberGetType returns a canonical type for this storage.
+pub(crate) fn number_storage_type(env: &Environment, this: id) -> CFNumberType {
+    use NSNumberHostObject::*;
+    match env.objc.borrow::<NSNumberHostObject>(this) {
+        Bool(_) | Char(_) => kCFNumberSInt8Type,
+        Short(_) | UnsignedShort(_) => kCFNumberSInt16Type,
+        Int(_) | UnsignedInt(_) => kCFNumberSInt32Type,
+        LongLong(_) | UnsignedLongLong(_) => kCFNumberSInt64Type,
+        Float(_) => kCFNumberFloat32Type,
+        Double(_) => kCFNumberFloat64Type,
+    }
+}
+
 pub fn is_conversion_lossless(env: &Environment, this: id, type_: CFNumberType) -> bool {
     let num = env.objc.borrow::<NSNumberHostObject>(this);
     // Comparing a rounded integer to a double via NSNumber equality loses

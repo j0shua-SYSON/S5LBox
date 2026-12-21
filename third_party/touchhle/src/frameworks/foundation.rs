@@ -33,6 +33,7 @@ pub mod ns_file_manager;
 pub mod ns_garbage_collector;
 pub mod ns_index_path;
 pub mod ns_invocation;
+pub(crate) mod ns_key_value_observing;
 pub mod ns_keyed_archiver;
 pub mod ns_keyed_unarchiver;
 pub mod ns_locale;
@@ -116,6 +117,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_error::CONSTANTS,
         ns_exception::CONSTANTS,
         ns_file_manager::CONSTANTS,
+        ns_key_value_observing::CONSTANTS,
         ns_keyed_unarchiver::CONSTANTS,
         ns_locale::CONSTANTS,
         ns_run_loop::CONSTANTS,

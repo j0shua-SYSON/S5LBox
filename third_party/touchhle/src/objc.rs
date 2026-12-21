@@ -106,6 +106,7 @@ pub struct ObjC {
     /// Stable opaque handles identify the defining class and selector, even
     /// after the implementation is replaced or exchanged.
     method_handles: HashMap<(Class, SEL), ConstVoidPtr>,
+    pub(crate) observations: crate::frameworks::foundation::ns_key_value_observing::State,
 }
 
 impl ObjC {
@@ -119,6 +120,7 @@ impl ObjC {
             message_type_info: None,
             host_method_trampolines: HashMap::new(),
             method_handles: HashMap::new(),
+            observations: Default::default(),
         }
     }
 }

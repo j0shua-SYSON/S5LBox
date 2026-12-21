@@ -435,6 +435,13 @@ pub struct VaList {
     stack_pointer: ConstVoidPtr,
 }
 impl VaList {
+    /// Address an already parsed argument without reading any intervening
+    /// values. The word cursor spans r0-r3 and the guest stack.
+    pub(crate) fn skipping_words(mut self, count: usize) -> Self {
+        self.reg_offset += count;
+        self
+    }
+
     /// Get the next argument, like C's `va_arg()`. Be careful as the type may
     /// be inferred from the call-site if you don't specify it explicitly.
     pub fn next<T: GuestArg>(&mut self, env: &mut Environment) -> T {

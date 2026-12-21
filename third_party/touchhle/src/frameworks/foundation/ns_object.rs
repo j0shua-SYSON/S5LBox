@@ -14,6 +14,7 @@
 //!
 //! See also: [crate::objc], especially the `objects` module.
 
+use super::ns_key_value_observing as observing;
 use super::ns_string::{from_rust_string, to_rust_string};
 use super::{NSTimeInterval, NSUInteger};
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
@@ -50,6 +51,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (Class)self { this }
++ (bool)automaticallyNotifiesObserversForKey:(id)_key { true }
 + (Class)class {
     this
 }
@@ -267,7 +269,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         for name in [format!("_{name}"), format!("_is{capitalized}"), name.clone(), format!("is{capitalized}")] {
             if let Some((address, encoding)) = env.objc.object_lookup_typed_ivar(&env.mem, this, &name) {
                 let encoding = env.mem.cstr_at_utf8(encoding).unwrap().to_owned();
+                let observed = to_rust_string(env, key).into_owned();
+                observing::begin(env, this, &observed, true);
                 set_key_value(env, this, key, value, None, address, Some(&encoding), None);
+                observing::end(env, this, &observed);
                 return;
             }
         }
@@ -320,11 +325,28 @@ forUndefinedKey:(id)key { // NSString*
         env.objc.debug_all_class_ivars_as_strings(class).join(", "));
 }
 
-- (())willChangeValueForKey:(id)_key { // NSString *
-    log_once!("TODO: NSObject willChangeValueForKey:");
+- (())addObserver:(id)observer forKeyPath:(id)path options:(NSUInteger)options context:(MutVoidPtr)context {
+    observing::add(env, this, observer, path, options, context);
 }
-- (())didChangeValueForKey:(id)_key { // NSString *
-    log_once!("TODO: NSObject didChangeValueForKey:");
+
+- (())removeObserver:(id)observer forKeyPath:(id)path {
+    let path = to_rust_string(env, path);
+    env.objc.observations.remove(this, observer, &path, None);
+}
+
+- (())removeObserver:(id)observer forKeyPath:(id)path context:(MutVoidPtr)context {
+    let path = to_rust_string(env, path);
+    env.objc.observations.remove(this, observer, &path, Some(context));
+}
+
+- (())willChangeValueForKey:(id)key {
+    let key = to_rust_string(env, key);
+    observing::begin(env, this, &key, false);
+}
+
+- (())didChangeValueForKey:(id)key {
+    let key = to_rust_string(env, key);
+    observing::end(env, this, &key);
 }
 
 - (bool)respondsToSelector:(SEL)selector {

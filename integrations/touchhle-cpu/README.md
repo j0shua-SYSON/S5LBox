@@ -218,10 +218,12 @@ dependencies and deduplicates aliases before running library initializers.
 The same fixture initializes the bundled C++ runtime and exercises its
 allocation/deallocation entry points.
 
-The user-supplied Geekbench 2.2.8 test reaches nib loading after the ARMv6
-selection fix, on both the desktop test runtime and the iPhone. It then stops
-at the unimplemented `UINavigationBar` class. This is not a supported app;
-the test establishes progress past the original CPU fault, not compatibility.
+Geekbench 2.2.8 completed a full benchmark on the test iPhone in the offline
+profile on build `b0714bec`. The run took about 19 minutes. The results page
+was initially blank. Scrolling revealed the score and details, and Back
+returned to the main screen. The document view now requests a redraw even
+when the scroll position is unchanged. An ARMv6 test checks the first paint
+without a scroll. The older fallback tests above predate this work.
 
 Presentation ABI 2 brackets each native GLES borrow with a host graphics gate.
 Context creation, destruction and frame presentation use the same gate. On

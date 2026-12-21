@@ -28,6 +28,7 @@ pub const EEXIST: i32 = 17;
 pub const ENOTDIR: i32 = 20;
 pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
+pub const ENOSPC: i32 = 28;
 pub const ESPIPE: i32 = 29;
 pub const EROFS: i32 = 30;
 pub const ERANGE: i32 = 34;
@@ -126,6 +127,7 @@ fn strerror(env: &mut Environment, err_num: i32) -> ConstPtr<u8> {
             ENOTDIR => "Not a directory",
             EISDIR => "Is a directory",
             EINVAL => "Invalid argument",
+            ENOSPC => "No space left on device",
             ERANGE => "Result too large",
             ENAMETOOLONG => "File name too long",
             ESPIPE => "Illegal seek",

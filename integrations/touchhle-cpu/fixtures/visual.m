@@ -252,6 +252,7 @@ static unsigned methods_smoke(void) {
 - (CGPoint)CGPointValue;
 @end
 @interface NSString : NSObject
++ (id)stringWithFormat:(id)format, ...;
 + (id)stringWithContentsOfURL:(id)url;
 - (id)initWithContentsOfURL:(id)url;
 - (id)initWithContentsOfURL:(id)url encoding:(unsigned)encoding error:(id *)error;
@@ -673,6 +674,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)insertSublayer:(id)layer above:(id)sibling;
 - (void)insertSublayer:(id)layer below:(id)sibling;
 - (void)displayIfNeeded;
+- (BOOL)needsDisplay;
 - (void)setNeedsDisplayInRect:(CGRect)rect;
 - (void)addAnimation:(id)animation forKey:(id)key;
 - (void)removeAnimationForKey:(id)key;
@@ -3115,6 +3117,11 @@ static unsigned binary_heap_smoke(void) {
 static unsigned document_smoke(void) {
     unsigned failures=0;
     UIWebView *web=[[UIWebView alloc] initWithFrame:(CGRect){{0,0},{240,60}}];
+    // Load a report after the initial blank view has already been drawn.
+    // Neither the viewport nor its offset changes during the load.
+    CALayer *page=[[web scrollView] layer];
+    [page displayIfNeeded];
+    failures += [page needsDisplay];
     DocumentProbe *probe=[[DocumentProbe alloc] init];
     [web setDelegate:probe];
     [web loadHTMLString:@"<h1>Results</h1><table><tr><th>Task</th><th>Score</th></tr>"
@@ -3124,7 +3131,9 @@ static unsigned document_smoke(void) {
     failures += !scroll || [scroll superview]!=web || ![scroll clipsToBounds];
     float tall=[scroll contentSize].height;
     failures += tall<=100 || [scroll contentSize].width!=240;
+    failures += ![page needsDisplay];
     [[scroll layer] displayIfNeeded];
+    failures += [page needsDisplay];
     [scroll setContentOffset:(CGPoint){0,37}];
     [[scroll layer] displayIfNeeded];
     failures += [scroll bounds].origin.y!=37;
@@ -3670,8 +3679,21 @@ extern int SecItemCopyMatching(id query,id *result);
 extern int SecItemAdd(id attributes,id *result);
 extern int SecItemUpdate(id query,id attributes);
 extern int SecItemDelete(id query);
+extern int inet_pton(int,const char *,void *);
+extern const char *inet_ntop(int,const void *,char *,unsigned);
+extern unsigned inet_addr(const char *);
 static unsigned system_symbol_smoke(void) {
     unsigned failures=0;
+    unsigned char address[16]={42};
+    char text[46]="unchanged";
+    failures += inet_pton(2,"offline.invalid",address)!=0 || address[0]!=42;
+    failures += inet_addr("offline.invalid")!=~0u;
+    failures += inet_pton(2,"192.0.2.33",address)!=1 || address[0]!=192 || address[3]!=33;
+    failures += inet_ntop(2,address,text,4)!=0 || strcmp(text,"unchanged");
+    failures += inet_ntop(2,address,text,sizeof text)!=text || strcmp(text,"192.0.2.33");
+    failures += inet_pton(30,"2001:db8::1",address)!=1;
+    failures += inet_ntop(30,address,text,sizeof text)!=text || strcmp(text,"2001:db8::1");
+    failures += inet_pton(-1,"",address)!=-1;
     const void *allocator=CFAllocatorGetDefault();
     failures += !allocator || CFAllocatorGetDefault()!=allocator;
     for (unsigned i=0;i<16;i++) {
@@ -3691,6 +3713,108 @@ static unsigned system_symbol_smoke(void) {
     failures += SecItemAdd(query,&result)!=-25291 || result!=0;
     failures += SecItemUpdate(0,0)!=-25291 || SecItemDelete(0)!=-25291;
     printf("S5LBOX-HLE-SYSTEM-SYMBOLS %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+@interface NSObject (Observation)
+- (void)addObserver:(id)observer forKeyPath:(id)key options:(unsigned)options context:(void *)context;
+- (void)removeObserver:(id)observer forKeyPath:(id)key;
+- (void)removeObserver:(id)observer forKeyPath:(id)key context:(void *)context;
+- (void)willChangeValueForKey:(id)key;
+- (void)didChangeValueForKey:(id)key;
+@end
+extern id NSKeyValueChangeKindKey,NSKeyValueChangeOldKey,NSKeyValueChangeNewKey;
+extern id NSKeyValueChangeNotificationIsPriorKey;
+@interface ObservedModel : NSObject {
+    long long _distance;
+    int _loose, _manual;
+    ObservedModel *_child;
+}
+- (long long)distance;
+- (void)setDistance:(long long)n;
+- (void)setChild:(ObservedModel *)child;
+- (void)setManual:(int)value;
+@end
+@implementation ObservedModel
++ (BOOL)automaticallyNotifiesObserversForKey:(id)key {
+    return ![key isEqualToString:@"manual"];
+}
+- (long long)distance { return _distance; }
+- (void)setDistance:(long long)n { _distance=n; }
+- (void)setChild:(ObservedModel *)child { _child=child; }
+- (ObservedModel *)child { return _child; }
+- (int)manual { return _manual; }
+- (void)setManual:(int)value { _manual=value; }
+@end
+@interface ObservationProbe : NSObject {
+@public
+    unsigned notifications,prior,errors;
+    id root,expected;
+    long long lastOld,lastNew;
+    BOOL detach;
+}
+@end
+@implementation ObservationProbe
+- (void)observeValueForKeyPath:(id)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    errors += context!=self || object!=root || ![path isEqualToString:expected];
+    errors += [[change objectForKey:NSKeyValueChangeKindKey] longValue]!=1;
+    id old=[change objectForKey:NSKeyValueChangeOldKey],value=[change objectForKey:NSKeyValueChangeNewKey];
+    if ([change objectForKey:NSKeyValueChangeNotificationIsPriorKey]) {
+        prior++;
+        errors += value!=0 || !old || [old longLongValue]!=[object distance];
+    } else {
+        notifications++;
+        lastOld=old?[old longLongValue]:-1;
+        lastNew=value?[value longLongValue]:-1;
+    }
+    if (detach) [object removeObserver:self forKeyPath:path context:self];
+}
+@end
+static unsigned observation_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    ObservedModel *model=[[ObservedModel alloc] init];
+    ObservedModel *a=[[ObservedModel alloc] init],*b=[[ObservedModel alloc] init];
+    ObservationProbe *observer=[[ObservationProbe alloc] init];
+    observer->root=model; observer->expected=@"distance";
+    [model addObserver:observer forKeyPath:@"distance" options:15 context:observer];
+    failures += observer->notifications!=1 || observer->lastOld!=-1 || observer->lastNew!=0;
+    [model setDistance:0x100000007LL];
+    failures += observer->prior!=1 || observer->notifications!=2 || observer->lastOld!=0 || observer->lastNew!=0x100000007LL;
+    [model removeObserver:observer forKeyPath:@"distance"];
+    [model setDistance:12];
+    failures += observer->notifications!=2 || [model distance]!=12;
+    observer->expected=@"manual";
+    [model addObserver:observer forKeyPath:@"manual" options:3 context:observer];
+    [model setManual:14];
+    failures += observer->notifications!=2;
+    [model willChangeValueForKey:@"manual"];
+    [model setManual:18];
+    [model didChangeValueForKey:@"manual"];
+    failures += observer->notifications!=3 || observer->lastOld!=14 || observer->lastNew!=18;
+    [model removeObserver:observer forKeyPath:@"manual"];
+    observer->expected=@"loose";
+    [model addObserver:observer forKeyPath:@"loose" options:3 context:observer];
+    [model setValue:[NSNumber numberWithInt:45] forKey:@"loose"];
+    failures += observer->notifications!=4 || observer->lastOld!=0 || observer->lastNew!=45;
+    [model removeObserver:observer forKeyPath:@"loose"];
+    [a setDistance:3]; [b setDistance:4];
+    [model setChild:a];
+    observer->expected=@"child.distance";
+    [model addObserver:observer forKeyPath:observer->expected options:3 context:observer];
+    [model setChild:b];
+    failures += observer->notifications!=5 || observer->lastOld!=3 || observer->lastNew!=4;
+    [a setDistance:99];
+    failures += observer->notifications!=5;
+    observer->detach=1;
+    [b setDistance:26]; [b setDistance:33];
+    failures += observer->notifications!=6 || observer->lastOld!=4 || observer->lastNew!=26;
+    failures += observer->errors;
+    [b addObserver:observer forKeyPath:@"distance" options:3 context:observer];
+    failures += [observer retainCount]!=1;
+    [observer release]; [b setDistance:90];
+    [model release]; [a release]; [b release];
+    [pool release];
+    printf("S5LBOX-HLE-OBSERVATION %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
 @interface NSPropertyListSerialization : NSObject
@@ -3725,6 +3849,45 @@ static unsigned serialization_smoke(void) {
     printf("S5LBOX-HLE-SERIALIZATION %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+extern int CFNumberGetType(id);
+extern int CFNumberGetByteSize(id);
+extern BOOL CFNumberIsFloatType(id);
+extern float rintf(float);
+static unsigned number_storage_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    id numbers[]={[NSNumber numberWithChar:1],[NSNumber numberWithInt:37],
+        [NSNumber numberWithLongLong:123456789012LL],[NSNumber numberWithFloat:1.5f],
+        [NSNumber numberWithDouble:-3.75]};
+    int types[]={1,3,4,5,6}, sizes[]={1,4,8,4,8};
+    for (unsigned i=0;i<5;i++) {
+        failures += CFNumberGetType(numbers[i])!=types[i] || CFNumberGetByteSize(numbers[i])!=sizes[i];
+        failures += !!CFNumberIsFloatType(numbers[i])!=(i>=3);
+    }
+    float (*volatile nearest)(float)=rintf;
+    failures += nearest(2.5f)!=2 || nearest(3.5f)!=4 || nearest(-1.5f)!=-2;
+    [pool release];
+    printf("S5LBOX-HLE-NUMBER-STORAGE %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+static unsigned positional_format_smoke(void) {
+    unsigned failures=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    NSString *distance=[NSString stringWithFormat:@"You ran %1$dm",245];
+    failures += ![distance isEqualToString:@"You ran 245m"];
+    NSString *label=[NSString stringWithFormat:@"%2$@ %3$04d %1$lld %2$@ %%",9000000012LL,@"Run",7];
+    failures += ![label isEqualToString:@"Run 0007 9000000012 Run %"];
+    NSString *amount=[NSString stringWithFormat:@"%3$*2$.*1$f",2,6,1.25];
+    failures += ![amount isEqualToString:@"  1.25"];
+    char line[128];
+    snprintf(line,sizeof(line),"%3$d %1$lld %2$.2f %3$d",-9000000012LL,1.25,11);
+    failures += strcmp(line,"11 -9000000012 1.25 11")!=0;
+    snprintf(line,sizeof(line),"%04d %.*f %s",7,1,2.25,"ok");
+    failures += strcmp(line,"0007 2.2 ok")!=0;
+    [pool release];
+    printf("S5LBOX-HLE-POSITIONAL-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned foundation_compat_smoke(void) {
     UIScreen *screen=[UIScreen mainScreen];
     UIScreenMode *mode=[screen currentMode];
@@ -3735,6 +3898,8 @@ static unsigned foundation_compat_smoke(void) {
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
     unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke();
     failures += serialization_smoke();
+    failures += observation_smoke();
+    failures += number_storage_smoke()+positional_format_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
     CFPreferencesSetAppValue(key,0,domain);

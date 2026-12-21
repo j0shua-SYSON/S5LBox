@@ -48,14 +48,14 @@ not establish functionality. Device results below identify their tested build.
 | --- | --- | --- | --- |
 | Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | Device build b065e116: menus respond and the first level renders; gameplay is slow. Tilt control, stage completion and persistence remain unverified. |
 | Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | Device build 23a5d292: Quick Race renders and continues running; pause and options respond. Tilt steering, race completion and persistence remain unverified. |
-| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | Desktop startup passes the property list write and stops in inet_pton when parsing an invalid address. |
+| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | Desktop startup passes address parsing and number-type queries. It now stops at the mutable URL request timeout setter. |
 | Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | Desktop startup: missing UINavigationController setNavigationBarHidden:animated:. |
 | Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | Device build 1f8d4c8e: race renders; pause labels are upright and the paused frame remains visible. Resume works after the delegate lifetime fix; a second pause and End Game return to the main menu. Tilt steering, race completion, sustained play and persistence remain unverified. |
 | R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | Desktop startup: unsupported compressed texture format 0x8c92 in the desktop OpenGL backend. Device behavior remains unverified. |
 | Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | NIB progress views now decode and draw; ARMv6 state and pixel checks pass. Desktop startup advances to missing UIPickerView dataSource support. Functionality remains unverified. |
 | Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | Desktop startup: no crash during 25 seconds; functionality unverified. |
 | Edge | 1.62 | Complete a level, precise controls and saved progress | Device build 60bd8788: offline install passes; blank display persists beyond three minutes. |
-| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | Desktop play reached 177 m with jump input. The score screen then stopped on missing key-value observation. Retry and saved scores remain unverified. |
+| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | On desktop, jump input, Game Over and Retry work. The local leaderboard still showed 278 m and 104 m after reopening. The distance displays correctly. Leaderboard tabs respond but the back arrow did not. |
 | Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On iPhone, a saved Grasslands mission resumed. Build b0714bec also displays the map list after a fresh offline install, scrolling and relaunch. Older test profiles may need a cache rebuild. Multi-wave play remains unverified. |
 | Minigore | 7.0 | Movement and firing through sustained combat; restart | Desktop startup: CFURL string conversion rejects the requested character encoding. Gameplay remains unverified. |
 | iCopter | 1.4 | Sustained flight, restart and saved high score | Device build cf7c00bf: transitions now complete; short flights render and touch holds/releases work. Collisions return to the title normally. Score 122 survives Home and relaunch. Longer play and frame pacing remain unverified. |
@@ -71,7 +71,7 @@ not establish functionality. Device results below identify their tested build.
 
 | App | Version | Latest device result |
 | --- | --- | --- |
-| Angry Birds | 1.0 | Build 3322b6fd: one menu load finished within 34 seconds, versus more than 56 seconds on 425e7f36 in the same offline profile. A repeat finished between 30 and 70 seconds. First level completed with score 7830; aiming and pause/resume respond. Build 6c8c452d completes level 2 with score 43670; its star and unlocked level 3 persist after normal Home closure and relaunch. Timings are observation bounds, not exact durations or a universal speedup. |
+| Angry Birds | 1.0 | On build b0714bec, the offline profile retained a score of 29,870 through an in-place update. A drag and release completed level 1 with 31,080. The new high score, two stars and unlocked level 3 survived Home and relaunch. Initial loading still takes tens of seconds. |
 | Super Monkey Ball Lite | 1.0 | Build 3322b6fd: title reached within 40 seconds; mode selection, level flyover and tilt-calibration screens respond. Build 3de6bf45 again reaches the title, mode selection and calibration screens, and Home closes normally. Physical calibration and stage completion remain unverified. This is separate from the full version above. |
 | Beer Pong U | 1.2 | Build 46f9c6f9: the oversized-read crash is fixed on the iPhone; Time Attack and CPU Challenge render, and shot-style, help and quit controls respond. Relaunch works. Build 6fde244b confirms landscape presentation with no local override. Build 106a36be again passes Time Attack rendering, advancing timer, Lob selection, quit-to-menu and normal Home closure. The game uses physical tilt to throw; throwing, scoring and saved results remain unverified. |
 
@@ -398,3 +398,12 @@ Cache** removed the generated textures. The files under Documents and
 Preferences matched their previous hashes. The next launch rebuilt the
 textures and restored the map chooser. This first launch takes longer than
 subsequent launches.
+
+## Offline checks on iPhone build 90738e2f
+
+Canabalt reached gameplay and stopped at 104 m. Home returned to Apps.
+Bowmaster reported a missing `sigaltstack` call. Battleship took over a
+minute to load and then reported a missing `AudioFileStreamParseBytes`.
+In both cases Home returned to the launcher. On build b0714bec, Bejeweled 2
+showed a black screen after the loading image. It also presented black
+frames for over two minutes on the desktop runtime.

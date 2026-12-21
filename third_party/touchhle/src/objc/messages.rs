@@ -207,6 +207,20 @@ fn objc_msgSend_inner(
         maybe_initialize_class(env, receiver);
     }
 
+    // Only registered setters take this path. Preserve all guest arguments
+    // across observer callbacks, including the live registers of a setter
+    // called directly from guest code. A super call is part of that setter.
+    let observed = if super2.is_none() {
+        env.objc.observations.setter(receiver, selector)
+    } else {
+        None
+    };
+    if let Some(key) = &observed {
+        let regs = *env.cpu.regs();
+        crate::frameworks::foundation::ns_key_value_observing::begin(env, receiver, key, true);
+        env.cpu.regs_mut().copy_from_slice(&regs);
+    }
+
     // Traverse the chain of superclasses to find the method implementation.
 
     let mut class = orig_class;
@@ -289,6 +303,11 @@ Type mismatch when sending message {} to {:?}!
                     // We can't create a new stack frame, because that would
                     // interfere with pass-through of stack arguments.
                     IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+                }
+                if let Some(key) = &observed {
+                    let regs = *env.cpu.regs();
+                    crate::frameworks::foundation::ns_key_value_observing::end(env, receiver, key);
+                    env.cpu.regs_mut().copy_from_slice(&regs);
                 }
                 return;
             } else {
