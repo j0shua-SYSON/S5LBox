@@ -26,6 +26,7 @@ typedef struct {
     const char *panel;
     const char *nand;
     bool spi0, dsim, swi, iop, fmi;
+    n88_sdhc_mode_t sdhc;
 } input_paths_t;
 
 static const uint8_t kernel_hash[IOS3_SHA256_DIGEST_SIZE] = {
@@ -150,6 +151,7 @@ static int run(n88_handoff_t *g, uint64_t budget) {
                        tick == N88_TICK_DISPLAY ? "display-stop" :
                        tick == N88_TICK_SWI ? "swi-stop" :
                        tick == N88_TICK_IOP ? "iop-stop" :
+                       tick == N88_TICK_SDHC ? "sdhc-stop" :
                        tick == N88_TICK_FMI ? "fmi-stop" : "timebase-stop";
                 break;
             }
@@ -205,6 +207,12 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
                 options->pmu0.mode = N88_PMU0_SAMPLE;
                 options->pmu0.sample = (uint8_t)byte;
             }
+        } else if (!strcmp(argv[i], "--sdhc") && !paths->sdhc && i + 1 < argc - 2) {
+            const char *mode = argv[++i];
+            if (!strcmp(mode, "stopped")) paths->sdhc = N88_SDHC_STOPPED;
+            else if (!strcmp(mode, "reset")) paths->sdhc = N88_SDHC_RESET_CLOCK;
+            else if (!strcmp(mode, "clocked")) paths->sdhc = N88_SDHC_CLOCKED;
+            else return false;
         } else if (!strcmp(argv[i], "--fmi") && !paths->fmi) {
             paths->fmi = true;
         } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
@@ -236,7 +244,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!options->nand_ordinary || paths->nand) &&
            (!options->pmu0.mode || options->sensors) &&
            (!paths->readback || paths->dsim) &&
-           ((!paths->swi && !paths->iop && !paths->fmi &&
+           ((!paths->swi && !paths->iop && !paths->fmi && !paths->sdhc &&
              !options->audio_routes && !options->no_device_keys) ||
             paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
@@ -251,7 +259,8 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] [--iop] [--fmi] [--nand-ids file [--nand-ordinary]] "
+              "[--no-device-keys] [--iop] [--fmi] [--sdhc stopped|reset|clocked] "
+              "[--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -376,6 +385,7 @@ int main(int argc, char **argv) {
                  (!paths.spi0 || n88_spi0_attach(&guest)) &&
                  (!paths.swi || n88_swi_attach(&guest)) &&
                  (!paths.fmi || n88_fmi_attach(&guest)) &&
+                 (!paths.sdhc || n88_sdhc_attach(&guest, paths.sdhc)) &&
                  (!paths.iop || n88_iop_attach(&guest)) &&
                  load_kernel(&guest, kernel);
     free(panel);
@@ -446,6 +456,9 @@ int main(int argc, char **argv) {
     if (options.nand_ordinary)
         puts("Non-toggle, non-PPN disk, retaining 15 unchanged layout words");
     if (paths.fmi) puts("Two cold FMI controllers without page media");
+    if (paths.sdhc)
+        printf("Cold SDHC, functional reset clock=%u internal source=%u, no card model\n",
+               (unsigned)(paths.sdhc != N88_SDHC_STOPPED), (unsigned)(paths.sdhc == N88_SDHC_CLOCKED));
     if (options.pmu0.mode == N88_PMU0_PENDING)
         puts("PMU 74/00 first byte read held pending");
     if (options.pmu0.mode == N88_PMU0_SAMPLE)
@@ -454,6 +467,12 @@ int main(int argc, char **argv) {
     if (options.pmu0.mode)
         printf("PMU 74/00 sequence=%" PRIu64 " delivered=%u\n", guest.pmu0_sequence,
                (unsigned)(guest.pmu0_sequence && options.pmu0.mode == N88_PMU0_SAMPLE));
+    if (paths.sdhc)
+        printf("SDHC gate=%08" PRIx32 " reset=%02x completions=%" PRIu64
+               " clock=%04x stable=%u starts=%" PRIu64 "\n",
+               guest.board.clock_gate[S5L8920_SDHC_GATE].value, (unsigned)guest.sdhc.reset_pending,
+               guest.sdhc_resets, (unsigned)guest.sdhc.clock_control, (unsigned)guest.sdhc.clock_stable,
+               guest.sdhc_starts);
     if (paths.fmi) {
         for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
             const s5l8920_fmi_t *f = &guest.fmi[i];

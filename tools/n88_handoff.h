@@ -34,6 +34,13 @@ typedef struct {
     uint8_t sample;
 } n88_pmu0_t;
 
+typedef enum {
+    N88_SDHC_ABSENT,
+    N88_SDHC_STOPPED,
+    N88_SDHC_RESET_CLOCK,
+    N88_SDHC_CLOCKED
+} n88_sdhc_mode_t;
+
 typedef struct {
     s5l8920_t board;
     arm_bus_t bus;
@@ -44,6 +51,9 @@ typedef struct {
     s5l8920_swi_t swi;
     n88_iop_t *iop;
     s5l8920_fmi_t fmi[S5L8920_FMI_COUNT];
+    s5l8920_sdhc_t sdhc;
+    n88_sdhc_mode_t sdhc_mode;
+    uint64_t sdhc_resets, sdhc_starts;
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
     uint64_t spi0_bytes;
@@ -120,6 +130,10 @@ bool n88_iop_attach(n88_handoff_t *guest);
 /* Optional pair of cold flash controllers. No attached page media. */
 bool n88_fmi_attach(n88_handoff_t *guest);
 
+/* Optional cold SDIO host. Controller reset and internal clock
+ * progress use explicit functional inputs, independent of reads. */
+bool n88_sdhc_attach(n88_handoff_t *guest, n88_sdhc_mode_t mode);
+
 typedef enum {
     N88_TICK_OK,
     N88_TICK_TIMEBASE,
@@ -128,7 +142,8 @@ typedef enum {
     N88_TICK_DISPLAY,
     N88_TICK_SWI,
     N88_TICK_IOP,
-    N88_TICK_FMI
+    N88_TICK_FMI,
+    N88_TICK_SDHC
 } n88_tick_result_t;
 
 /* Deliver one 24 MHz tick to the board and any attached device. A device

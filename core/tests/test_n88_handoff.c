@@ -543,6 +543,50 @@ static int test_nand_guards(void) {
     return 0;
 }
 
+static int test_sdhc(void) {
+    const uint32_t gate = S5L8920_CLOCK_GATE_BASE + 4 * S5L8920_SDHC_GATE;
+    const uint32_t base = S5L8920_SDHC_BASE;
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(!n88_sdhc_attach(NULL, N88_SDHC_CLOCKED));
+    CHECK(!n88_sdhc_attach(&guest, N88_SDHC_CLOCKED));
+    for (int mode = N88_SDHC_STOPPED; mode <= N88_SDHC_CLOCKED; ++mode) {
+        CHECK(n88_handoff_init(&guest, tree, used, NULL));
+        CHECK(!n88_sdhc_attach(&guest, N88_SDHC_CLOCKED));
+        CHECK(s5l8920_clock_gate_configure(m, S5L8920_SDHC_GATE, 15));
+        CHECK(!n88_sdhc_attach(&guest, N88_SDHC_ABSENT));
+        CHECK(!n88_sdhc_attach(&guest, (n88_sdhc_mode_t)9) && !guest.sdhc.initialized);
+        CHECK(n88_sdhc_attach(&guest, (n88_sdhc_mode_t)mode) && m->sdhc == &guest.sdhc);
+        CHECK(!n88_sdhc_attach(&guest, N88_SDHC_CLOCKED));
+        b->write8(b->ctx, base + 0x2e, 9);
+        b->write8(b->ctx, base + 0x2f, 7);
+        CHECK(b->read8(b->ctx, base + 0x2f) == 7 && guest.sdhc.timeout == 9);
+        b->write32(b->ctx, gate, 0);
+        CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && !guest.sdhc_resets);
+        CHECK(guest.sdhc.reset_pending == 7 && guest.sdhc.timeout == 9);
+        b->write32(b->ctx, gate, 15);
+        CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && !guest.sdhc_starts);
+        if (mode == N88_SDHC_STOPPED) {
+            CHECK(!guest.sdhc_resets && guest.sdhc.reset_pending == 7 && guest.sdhc.timeout == 9);
+        } else {
+            CHECK(guest.sdhc_resets == 1 && !guest.sdhc.reset_pending && !guest.sdhc.timeout);
+            b->write16(b->ctx, base + 0x2c, 0x101);
+            CHECK(b->read16(b->ctx, base + 0x2c) == 0x101 && !guest.sdhc.clock_stable);
+            CHECK(n88_handoff_tick(&guest) == N88_TICK_OK && n88_handoff_tick(&guest) == N88_TICK_OK);
+            bool ready = mode == N88_SDHC_CLOCKED;
+            CHECK(b->read16(b->ctx, base + 0x2c) == (ready ? 0x103 : 0x101));
+            CHECK(guest.sdhc.clock_stable == ready && guest.sdhc_starts == (unsigned)ready);
+            CHECK(guest.sdhc_resets == 1);
+        }
+        CHECK(!arm_bus_access_failed(b) && !m->cpu.cycles && !m->cpu.irq_line);
+        b->write16(b->ctx, base + 0x0e, 1);
+        CHECK(arm_bus_access_failed(b) && m->bus_failure.address == base + 0x0e);
+        n88_handoff_free(&guest);
+        CHECK(!m->ram && !m->sdhc && !guest.sdhc.initialized && !guest.sdhc_mode);
+    }
+    return 0;
+}
+
 static int test_fmi(void) {
     s5l8920_t *m = &guest.board;
     arm_bus_t *b = &guest.bus;
@@ -849,6 +893,7 @@ int main(void) {
     CHECK(!test_audio_guards());
     CHECK(!test_unavailable_slots());
     CHECK(!test_iop());
+    CHECK(!test_sdhc());
     CHECK(!test_fmi());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());

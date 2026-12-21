@@ -3226,6 +3226,23 @@ of SDHC reset at `0x8000002f` even when this transfer remains pending.
 In separate host runs with samples 0 and 4 the IOP reaches the same
 register after the controller accepts the supplied byte.
 
+## SDIO reset and clock progress at kernel entry
+
+`--sdhc stopped|reset|clocked` requires `--llb-clocks`. With the option
+absent the board has no SDHC component. A selected cold controller is
+shared by the application processor and the IOP through raw gate `0x23`.
+With `stopped` reset requests stay pending. With `reset` a functional
+controller clock advances reset only. With `clocked` an internal source
+can also establish readiness after the guest enables the clock. A closed
+gate prevents progress. Each positive functional tick services reset,
+then the enabled internal clock. Reads do neither.
+
+In the ordinary disk run with the first power-management read left
+pending, the IOP reads the reset byte, completes one reset and obtains
+two clock-ready transitions. It next writes `1` to `0x8120080c` on
+the flash controller. Timing inputs are explicit. There is no SD card
+model, command completion, SDIO interrupt or measured clock frequency.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

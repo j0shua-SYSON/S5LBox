@@ -462,6 +462,31 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     return false;
 }
 
+bool n88_sdhc_attach(n88_handoff_t *g, n88_sdhc_mode_t mode) {
+    if (!g || !g->board.ram || g->board.timebase_ticks || g->board.sdhc || failed(g) ||
+        mode < N88_SDHC_STOPPED || mode > N88_SDHC_CLOCKED ||
+        !g->board.clock_gate[S5L8920_SDHC_GATE].configured ||
+        (g->board.clock_gate[S5L8920_SDHC_GATE].value & 0x80000000u)) return false;
+    if (!s5l8920_sdhc_init(&g->sdhc) || !s5l8920_sdhc_attach(&g->board, &g->sdhc)) return false;
+    g->sdhc_mode = mode;
+    return true;
+}
+
+static bool sdhc_tick(n88_handoff_t *g) {
+    s5l8920_t *m = &g->board;
+    if (m->sdhc != &g->sdhc || g->sdhc_mode < N88_SDHC_STOPPED ||
+        g->sdhc_mode > N88_SDHC_CLOCKED) return false;
+    if (g->sdhc.reset_pending) {
+        if (!s5l8920_sdhc_board_service(m, g->sdhc_mode != N88_SDHC_STOPPED)) return false;
+        if (!g->sdhc.reset_pending) ++g->sdhc_resets;
+    }
+    if ((g->sdhc.clock_control & 1u) && !g->sdhc.clock_stable) {
+        if (!s5l8920_sdhc_clock_board_service(m, g->sdhc_mode == N88_SDHC_CLOCKED)) return false;
+        if (g->sdhc.clock_stable) ++g->sdhc_starts;
+    }
+    return true;
+}
+
 bool n88_fmi_attach(n88_handoff_t *g) {
     if (!g || !g->board.ram || g->board.timebase_ticks || failed(g)) return false;
     s5l8920_t *m = &g->board;
@@ -557,6 +582,7 @@ n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
             if (g->iop->status != ARM_OK) return N88_TICK_IOP;
         }
     }
+    if (m->sdhc && !sdhc_tick(g)) return N88_TICK_SDHC;
     /* A command that needs a chip, a ready sample or page backing
      * must remain pending if the owner has no such endpoint. */
     for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
