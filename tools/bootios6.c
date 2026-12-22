@@ -206,6 +206,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->audio_routes = true;
         } else if (!strcmp(argv[i], "--nand-ordinary") && !options->nand_ordinary) {
             options->nand_ordinary = true;
+        } else if (!strcmp(argv[i], "--pmu-setup") && !options->pmu_setup) {
+            options->pmu_setup = true;
         } else if (!strcmp(argv[i], "--pmu-reg0") && !options->pmu0.mode && i + 1 < argc - 2) {
             const char *value = argv[++i];
             if (!strcmp(value, "pending")) {
@@ -258,6 +260,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!paths->ecc || paths->fmi) &&
            (!paths->wait_page || paths->ecc) &&
            (!options->pmu0.mode || options->sensors) &&
+           (!options->pmu_setup || options->pmu0.mode == N88_PMU0_SAMPLE) &&
            (!paths->readback || paths->dsim) &&
            ((!paths->swi && !paths->iop && !paths->fmi && !paths->sdhc &&
              !options->audio_routes && !options->no_device_keys) ||
@@ -278,7 +281,7 @@ int main(int argc, char **argv) {
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
-              "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--i2c0-sensors [--pmu-reg0 N|pending [--pmu-setup]]] [--nor-empty-banks [--nor-erased-pair]] "
               "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -491,6 +494,15 @@ int main(int argc, char **argv) {
     if (options.pmu0.mode)
         printf("PMU 74/00 sequence=%" PRIu64 " delivered=%u\n", guest.pmu0_sequence,
                (unsigned)(guest.pmu0_sequence && options.pmu0.mode == N88_PMU0_SAMPLE));
+    if (options.pmu_setup) {
+        const s5l8920_pmu_events_t *e = &guest.board.pmu_events;
+        const s5l8920_pmu_config_t *cfg = &guest.board.pmu_config;
+        printf("PMU mask-valid=%x masks=%08" PRIx32 " suspend=%u",
+               (unsigned)e->masks_programmed, e->masks, (unsigned)cfg->suspend_programmed);
+        if (cfg->suspend_programmed)
+            printf(" data=%02x%02x", (unsigned)cfg->suspend[0], (unsigned)cfg->suspend[1]);
+        printf(" events-known=%u status-known=%u\n", (unsigned)e->configured, (unsigned)e->status_valid);
+    }
     if (paths.sdhc)
         printf("SDHC gate=%08" PRIx32 " reset=%02x completions=%" PRIu64
                " clock=%04x stable=%u starts=%" PRIu64 "\n",

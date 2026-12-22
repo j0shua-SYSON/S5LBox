@@ -429,6 +429,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     if (options) {
         if (!options->has_die && (options->die_low || options->die_high)) return false;
         const n88_pmu0_t *p = &options->pmu0;
+        if (options->pmu_setup && p->mode != N88_PMU0_SAMPLE) return false;
         if (p->mode != N88_PMU0_GUARDED && !options->sensors) return false;
         if (p->mode != N88_PMU0_SAMPLE && p->sample) return false;
         if (p->mode != N88_PMU0_GUARDED && p->mode != N88_PMU0_PENDING &&
@@ -440,7 +441,10 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
                            &a8, &nand)) return false;
     if (!s5l8920_init(&g->board)) return false;
     g->nand = nand;
-    if (options) g->pmu0 = options->pmu0;
+    if (options) {
+        g->pmu0 = options->pmu0;
+        g->pmu_setup = options->pmu_setup;
+    }
     g->bus = (arm_bus_t){
         .ctx = g, .read8 = read8, .read16 = read16, .read32 = read32,
         .write8 = write8, .write16 = write16, .write32 = write32,
@@ -597,6 +601,12 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (g->pmu0.mode != N88_PMU0_SAMPLE ||
             !s5l8920_i2c_complete(m, 0, sequence, true, &g->pmu0.sample, 1)) return false;
         g->pmu0_sequence = sequence;
+    } else if (i->address == 0x74 && g->pmu_setup && i->write) {
+        if (i->subaddress == 9 && i->length == 4)
+            return s5l8920_pmu_events_service(m, i->sequence);
+        if (i->subaddress == 0x12 && i->length == 2)
+            return s5l8920_pmu_config_service(m, i->sequence);
+        return false;
     } else {
         return false;
     }

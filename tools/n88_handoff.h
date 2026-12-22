@@ -68,6 +68,7 @@ typedef struct {
     ak8973_t compass;
     uint64_t i2c0_sequence, i2c0_remaining;
     n88_pmu0_t pmu0;
+    bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     uint64_t pmu0_sequence;
     uint64_t accel_transfers, compass_transfers, address_nacks;
     uint8_t unprepared[N88_TREE_CAPACITY];
@@ -97,6 +98,7 @@ typedef struct {
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     n88_pmu0_t pmu0;
+    bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     bool zero_backlight;
     bool no_device_keys; /* All hardware key slots unavailable. */
     bool nand_ordinary; /* Selected unchanged fields after non-toggle, non-PPN publication. */

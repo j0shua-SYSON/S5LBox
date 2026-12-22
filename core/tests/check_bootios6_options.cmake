@@ -125,3 +125,7 @@ expect_failure("Usage" ${args} 1 ${spi_args} --empty-config --nor-erased-pair "$
 set(erased_args ${spi_args} --empty-config --nor-empty-banks --nor-erased-pair)
 expect_failure("Usage" ${args} 1 ${erased_args} --nor-erased-pair "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 ${erased_args} "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${pmu_args} --pmu-setup "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${pmu_args} --pmu-setup --pmu-reg0 pending "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${pmu_args} --pmu-setup --pmu-reg0 0 --pmu-setup "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 ${pmu_args} --pmu-setup --pmu-reg0 4 "${unknown}" "${unknown}")

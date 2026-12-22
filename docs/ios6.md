@@ -3299,6 +3299,15 @@ steps the CPU is in the delay loop following WFI while the IOP polls
 the outstanding page request. This provides no populated flash records
 or page completion.
 
+### PMU setup writes
+
+With a single supplied `--pmu-reg0` byte, `--pmu-setup` lets the
+existing PMU service consume the interrupt masks and suspend configuration
+from the kernel. It reports valid bytes and retained values separately from
+status and events. No PMU event, input pin level, or sensor calibration is
+inferred. With sample 4 the next pending request reads one byte at compass
+register 0x66.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

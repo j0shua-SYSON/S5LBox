@@ -480,6 +480,58 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int pmu_request(unsigned reg, unsigned len, uint32_t data) {
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_I2C_BASE;
+    b->write32(b->ctx, base, 0x74);
+    b->write32(b->ctx, base + 8, 0xf0);
+    b->write32(b->ctx, base + 0x10, reg);
+    b->write32(b->ctx, base + 0x18, len);
+    for (unsigned i = 0; i < len; ++i)
+        b->write32(b->ctx, base + 0x20, (data >> (8 * i)) & 0xff);
+    b->write32(b->ctx, base + 0x24, 5);
+    CHECK(!arm_bus_access_failed(b) && guest.board.i2c[0].active);
+    return 0;
+}
+
+static int test_pmu_setup(void) {
+    n88_options_t o = {.sensors = true, .pmu_setup = true};
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu0.mode = N88_PMU0_PENDING;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu0.mode = N88_PMU0_SAMPLE;
+    for (unsigned enabled = 0; enabled < 2; ++enabled) {
+        o.pmu_setup = enabled != 0;
+        CHECK(n88_handoff_init(&guest, tree, used, &o));
+        b->write32(b->ctx, S5L8920_VIC_BASE + 0x10, 1u << S5L8920_I2C0_IRQ);
+        CHECK(!pmu_request(9, 4, 0xffffdfff));
+        CHECK(!wait_for_sensor(3240, enabled ? N88_TICK_OK : N88_TICK_I2C0));
+        if (enabled) {
+            CHECK(m->pmu_events.masks_programmed == 15 && m->pmu_events.masks == 0xffffdfff);
+            CHECK(m->cpu.irq_line && !m->i2c[0].active);
+            b->write32(b->ctx, S5L8920_I2C_BASE + 12, 0x10);
+            CHECK(!pmu_request(0x12, 2, 0x4000) && !wait_for_sensor(2160, N88_TICK_OK));
+            CHECK(m->cpu.irq_line && m->pmu_config.suspend_programmed);
+            CHECK(!m->pmu_config.suspend[0] && m->pmu_config.suspend[1] == 0x40);
+            b->write32(b->ctx, S5L8920_I2C_BASE + 12, 0x10);
+            CHECK(!pmu_request(0x12, 2, 0x4001) && !wait_for_sensor(2160, N88_TICK_I2C0));
+            CHECK(!m->pmu_config.suspend[0] && m->pmu_config.suspend[1] == 0x40);
+        } else {
+            CHECK(!m->pmu_events.masks_programmed && !m->pmu_config.suspend_programmed);
+        }
+        CHECK(!m->cpu.irq_line && m->i2c[0].active && !m->i2c[0].status);
+        CHECK(!m->pmu_events.configured && !m->pmu_events.status_valid && !m->pmu_events.pending);
+        n88_handoff_free(&guest);
+    }
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!sensor_request(0x74, 9, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+    CHECK(!m->pmu_events.masks_programmed && !m->i2c[0].rx_count);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_pmu_first_read(void) {
     const uint32_t base = S5L8920_I2C_BASE;
     arm_bus_t *b = &guest.bus;
@@ -1027,6 +1079,7 @@ int main(void) {
     CHECK(!test_spi0());
     CHECK(!test_sensors());
     CHECK(!test_pmu_first_read());
+    CHECK(!test_pmu_setup());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());
