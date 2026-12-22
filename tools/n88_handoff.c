@@ -475,6 +475,10 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
             (!pmu->has_control && pmu->control)) return false;
         if ((pmu->has_reg26 && !options->pmu_setup) ||
             (!pmu->has_reg26 && pmu->reg26)) return false;
+        if ((pmu->has_report && !options->pmu_setup) ||
+            (!pmu->has_report && pmu->report)) return false;
+        if ((pmu->has_saved_name && !options->pmu_saved) ||
+            (!pmu->has_saved_name && pmu->saved_name)) return false;
         if ((pmu->saved_mask && !options->pmu_saved) ||
             (pmu->saved_mask >> S5L8920_PMU_SAVED_COUNT)) return false;
         for (unsigned i = 0; i < S5L8920_PMU_SAVED_COUNT; ++i)
@@ -501,6 +505,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         g->pmu0 = options->pmu0;
         g->pmu_inputs = options->pmu_inputs;
         g->pmu_reg26 = options->pmu_inputs.reg26;
+        if (g->pmu_inputs.has_saved_name) put32(g->pmu_name, g->pmu_inputs.saved_name);
         g->pmu_setup = options->pmu_setup;
         g->pmu_saved = options->pmu_saved;
     }
@@ -670,6 +675,11 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (g->pmu0.mode != N88_PMU0_SAMPLE ||
             !s5l8920_i2c_complete(m, 0, sequence, true, &g->pmu0.sample, 1)) return false;
         g->pmu0_sequence = sequence;
+    } else if (i->address == 0x74 && g->pmu_inputs.has_report && !i->write &&
+               i->subaddress == 0x0e && i->length == 1 && !g->pmu_report_sequence) {
+        uint64_t sequence = i->sequence;
+        if (!s5l8920_i2c_complete(m, 0, sequence, true, &g->pmu_inputs.report, 1)) return false;
+        g->pmu_report_sequence = sequence;
     } else if (i->address == 0x74 && g->pmu_inputs.has_control &&
                i->subaddress == S5L8920_PMU_CONTROL_REGISTER) {
         return s5l8920_pmu_control_service(m, i->sequence);
@@ -697,6 +707,19 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (g->pmu_saved && i->subaddress >= S5L8920_PMU_SAVED_REGISTER &&
             i->subaddress < S5L8920_PMU_SAVED_REGISTER + S5L8920_PMU_SAVED_COUNT)
             return s5l8920_pmu_saved_service(m, i->sequence);
+        if (g->pmu_saved && i->subaddress == 0x68 && i->length == 4) {
+            /* The boot report reads the four name bytes as a group.
+             * Byte reversal and interpretation belong to the guest. */
+            if (!i->write)
+                return (g->pmu_inputs.has_saved_name || g->pmu_name_written) &&
+                       s5l8920_i2c_complete(m, 0, i->sequence, true, g->pmu_name, 4);
+            uint8_t name[4];
+            memcpy(name, i->tx, sizeof name);
+            if (!s5l8920_i2c_complete(m, 0, i->sequence, true, NULL, 0)) return false;
+            memcpy(g->pmu_name, name, sizeof name);
+            g->pmu_name_written = true;
+            return true;
+        }
         for (unsigned j = 0; j < g->pmu_inputs.rail_count; ++j)
             if (i->subaddress == g->pmu_inputs.rails[j].reg)
                 return s5l8920_pmu_voltage_service(m, i->sequence);

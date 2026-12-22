@@ -42,6 +42,10 @@ typedef struct {
     bool has_status, has_pins, has_control, has_reg26;
     uint8_t control, reg26;
     uint8_t saved_mask, saved[S5L8920_PMU_SAVED_COUNT];
+    bool has_report;
+    uint8_t report; /* External PMU 0x0e read sample for the startup report. */
+    bool has_saved_name;
+    uint32_t saved_name; /* PMU bytes 0x68..0x6b in wire order, first byte in bits 7:0. */
     uint32_t status;
     uint8_t pins[8];
     unsigned rail_count;
@@ -86,6 +90,9 @@ typedef struct {
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     bool pmu_saved; /* Retain 0x60..0x63 after individual guest writes. */
     uint64_t pmu0_sequence;
+    uint64_t pmu_report_sequence;
+    uint8_t pmu_name[4];
+    bool pmu_name_written;
     uint8_t pmu_reg26; /* Current configuration byte, separate from the initial input. */
     uint64_t accel_transfers, compass_transfers, address_nacks;
     uint8_t unprepared[N88_TREE_CAPACITY];

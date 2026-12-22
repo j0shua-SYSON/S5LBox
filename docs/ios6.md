@@ -3405,6 +3405,21 @@ clear them. With all three high in one scenario the kernel writes 0x30
 to register 0x61 and asks for the other saved bytes before reading four
 bytes at 0x68.
 
+## PMU boot report
+
+The N88 boot report reads four bytes at 0x68 in one transaction, then
+reverses the word in software. It can replace the four bytes together.
+The 10B500 read and clear calls occur at 0x80ae6f80 and 0x80ae6fbc.
+With saved registers enabled, `--pmu-saved-name N` seeds that group
+with an unsigned decimal word. Bits 7 through 0 are the first byte
+on the wire. Reads require an initial value or a completed four-byte
+write. The separate saved bytes 0x60 through 0x63 are unaffected.
+
+The subsequent report reads register 0x0e and examines status bits.
+With PMU setup enabled, `--pmu-report N` offers one external byte
+to that read. No status for a later read, fault, reset, or wakeup is
+inferred from the sample.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use
