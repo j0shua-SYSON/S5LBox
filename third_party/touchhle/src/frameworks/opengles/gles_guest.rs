@@ -36,6 +36,8 @@ use crate::gles::gles11_raw::types::{GLintptr as HostGLintptr, GLsizeiptr as Hos
 type GuestGLsizeiptr = GuestISize;
 type GuestGLintptr = GuestISize;
 
+mod point_sizes;
+
 #[derive(Clone, Copy)]
 struct ClientArray {
     size: GLint,
@@ -49,6 +51,7 @@ struct ClientArray {
 #[derive(Default)]
 pub(super) struct ClientArrays {
     pointers: HashMap<(GLenum, GLenum), ClientArray>,
+    points: point_sizes::PointSizes,
     error: GLenum,
 }
 impl ClientArrays {
@@ -307,6 +310,9 @@ fn glEnable(env: &mut Environment, cap: GLenum) {
     });
 }
 fn glIsEnabled(env: &mut Environment, cap: GLenum) -> GLboolean {
+    if cap == gles11::POINT_SIZE_ARRAY_OES {
+        return with_client_arrays(env, |_, _, arrays| arrays.points.enabled as _);
+    }
     with_ctx_and_mem(env, |gles, _mem| unsafe { gles.IsEnabled(cap) })
 }
 fn glDisable(env: &mut Environment, cap: GLenum) {
@@ -320,22 +326,40 @@ fn glClientActiveTexture(env: &mut Environment, texture: GLenum) {
     })
 }
 fn glEnableClientState(env: &mut Environment, array: GLenum) {
+    if array == gles11::POINT_SIZE_ARRAY_OES {
+        return with_client_arrays(env, |_, _, arrays| arrays.points.enabled = true);
+    }
     with_ctx_and_mem(env, |gles, _mem| {
         unsafe { gles.EnableClientState(array) };
     });
 }
 fn glDisableClientState(env: &mut Environment, array: GLenum) {
+    if array == gles11::POINT_SIZE_ARRAY_OES {
+        return with_client_arrays(env, |_, _, arrays| arrays.points.enabled = false);
+    }
     with_ctx_and_mem(env, |gles, _mem| {
         unsafe { gles.DisableClientState(array) };
     });
 }
 fn glGetBooleanv(env: &mut Environment, pname: GLenum, params: MutPtr<GLboolean>) {
+    if point_sizes::parameter(pname) {
+        return with_client_arrays(env, |_, mem, arrays| {
+            let value = arrays.points.parameter(pname);
+            mem.write(params, (value != 0) as GLboolean);
+        });
+    }
     with_ctx_and_mem(env, |gles, mem| {
         let params = mem.ptr_at_mut(params, 16 /* upper bound */);
         unsafe { gles.GetBooleanv(pname, params) };
     });
 }
 fn glGetFloatv(env: &mut Environment, pname: GLenum, params: MutPtr<GLfloat>) {
+    if point_sizes::parameter(pname) {
+        return with_client_arrays(env, |_, mem, arrays| {
+            let value = arrays.points.parameter(pname);
+            mem.write(params, value as GLfloat);
+        });
+    }
     assert_ne!(gles11::NUM_COMPRESSED_TEXTURE_FORMATS, pname);
     assert_ne!(gles11::COMPRESSED_TEXTURE_FORMATS, pname);
     with_ctx_and_mem(env, |gles, mem| {
@@ -344,6 +368,12 @@ fn glGetFloatv(env: &mut Environment, pname: GLenum, params: MutPtr<GLfloat>) {
     });
 }
 fn glGetIntegerv(env: &mut Environment, pname: GLenum, params: MutPtr<GLint>) {
+    if point_sizes::parameter(pname) {
+        return with_client_arrays(env, |_, mem, arrays| {
+            let value = arrays.points.parameter(pname);
+            mem.write(params, value);
+        });
+    }
     with_ctx_and_mem(env, |gles, mem| {
         match pname {
             gles11::NUM_COMPRESSED_TEXTURE_FORMATS => {
@@ -376,6 +406,12 @@ fn glGetIntegerv(env: &mut Environment, pname: GLenum, params: MutPtr<GLint>) {
     });
 }
 fn glGetPointerv(env: &mut Environment, pname: GLenum, params: MutPtr<ConstVoidPtr>) {
+    if pname == gles11::POINT_SIZE_ARRAY_POINTER_OES {
+        return with_client_arrays(env, |_, mem, arrays| {
+            let pointer = arrays.points.source.map_or(Ptr::null(), |a| a.pointer);
+            mem.write(params, pointer);
+        });
+    }
     use crate::gles::gles1_on_gl2::{ArrayInfo, ARRAYS};
     let Some(&ArrayInfo {
         name,
@@ -583,6 +619,9 @@ fn glLogicOp(env: &mut Environment, opcode: GLenum) {
     with_ctx_and_mem(env, |gles, _mem| unsafe { gles.LogicOp(opcode) });
 }
 // Points
+fn glPointSizePointerOES(env: &mut Environment, type_: GLenum, stride: GLsizei, pointer: ConstVoidPtr) {
+    point_sizes::set(env, type_, stride, pointer);
+}
 fn glPointSize(env: &mut Environment, size: GLfloat) {
     with_ctx_and_mem(env, |gles, _mem| unsafe { gles.PointSize(size) })
 }
@@ -721,6 +760,11 @@ fn glDeleteBuffers(env: &mut Environment, n: GLsizei, buffers: ConstPtr<GLuint>)
         for i in 0..n as u32 {
             let name = env.mem.read(buffers + i);
             drop_buffer_mapping(env, context, name);
+            let points = &mut env.objc.borrow_mut::<EAGLContextHostObject>(context).client_arrays.points;
+            if name != 0 && points.binding == name {
+                points.binding = 0;
+                points.source = None;
+            }
         }
     }
     with_ctx_and_mem(env, |gles, mem| {
@@ -951,7 +995,11 @@ fn glDrawArrays(env: &mut Environment, mode: GLenum, first: GLint, count: GLsize
         }
         prepare_client_arrays(gles, mem, arrays);
         let fog_state_backup = clamp_fog_state_values(gles);
-        gles.DrawArrays(mode, first, count);
+        if mode == gles11::POINTS && arrays.points.enabled {
+            point_sizes::draw(gles, mem, arrays, first, count, None);
+        } else {
+            gles.DrawArrays(mode, first, count);
+        }
         restore_fog_state_values(gles, fog_state_backup);
     })
 }
@@ -978,13 +1026,14 @@ fn glDrawElements(
         }
         prepare_client_arrays(gles, mem, arrays);
         let fog_state_backup = clamp_fog_state_values(gles);
-        let indices = translate_pointer_or_offset_to_host(
-            gles,
-            mem,
-            indices,
-            gles11::ELEMENT_ARRAY_BUFFER_BINDING,
-        );
-        gles.DrawElements(mode, count, type_, indices);
+        if mode == gles11::POINTS && arrays.points.enabled {
+            point_sizes::draw(gles, mem, arrays, 0, count, Some((type_, indices)));
+        } else {
+            let indices = translate_pointer_or_offset_to_host(
+                gles, mem, indices, gles11::ELEMENT_ARRAY_BUFFER_BINDING,
+            );
+            gles.DrawElements(mode, count, type_, indices);
+        }
         restore_fog_state_values(gles, fog_state_backup);
     })
 }
@@ -1876,6 +1925,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(glStencilMask(_)),
     export_c_func!(glLogicOp(_)),
     // Points
+    export_c_func!(glPointSizePointerOES(_, _, _)),
     export_c_func!(glPointSize(_)),
     export_c_func!(glPointSizex(_)),
     export_c_func!(glPointParameterf(_, _)),

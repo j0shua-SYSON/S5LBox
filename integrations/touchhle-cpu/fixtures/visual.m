@@ -1704,6 +1704,59 @@ static void toolbar_click(UIControl *button) {
     [button touchesBegan:touches withEvent:0]; [button touchesEnded:touches withEvent:0];
     [touch release]; [button release];
 }
+@interface UISegmentedControl : UIControl
+- (id)initWithItems:(id)items;
+- (int)selectedSegmentIndex;
+- (void)setSelectedSegmentIndex:(int)index;
+- (unsigned)numberOfSegments;
+- (void)setSegmentedControlStyle:(int)style;
+- (void)setTintColor:(id)tint;
+- (void)setMomentary:(BOOL)flag;
+- (void)setEnabled:(BOOL)enabled forSegmentAtIndex:(unsigned)index;
+- (void)setWidth:(float)width forSegmentAtIndex:(unsigned)index;
+- (void)insertSegmentWithTitle:(id)title atIndex:(unsigned)index animated:(BOOL)animated;
+- (void)removeSegmentAtIndex:(unsigned)index animated:(BOOL)animated;
+- (void)removeAllSegments;
+- (id)titleForSegmentAtIndex:(unsigned)index;
+@end
+static unsigned segment_smoke(void) {
+    unsigned failures=0;
+    UISegmentedControl *control=[[UISegmentedControl alloc]
+        initWithItems:[NSArray arrayWithObjects:@"Slow",@"Fast",0]];
+    [control setFrame:(CGRect){{0,0},{160,32}}];
+    [control setSegmentedControlStyle:2];
+    [control setTintColor:[UIColor colorWithRed:0 green:0.3f blue:0.8f alpha:1]];
+    [control setWidth:50 forSegmentAtIndex:0];
+    ToolbarTarget *target=[[ToolbarTarget alloc] init];
+    [control addTarget:target action:@selector(pressed:) forControlEvents:1u<<12];
+    failures += [control numberOfSegments]!=2 || [control selectedSegmentIndex]!=-1;
+    [control setSelectedSegmentIndex:0];
+    [[control layer] displayIfNeeded];
+    failures += target->calls!=0 || [control selectedSegmentIndex]!=0;
+    TableTouch *touch=[[TableTouch alloc] init]; touch->point=(CGPoint){65,15};
+    id touches=[NSSet setWithObject:touch];
+    [control setEnabled:0 forSegmentAtIndex:1];
+    [control touchesBegan:touches withEvent:0]; [control touchesEnded:touches withEvent:0];
+    failures += [control selectedSegmentIndex]!=0 || target->calls || [control isTracking];
+    [control setEnabled:1 forSegmentAtIndex:1];
+    [control touchesBegan:touches withEvent:0]; [control touchesCancelled:touches withEvent:0];
+    failures += target->calls || [control isTracking];
+    for (int repeat=0; repeat<2; repeat++) {
+        [control touchesBegan:touches withEvent:0]; [control touchesEnded:touches withEvent:0];
+    }
+    failures += [control selectedSegmentIndex]!=1 || target->sender!=control || target->calls!=1;
+    [control insertSegmentWithTitle:@"Off" atIndex:0 animated:0];
+    failures += [control selectedSegmentIndex]!=2 || ![[control titleForSegmentAtIndex:2] isEqualToString:@"Fast"];
+    [control removeSegmentAtIndex:2 animated:0];
+    failures += [control selectedSegmentIndex]!=-1 || [control numberOfSegments]!=2;
+    [control setMomentary:1];
+    toolbar_click(control);
+    failures += target->calls!=2 || [control selectedSegmentIndex]!=-1;
+    [control removeAllSegments];
+    failures += [control numberOfSegments]!=0;
+    [control release]; [target release]; [touch release];
+    return failures;
+}
 @interface UISlider : UIControl
 - (float)value;
 - (void)setValue:(float)v;
@@ -4600,7 +4653,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

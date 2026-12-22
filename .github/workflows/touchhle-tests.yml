@@ -66,10 +66,12 @@ jobs:
             tools/guest_package_service.c tools/guest_hle_files.c tools/sha256.c \
             -o work/hle-files-tests/package-service
           sudo python3 tools/test_guest_package_service.py work/hle-files-tests/package-service
+  # The host interpreter is portable. Cross-compile the device archive for
+  # arm64 and verify its architecture independently of the Mac runner.
   ios-library:
     name: Interpreter library for iOS arm64
     needs: interpreter-runtime
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 35
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-ios-target
@@ -208,7 +210,7 @@ jobs:
 
   interpreter-runtime:
     name: Rust frameworks with the C interpreter
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 35
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-target

@@ -129,6 +129,15 @@ pub trait GLES {
     unsafe fn LogicOp(&mut self, opcode: GLenum);
 
     // Points
+    // Use the ES extension when available. The GL 2.1 backend falls back
+    // to sequential point draws, reading buffer data through its own API.
+    fn supports_point_size_array(&self) -> bool { false }
+    unsafe fn PointSizePointerOES(&mut self, _type: GLenum, _stride: GLsizei, _pointer: *const GLvoid) {
+        unreachable!("requires point size array support");
+    }
+    unsafe fn read_buffer_range(&mut self, _target: GLenum, _offset: u32, _bytes: &mut [u8]) -> bool {
+        false
+    }
     unsafe fn PointSize(&mut self, size: GLfloat);
     unsafe fn PointSizex(&mut self, size: GLfixed);
     unsafe fn PointParameterf(&mut self, pname: GLenum, param: GLfloat);

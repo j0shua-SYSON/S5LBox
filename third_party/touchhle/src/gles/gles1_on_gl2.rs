@@ -104,7 +104,7 @@ struct ArrayStateBackup {
 
 /// List of arrays shared by OpenGL ES 1.1 and OpenGL 2.1.
 ///
-/// TODO: GL_POINT_SIZE_ARRAY_OES?
+/// Point sizes are handled separately by the guest wrapper.
 pub const ARRAYS: &[ArrayInfo] = &[
     ArrayInfo {
         name: gl21::COLOR_ARRAY,
@@ -231,7 +231,6 @@ const GET_PARAMS: ParamTable = ParamTable(&[
     (gl21::POINT_DISTANCE_ATTENUATION, ParamType::Float, 3),
     (gl21::POINT_FADE_THRESHOLD_SIZE, ParamType::Float, 1),
     (gl21::POINT_SIZE, ParamType::Float, 1),
-    // TODO: POINT_SIZE_ARRAY_OES etc? (not shared)
     (gl21::POINT_SIZE_MAX, ParamType::Float, 1),
     (gl21::POINT_SIZE_MIN, ParamType::Float, 1),
     (gl21::POINT_SIZE_RANGE, ParamType::Float, 2),
@@ -1049,6 +1048,15 @@ impl GLES for GLES1OnGL2<'_> {
     }
 
     // Points
+    unsafe fn read_buffer_range(&mut self, target: GLenum, offset: u32, bytes: &mut [u8]) -> bool {
+        let mut size = 0;
+        gl21::GetBufferParameteriv(target, gl21::BUFFER_SIZE, &mut size);
+        if size < 0 || offset as u64 + bytes.len() as u64 > size as u64 {
+            return false;
+        }
+        gl21::GetBufferSubData(target, offset as _, bytes.len() as _, bytes.as_mut_ptr().cast());
+        true
+    }
     unsafe fn PointSize(&mut self, size: GLfloat) {
         gl21::PointSize(size)
     }

@@ -11,6 +11,8 @@ typedef struct { CGPoint origin; CGSize size; } CGRect;
 extern GLenum glGetError(void);
 extern void glGetIntegerv(GLenum,GLint *);
 extern void glGetPointerv(GLenum,void **);
+extern unsigned char glIsEnabled(GLenum);
+extern void glPointSizePointerOES(GLenum,GLsizei,const void *);
 extern void glVertexPointer(GLint,GLenum,GLsizei,const void *);
 extern void glColorPointer(GLint,GLenum,GLsizei,const void *);
 extern void glNormalPointer(GLenum,GLsizei,const void *);
@@ -78,6 +80,48 @@ static void red_pixel(void) {
     CHECK(pixel[0]>200 && pixel[1]<5 && pixel[2]<5 && pixel[3]>200);
     CHECK(glGetError()==0);
 }
+static void point_arrays(void) {
+    enum { POINTS=0, FIXED=0x140c, SIZES=0x8b9c, SIZE_TYPE=0x898a,
+           STRIDE=0x898b, POINTER=0x898c, BINDING=0x8b9f };
+    float vertices[]={-0.5f,0, 0.5f,0};
+    float sizes[]={2,0, 10,0};
+    GLint n=-1;
+    void *ptr=(void *)1;
+    CHECK(!glIsEnabled(SIZES));
+    glGetPointerv(POINTER,&ptr); CHECK(ptr==NULL);
+    glGetIntegerv(SIZE_TYPE,&n); CHECK(n==FLOAT);
+    glVertexPointer(2,FLOAT,0,vertices);
+    glPointSizePointerOES(FLOAT,8,sizes);
+    glPointSizePointerOES(UNSIGNED_BYTE,8,NULL); CHECK(glGetError()==0x0500);
+    glPointSizePointerOES(FLOAT,-1,NULL); CHECK(glGetError()==0x0501);
+    glGetPointerv(POINTER,&ptr); CHECK(ptr==sizes);
+    glGetIntegerv(STRIDE,&n); CHECK(n==8);
+    glGetIntegerv(BINDING,&n); CHECK(n==0);
+    glEnableClientState(SIZES);
+    CHECK(glIsEnabled(SIZES));
+    glClear(0x4000); glDrawArrays(POINTS,0,2);
+    unsigned char pixel[4]={0};
+    glReadPixels(19,32,1,1,0x1908,UNSIGNED_BYTE,pixel); CHECK(pixel[0]<5);
+    glReadPixels(51,32,1,1,0x1908,UNSIGNED_BYTE,pixel); CHECK(pixel[0]>200);
+    // Changing ARRAY_BUFFER after specifying the pointer must not change
+    // which buffer supplies point sizes. Test a nonzero offset and indices.
+    GLuint buffer=0;
+    glGenBuffers(1,&buffer); glBindBuffer(ARRAY_BUFFER,buffer);
+    const int fixed[]={0,10<<16,2<<16};
+    glBufferData(ARRAY_BUFFER,sizeof(fixed),fixed,0x88e4);
+    glPointSizePointerOES(FIXED,0,(const void *)4);
+    glBindBuffer(ARRAY_BUFFER,0);
+    glGetIntegerv(BINDING,&n); CHECK(n==(int)buffer);
+    glGetPointerv(POINTER,&ptr); CHECK(ptr==(void *)4);
+    glGetIntegerv(SIZE_TYPE,&n); CHECK(n==FIXED);
+    const unsigned char order[]={1,0};
+    glClear(0x4000); glDrawElements(POINTS,2,UNSIGNED_BYTE,order);
+    glGetIntegerv(ARRAY_BINDING,&n); CHECK(n==0);
+    glReadPixels(19,32,1,1,0x1908,UNSIGNED_BYTE,pixel); CHECK(pixel[0]>200);
+    glReadPixels(51,32,1,1,0x1908,UNSIGNED_BYTE,pixel); CHECK(pixel[0]<5);
+    glDisableClientState(SIZES); glDeleteBuffers(1,&buffer);
+    CHECK(!glIsEnabled(SIZES) && glGetError()==0);
+}
 static void multisample(GLuint target,GLuint destination) {
     GLint samples=0;
     glGetIntegerv(0x8d57,&samples);
@@ -138,6 +182,7 @@ int main(void) {
     glDrawArrays(0xffff,0,3); CHECK(glGetError()==0x0500);
     glDrawElements(TRIANGLES,3,FLOAT,unused); CHECK(glGetError()==0x0500);
     CHECK(glGetError()==0);
+    point_arrays();
     float vertices[]={-1,-1,0, 1,-1,0, 0,1,0};
     glVertexPointer(3,FLOAT,0,vertices);
     // Invalid setters must preserve the last valid pointer and its metadata.

@@ -253,6 +253,12 @@ impl GLES for GLES1Native<'_> {
     }
 
     // Points
+    fn supports_point_size_array(&self) -> bool {
+        gles11::PointSizePointerOES::is_loaded()
+    }
+    unsafe fn PointSizePointerOES(&mut self, type_: GLenum, stride: GLsizei, pointer: *const GLvoid) {
+        gles11::PointSizePointerOES(type_, stride, pointer)
+    }
     unsafe fn PointSize(&mut self, size: GLfloat) {
         gles11::PointSize(size)
     }

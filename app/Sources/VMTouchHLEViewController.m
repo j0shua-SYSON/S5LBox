@@ -345,7 +345,19 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _display.transform=CGAffineTransformMakeRotation(_displayTurns*M_PI_2);
     CGRect displayRect=CGRectMake(_display.center.x-width/2,_display.center.y-height/2,width,height);
     _tiltPad.frame=CGRectMake(CGRectGetMinX(safe)+8,CGRectGetMaxY(safe)-padSize-8,padSize,padSize);
-    _status.frame=CGRectInset(displayRect,16,16); _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(displayRect)+32);
+    CGRect labelRect=CGRectInset(displayRect,16,16);
+    BOOL overlay=(_paused || _closing) && !_finished;
+    if (overlay && labelRect.size.width>0 && labelRect.size.height>0) {
+        CGSize fit=[_status sizeThatFits:CGSizeMake(MAX(1,labelRect.size.width-36),CGFLOAT_MAX)];
+        CGFloat w=MIN(labelRect.size.width,ceil(fit.width)+36);
+        CGFloat h=MIN(labelRect.size.height,ceil(fit.height)+20);
+        labelRect=CGRectMake(CGRectGetMidX(displayRect)-w/2,CGRectGetMidY(displayRect)-h/2,w,h);
+    }
+    _status.backgroundColor=overlay?[UIColor.blackColor colorWithAlphaComponent:0.78]:UIColor.clearColor;
+    _status.layer.cornerRadius=overlay?12:0;
+    _status.clipsToBounds=YES;
+    _status.frame=labelRect;
+    _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(displayRect)+32);
     _tryNative.frame=CGRectMake(safe.origin.x+20,CGRectGetMaxY(displayRect)-56,MAX(0,safe.size.width-40),48);
     if (_finished) _status.frame=CGRectMake(CGRectGetMinX(displayRect)+16,CGRectGetMinY(displayRect)+16,
         MAX(0,displayRect.size.width-32),MAX(0,displayRect.size.height-88));
@@ -489,6 +501,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         _status.text=_paused?@"Paused":@"Opening app…";
         _status.hidden=!_paused && _surface.frameCount>0;
     }
+    [self.view setNeedsLayout];
 }
 - (void)updateIdleTimerState {
     BOOL hold=_wantsIdleTimerDisabled && !(_paused||_inactive||_closing||_finished);
@@ -539,6 +552,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         HLERunViewController *owner=weakSelf; if (!owner || owner->_finished) return;
         owner->_forceAvailable=YES; [owner->_home setTitle:@"Force Close" forState:UIControlStateNormal];
         owner->_status.text=@"The app has not closed. Force Close may lose unsaved changes.";
+        [owner.view setNeedsLayout];
     });
 }
 - (void)tryNative {
