@@ -93,6 +93,9 @@ choose **Rotate Screen** to turn the picture clockwise by 90°. Repeat to turn
 it again or choose **Reset Rotation**. The controls stay upright. The adjustment
 lasts until you close the app.
 
+While typing, the guest fits above the docked keyboard. **Home** and the
+sliders move to the navigation bar so you can rotate with a text field open.
+
 Games that request the accelerometer use device motion by default. For a
 touch alternative, choose **Show Tilt Pad**. Drag to steer, then release to
 return to the **Resting Angle**. Try 25° for Super Monkey Ball Lite's tutorial.

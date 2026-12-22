@@ -252,6 +252,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     CMMotionManager *_motion;
     HLETiltPad *_tiltPad;
     CGFloat _frameAspect;
+    CGRect _keyboardFrameOnScreen;
     NSUInteger _displayTurns;
     UIInterfaceOrientation _lastOrientation;
     const s5lbox_hle_control *_control;
@@ -313,10 +314,19 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive) name:UIApplicationWillResignActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(active) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardFrameChanged:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardFrameChanged:) name:UIKeyboardWillHideNotification object:nil];
     _inactive=UIApplication.sharedApplication.applicationState!=UIApplicationStateActive;
     [_surface setGraphicsSuspended:_inactive];
     [self updateInputState];
     [self start];
+}
+- (void)keyboardFrameChanged:(NSNotification *)note {
+    if ([note.object isKindOfClass:UIScreen.class] && note.object!=self.view.window.screen) return;
+    NSValue *end=note.userInfo[UIKeyboardFrameEndUserInfoKey];
+    BOOL hide=[note.name isEqualToString:UIKeyboardWillHideNotification];
+    _keyboardFrameOnScreen=(hide || !end) ? CGRectZero : end.CGRectValue;
+    [self.view setNeedsLayout];
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews]; CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
@@ -326,7 +336,24 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     BOOL sides=safe.size.width>safe.size.height*1.45 && safe.size.width>=420;
     CGFloat padSize=MAX(0,MIN(104,MIN(safe.size.width/2-66,safe.size.height*(sides?0.4:0.23))));
     CGRect stage=safe;
-    if (sides) {
+    // A rotated text field can land anywhere, including under the keyboard.
+    // Fit the entire guest above a docked keyboard. Floating iPad keyboards
+    // can move freely without resizing the guest or disrupting a drag.
+    CGRect covered=CGRectNull;
+    if (self.navigationItem.rightBarButtonItem && self.view.window && !CGRectIsEmpty(_keyboardFrameOnScreen)) {
+        CGRect keyboard=[self.view convertRect:_keyboardFrameOnScreen fromCoordinateSpace:self.view.window.screen.coordinateSpace];
+        covered=CGRectIntersection(safe,keyboard);
+    }
+    BOOL docked=!CGRectIsEmpty(covered) && CGRectGetWidth(covered)>=CGRectGetWidth(safe)-1 &&
+        CGRectGetMaxY(covered)>=CGRectGetMaxY(safe)-1 && CGRectGetMinY(covered)>CGRectGetMinY(safe)+16;
+    _home.hidden=docked;
+    _controls.hidden=docked || _finished;
+    if (docked && _tiltPad && !_tiltPad.hidden) [_tiltPad centerTilt];
+    _tiltPad.hidden=docked || _closing || _finished;
+    if (docked) {
+        stage.size.height=CGRectGetMinY(covered)-CGRectGetMinY(safe);
+        stage=CGRectInset(stage,6,8);
+    } else if (sides) {
         CGFloat rail=_tiltPad?padSize+16:72;
         stage=CGRectInset(safe,rail,4);
         _home.frame=CGRectMake(CGRectGetMinX(safe),CGRectGetMinY(safe),MAX(68,rail),48);
@@ -481,8 +508,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 - (void)updateInputState {
     _display.inputEnabled=!(_paused||_inactive||_closing||_finished);
     BOOL keyboard=_display.inputEnabled && _wantsTextInput;
-    // The software keyboard covers the bottom bar. Keep the same actions
-    // reachable above it without permanently duplicating the runtime chrome.
+    // Keep Home and the rotation controls available while typing.
     if (keyboard && !self.navigationItem.leftBarButtonItem) {
         self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Home"
             style:UIBarButtonItemStylePlain target:self action:@selector(home)];
@@ -493,7 +519,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         self.navigationItem.leftBarButtonItem=nil; self.navigationItem.rightBarButtonItem=nil;
     }
     if (keyboard) [_display becomeFirstResponder];
-    else [_display resignFirstResponder];
+    else { _keyboardFrameOnScreen=CGRectZero; [_display resignFirstResponder]; }
     _link.paused=_paused||_inactive;
     [self updateMotionState];
     [self updateIdleTimerState];
@@ -576,6 +602,15 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     [self updateMotionState];
     [self.view setNeedsLayout];
 }
+- (void)presentControlsSheet:(UIAlertController *)sheet {
+    UIPopoverPresentationController *popover=sheet.popoverPresentationController;
+    if (self.navigationItem.rightBarButtonItem) {
+        popover.barButtonItem=self.navigationItem.rightBarButtonItem;
+    } else {
+        popover.sourceView=_controls; popover.sourceRect=_controls.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
 - (void)chooseRestingAngle {
     if (!_tiltPad || _closing || _finished) return;
     UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"Resting Angle"
@@ -595,8 +630,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         [sheet addAction:item];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView=_controls; sheet.popoverPresentationController.sourceRect=_controls.bounds;
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self presentControlsSheet:sheet];
 }
 - (void)controls {
     if (_closing || _finished) return;
@@ -622,8 +656,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         [self->_surface setGraphicsSuspended:self->_paused||self->_inactive];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView=_controls; sheet.popoverPresentationController.sourceRect=_controls.bounds;
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self presentControlsSheet:sheet];
 }
 - (void)dealloc {
     if (_holdsIdleTimer) UIApplication.sharedApplication.idleTimerDisabled=_previousIdleTimerDisabled;
