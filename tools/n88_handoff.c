@@ -200,6 +200,18 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
         put32(chip, 0x8920);
         put32(id, (uint32_t)unique);
         put32(id + 4, (uint32_t)(unique >> 32));
+        if (options->swi_vcores) {
+            dt_node_t pmu;
+            if (dt_path(&dt, &root, "arm-io/i2c0/pmu", &pmu) != DT_OK) return false;
+            uint8_t *table = prepare(g, &dt, &pmu, "swi-vcores", 12);
+            if (!table) return false;
+            /* N88 iBoot selects millivolts from CHIPID[12] bits 21:16.
+             * An all-zero selector has a separate fallback pair. */
+            uint32_t bin = (high >> 16) & 63u;
+            put32(table, bin ? 975u + 25u * (bin & 7u) : 1125u);
+            put32(table + 4, 1200u);
+            put32(table + 8, bin ? 1175u + 25u * (bin >> 3) : 1350u);
+        }
     }
     if (options && options->zero_backlight) {
         dt_node_t light;
@@ -450,7 +462,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
     if (!g || !tree || !length || length > N88_TREE_CAPACITY) return false;
     if (options) {
-        if (!options->has_die && (options->die_low || options->die_high)) return false;
+        if (!options->has_die && (options->die_low || options->die_high ||
+                                  options->swi_vcores)) return false;
         if (options->has_trim && !options->sensors) return false;
         if (!options->has_trim && (options->trim[0] || options->trim[1] || options->trim[2]))
             return false;

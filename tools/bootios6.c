@@ -196,6 +196,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->has_die = true;
             options->die_low = (uint32_t)low;
             options->die_high = (uint32_t)high;
+        } else if (!strcmp(argv[i], "--swi-vcores") && !options->swi_vcores) {
+            options->swi_vcores = true;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
         } else if (!strcmp(argv[i], "--iboot-dsim") && !paths->dsim) {
@@ -285,7 +287,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             *path = argv[++i];
         }
     }
-    return ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
+    return (!options->swi_vcores || options->has_die) &&
+           ((!paths->gpio_levels && !options->sensors) || paths->iboot) &&
            (!paths->spi0 || (paths->gpio_levels && paths->llb)) &&
            ((!paths->dsim && !paths->nand) || (paths->iboot && paths->llb)) &&
            (!options->nand_ordinary || paths->nand) &&
@@ -312,7 +315,7 @@ int main(int argc, char **argv) {
     n88_options_t options = {0};
     input_paths_t paths = {0};
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
-        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] [--virtual-die LOW HIGH] "
+        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] [--virtual-die LOW HIGH [--swi-vcores]] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
@@ -464,6 +467,8 @@ int main(int argc, char **argv) {
         puts("No SrNm or SwBh factory records, fresh empty NVRAM variables");
     if (options.has_die)
         puts("Virtual die words supplied, N88 chip-id and unique-chip-id published");
+    if (options.swi_vcores)
+        puts("N88 PMU swi-vcores published from virtual CHIPID");
     if (options.chip_b5)
         puts("Selected N88 chip revision B5 (0x15)");
     if (options.zero_backlight)

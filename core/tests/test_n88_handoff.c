@@ -13,7 +13,7 @@
 
 static n88_handoff_t guest;
 static uint8_t tree[16384];
-static uint32_t serial, behavior, proxy, die_at, soc_at, unique_at;
+static uint32_t serial, behavior, proxy, die_at, soc_at, unique_at, vcores;
 static uint32_t chip, io_rates, usb_hz, audio_hz, vic_off, calibration, product_id;
 static uint32_t used, model, bus_hz, seed_at, unknown, debug, cpu_id, vram, cells_at, pwm, pmu;
 
@@ -88,7 +88,8 @@ static void build(void) {
     node("gpio", 1, 0);
     property("#address-cells", NULL, 4);
     node("i2c0", 0, 1);
-    node("pmu", 1, 0);
+    node("pmu", 2, 0);
+    vcores = property("swi-vcores", NULL, 12);
     pmu = property("#address-cells", NULL, 4);
     node("pwm", 0, 1);
     node("vibrator", 1, 0);
@@ -778,6 +779,39 @@ static int test_sdhc(void) {
     return 0;
 }
 
+static int test_vcores(void) {
+    static const uint32_t cases[][3] = {
+        {0x155, 1125, 1350}, {0xffc0ffff, 1125, 1350},
+        {0x10000, 1000, 1175}, {0x80000, 975, 1200},
+        {0x002bffff, 1050, 1300}, {0xffffffff, 1150, 1350}
+    };
+    n88_options_t o = {.swi_vcores = true};
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.has_die = true;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        o.die_high = cases[i][0];
+        CHECK(n88_handoff_init(&guest, tree, used, &o));
+        arm_bus_t *b = &guest.bus;
+        CHECK(b->read32(b->ctx, S5L8920_CHIPID_BASE + 12) == cases[i][0]);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + vcores) == cases[i][1]);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + vcores + 4) == 1200);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + vcores + 8) == cases[i][2]);
+        CHECK(!arm_bus_access_failed(b) && guest.unprepared[unknown]);
+        n88_handoff_free(&guest);
+    }
+    tree[vcores + 11] = 1;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    tree[vcores + 11] = 0;
+    tree[vcores - 4] = 11;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    tree[vcores - 4] = 12;
+    tree[vcores - 36] = 'X';
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    tree[vcores - 36] = 's';
+    CHECK(!guest.board.ram);
+    return 0;
+}
+
 static int test_virtual_die(void) {
     static const uint32_t vectors[][4] = {
         {0, 0, 0, 0}, {0x12345678, 0x155, 0xcf115511, 0x28a},
@@ -806,6 +840,7 @@ static int test_virtual_die(void) {
         CHECK(b->read32(b->ctx, N88_TREE_PA + soc_at) == 0x8920);
         CHECK(!arm_bus_access_failed(b) && !guest.board.cpu.cycles && !guest.board.timebase_ticks);
         CHECK(guest.unprepared[unknown] && guest.unprepared[chip]);
+        CHECK(guest.unprepared[vcores] && guest.unprepared[vcores + 11]);
         n88_handoff_free(&guest);
     }
     tree[unique_at + 7] = 1;
@@ -1231,6 +1266,7 @@ int main(void) {
     CHECK(!test_fmi_ecc());
     CHECK(!test_page_wait());
     CHECK(!test_virtual_die());
+    CHECK(!test_vcores());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
     CHECK(!test_nor_erased());

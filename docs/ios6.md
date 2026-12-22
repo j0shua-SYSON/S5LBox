@@ -3360,6 +3360,22 @@ For one N88 LLB input combination, register 0x14 was written as 0x19,
 This models the register transactions only. Voltage settling and physical
 rail behavior are unverified.
 
+## CPU voltage table
+
+With `--virtual-die LOW HIGH`, the optional `--swi-vcores` prepares
+the 12-byte zero placeholder at `arm-io/i2c0/pmu/swi-vcores`. The N88
+iBoot routine at 0x4ff1388c uses bits 21 through 16 of the word at
+CHIPID offset 12. A zero selector yields 1125, 1200 and 1350 mV.
+For nonzero selectors the outer values start at 975 and 1175 mV.
+The low and high three-bit groups respectively add 25 mV per step.
+The middle entry remains 1200 mV.
+
+The matching kernel reads these little-endian words and programs the
+PMU presets over I2C. Preparing the table neither changes a rail directly
+nor acknowledges any SWI command. Without the option the placeholder
+stays guarded. The caller supplies the die, independently of PMU input
+bytes and the CPU revision.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use
