@@ -426,6 +426,10 @@ static inline bool arm_arch_has_a32_barriers(arm_arch_t arch) {
     return arch == ARM_ARCH_V7_SWIFT || arch == ARM_ARCH_V7_CORTEX_A8;
 }
 
+static inline bool arm_arch_has_a32_mls(arm_arch_t arch) {
+    return arch == ARM_ARCH_V7_SWIFT || arch == ARM_ARCH_V7_CORTEX_A8;
+}
+
 static inline bool arm_arch_has_a32_bitfield(arm_arch_t arch) {
     return arch == ARM_ARCH_V7_SWIFT || arch == ARM_ARCH_V7_CORTEX_A8;
 }

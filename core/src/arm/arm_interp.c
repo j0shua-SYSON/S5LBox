@@ -5245,6 +5245,15 @@ arm_status_t arm_step(arm_cpu_t *c) {
         st = exec_branch(c, pc, insn, &next);
     } else if ((insn & 0x0fc000f0u) == 0x00000090u) {     /* MUL / MLA */
         st = exec_multiply(c, pc, insn);
+    } else if ((insn & 0x0ff000f0u) == 0x00600090u) {     /* MLS A1, ARMv6T2+ */
+        unsigned rd = (insn >> 16) & 15u, ra = (insn >> 12) & 15u;
+        unsigned rm = (insn >> 8) & 15u, rn = insn & 15u;
+        if (!arm_arch_has_a32_mls(c->arch) || rd == 15u || ra == 15u ||
+            rm == 15u || rn == 15u) return ARM_UNDEFINED;
+        /* A32 permits SP. Unsigned arithmetic retains the low word even
+         * when the product overflows or the destination aliases a source. */
+        c->r[rd] = c->r[ra] - c->r[rn] * c->r[rm];
+        st = ARM_OK;
     } else if ((insn & 0x0f8000f0u) == 0x00800090u) {     /* UMULL/UMLAL/SMULL/SMLAL */
         st = exec_multiply_long(c, pc, insn);
     } else if ((insn & 0x0f900090u) == 0x01000080u) {     /* ARMv5TE DSP multiplies */

@@ -12176,6 +12176,53 @@ static void test_arm_bitfield_values(void) {
          }
 }
 
+static void test_arm_mls(void) {
+    const arm_arch_t profiles[] = {
+        ARM_ARCH_V7_CORTEX_A8, ARM_ARCH_V7_SWIFT, ARM_ARCH_V6_ARM1176, ARM_ARCH_V4T
+    };
+    const unsigned shifts[] = {16, 12, 8, 0}; /* Rd, Ra, Rm, Rn */
+    for (unsigned p = 0; p < sizeof profiles / sizeof profiles[0]; ++p) {
+        bool supported = profiles[p] == ARM_ARCH_V7_CORTEX_A8 || profiles[p] == ARM_ARCH_V7_SWIFT;
+        for (unsigned i = 0; i < 4; ++i)
+         for (unsigned reg = 0; reg < 16; ++reg)
+          for (unsigned execute = 0; execute < 2; ++execute) {
+            arm_cpu_t c;
+            CHECK(arm_reset_profile(&c, &g_bus, profiles[p]), "MLS reset");
+            c.cpsr = ARM_MODE_USR | ARM_CPSR_N | ARM_CPSR_C | ARM_CPSR_V;
+            if (profiles[p] != ARM_ARCH_V4T) c.cpsr |= ARM_CPSR_Q | 0x50000u;
+            for (unsigned j = 0; j < 15; ++j) c.r[j] = 0xf1000005u + 17u * j;
+            uint32_t before[16], flags = c.cpsr;
+            memcpy(before, c.r, sizeof before);
+            unsigned regs[] = {3, 0, 2, 1};
+            regs[i] = reg;
+            uint32_t insn = execute ? 0xe0600090u : 0x00600090u; /* AL or failed EQ */
+            for (unsigned j = 0; j < 4; ++j) insn |= regs[j] << shifts[j];
+            m_w32(NULL, 0, insn);
+            bool valid = supported && reg != 15;
+            if (execute && valid) {
+                uint64_t product = (uint64_t)c.r[regs[3]] * c.r[regs[2]];
+                before[regs[0]] = (uint32_t)(c.r[regs[1]] - product);
+            }
+            if (!execute || valid) before[15] = 4;
+            CHECK(arm_step(&c) == (!execute || valid ? ARM_OK : ARM_UNDEFINED) &&
+                  !memcmp(before, c.r, sizeof before) && c.cpsr == flags,
+                  "A32 MLS profile, operands, flags or failed condition");
+          }
+    }
+
+    arm_cpu_t c;
+    CHECK(arm_reset_profile(&c, &g_bus, ARM_ARCH_V7_CORTEX_A8), "MLS reset");
+    c.cpsr = ARM_MODE_USR;
+    c.r[0] = 99; c.r[1] = 7; c.r[2] = 13;
+    m_w32(NULL, 0, 0xe0600291u); /* MLS r0,r1,r2,r0 */
+    CHECK(arm_step(&c) == ARM_OK && c.r[0] == 8 && c.r[15] == 4 &&
+          c.cpsr == ARM_MODE_USR, "A32 MLS with overlapping accumulator");
+    c.r[0] = 8; c.r[15] = 4;
+    m_w32(NULL, 4, 0xe0700291u); /* Bit 20 is fixed, no MLS flag-setting form. */
+    CHECK(arm_step(&c) == ARM_UNDEFINED && c.r[0] == 8 && c.r[15] == 4 &&
+          c.cpsr == ARM_MODE_USR, "A32 MLS reserved neighbour");
+}
+
 static void test_arm_bitfield_operands_and_conditions(void) {
     for (unsigned p=0;p<2u;p++)
      for (unsigned op=0;op<4u;op++)
@@ -13378,6 +13425,7 @@ int main(void) {
     test_thumb2_bitfields();
     test_arm_bitfield_values();
     test_arm_bitfield_operands_and_conditions();
+    test_arm_mls();
     test_thumb2_multiply();
     test_thumb2_multiply_long();
     test_thumb2_multiply_constraints();
