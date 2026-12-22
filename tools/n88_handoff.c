@@ -433,6 +433,12 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         if (options->has_trim && !options->sensors) return false;
         if (!options->has_trim && (options->trim[0] || options->trim[1] || options->trim[2]))
             return false;
+        const n88_pmu_inputs_t *pmu = &options->pmu_inputs;
+        if ((pmu->has_status && !options->pmu_setup) ||
+            (!pmu->has_status && (pmu->status || pmu->has_pins))) return false;
+        if (!pmu->has_pins)
+            for (unsigned i = 0; i < sizeof pmu->pins; ++i)
+                if (pmu->pins[i]) return false;
         const n88_pmu0_t *p = &options->pmu0;
         if (options->pmu_setup && p->mode != N88_PMU0_SAMPLE) return false;
         if (p->mode != N88_PMU0_GUARDED && !options->sensors) return false;
@@ -448,6 +454,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     g->nand = nand;
     if (options) {
         g->pmu0 = options->pmu0;
+        g->pmu_inputs = options->pmu_inputs;
         g->pmu_setup = options->pmu_setup;
     }
     g->bus = (arm_bus_t){
@@ -460,6 +467,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         (options && options->llb &&
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
+        (g->pmu_inputs.has_status && !s5l8920_pmu_status_input(&g->board, g->pmu_inputs.status)) ||
         (options && options->no_device_keys &&
          !s5l8920_aes_key_disable_configure(&g->board, UINT16_MAX)) ||
         (options && options->audio_routes &&
@@ -606,6 +614,16 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (g->pmu0.mode != N88_PMU0_SAMPLE ||
             !s5l8920_i2c_complete(m, 0, sequence, true, &g->pmu0.sample, 1)) return false;
         g->pmu0_sequence = sequence;
+    } else if (i->address == 0x74 && g->pmu_inputs.has_status && !i->write &&
+               i->subaddress == 5 && i->length == 4) {
+        return s5l8920_pmu_events_service(m, i->sequence);
+    } else if (i->address == 0x74 && g->pmu_inputs.has_pins &&
+               i->subaddress == 0x50 && i->length == 8) {
+        /* Only a complete external image before the first write. Do not
+         * publish it as guest programming or cover a partial write. */
+        if (!i->write && !m->pmu_config.pins_programmed)
+            return s5l8920_i2c_complete(m, 0, i->sequence, true, g->pmu_inputs.pins, 8);
+        return s5l8920_pmu_config_service(m, i->sequence);
     } else if (i->address == 0x74 && g->pmu_setup && i->write) {
         if (i->subaddress == 9 && i->length == 4)
             return s5l8920_pmu_events_service(m, i->sequence);

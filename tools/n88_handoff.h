@@ -37,6 +37,13 @@ typedef struct {
     uint8_t sample;
 } n88_pmu0_t;
 
+/* External observations, independent of guest writes and PMU events. */
+typedef struct {
+    bool has_status, has_pins;
+    uint32_t status;
+    uint8_t pins[8];
+} n88_pmu_inputs_t;
+
 typedef enum {
     N88_SDHC_ABSENT,
     N88_SDHC_STOPPED,
@@ -68,6 +75,7 @@ typedef struct {
     ak8973_t compass;
     uint64_t i2c0_sequence, i2c0_remaining;
     n88_pmu0_t pmu0;
+    n88_pmu_inputs_t pmu_inputs;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     uint64_t pmu0_sequence;
     uint64_t accel_transfers, compass_transfers, address_nacks;
@@ -100,6 +108,7 @@ typedef struct {
     bool has_trim;
     uint8_t trim[3]; /* AK8973 EEPROM 66..68 only, no default. */
     n88_pmu0_t pmu0;
+    n88_pmu_inputs_t pmu_inputs;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     bool zero_backlight;
     bool no_device_keys; /* All hardware key slots unavailable. */

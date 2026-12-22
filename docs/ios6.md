@@ -3320,6 +3320,22 @@ The next I2C0 request reads four bytes at PMU address `0x74`, offset
 `0x05`, after 339,303,875 steps. The compass remains in EEPROM mode.
 No physical trim values or magnetic field samples are assumed.
 
+### PMU status and pin images
+
+After `--pmu-setup`, `--pmu-status N` supplies the four bytes read
+at register `0x05` as a little-endian decimal word. It leaves interrupt
+events unknown. Optional `--pmu-pins LO HI` provides eight initial bytes
+at `0x50` in two more little-endian words. The first complete read returns
+the external image. A completed write owns subsequent readback. The
+runner does not fill missing bytes or handle partial images.
+
+These are virtual board inputs. A zero status reaches the eight-byte
+read. With pin words 17 and 0, the kernel writes `11 00 09 00 a0 98 a0 40`
+and requests register `0x0d` at 340,090,975 steps. With input bytes
+`11 55 aa 55 55 aa 55 aa`, it instead writes `11 55 09 55 b5 98 b5 4a`
+at the same stage. Only the initial byte `11` is corroborated by the
+earlier LLB fixture. A complete factory pin state remains unknown.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

@@ -561,6 +561,62 @@ static int test_pmu_setup(void) {
     return 0;
 }
 
+static int pmu_bytes(unsigned reg, const uint8_t *bytes, unsigned length, bool write,
+                     n88_tick_result_t result) {
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_I2C_BASE;
+    b->write32(b->ctx, base, 0x74);
+    b->write32(b->ctx, base + 8, 0xf0);
+    b->write32(b->ctx, base + 0x10, reg);
+    b->write32(b->ctx, base + 0x18, length);
+    if (write)
+        for (unsigned j = 0; j < length; ++j) b->write32(b->ctx, base + 0x20, bytes[j]);
+    b->write32(b->ctx, base + 0x24, write ? 5 : 4);
+    CHECK(!arm_bus_access_failed(b) && guest.board.i2c[0].active);
+    CHECK(!wait_for_sensor(540 * (length + (write ? 2 : 3)), result));
+    if (result != N88_TICK_OK) {
+        CHECK(guest.board.i2c[0].active && !guest.board.i2c[0].status && !guest.board.i2c[0].rx_count);
+        return 0;
+    }
+    CHECK(!guest.board.i2c[0].active && b->read32(b->ctx, base + 12) == 0x10);
+    if (!write)
+        for (unsigned j = 0; j < length; ++j) CHECK(b->read32(b->ctx, base + 0x20) == bytes[j]);
+    b->write32(b->ctx, base + 12, 0x10);
+    return 0;
+}
+
+static int test_pmu_inputs(void) {
+    n88_options_t o = {.sensors = true, .pmu0 = {.mode = N88_PMU0_SAMPLE}};
+    n88_pmu_inputs_t *p = &o.pmu_inputs;
+    const uint8_t status[] = {0x12, 0x34, 0x56, 0x78};
+    const uint8_t a[] = {0x11, 0, 0x38, 0, 0xff, 1, 2, 3};
+    const uint8_t b[] = {4, 3, 2, 1, 0, 0x55, 0xaa, 0xfe};
+    p->has_status = true;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_setup = true;
+    p->has_status = false;
+    p->status = 0x78563412;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    p->has_status = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(5, status, 4, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x50, a, 8, false, N88_TICK_I2C0));
+    n88_handoff_free(&guest);
+    memcpy(p->pins, a, 8);
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    p->has_pins = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    memset(p, 0, sizeof *p);
+    CHECK(!pmu_bytes(0x50, a, 8, false, N88_TICK_OK) && !guest.board.pmu_config.pins_programmed);
+    CHECK(!pmu_bytes(0x50, b, 8, true, N88_TICK_OK) && guest.board.pmu_config.pins_programmed == 0xff);
+    CHECK(!pmu_bytes(0x50, b, 8, false, N88_TICK_OK) && !memcmp(guest.pmu_inputs.pins, a, 8));
+    CHECK(!pmu_bytes(5, status, 4, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(1, status, 4, false, N88_TICK_I2C0));
+    CHECK(!guest.board.pmu_events.configured && !guest.board.pmu_events.pending);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_pmu_first_read(void) {
     const uint32_t base = S5L8920_I2C_BASE;
     arm_bus_t *b = &guest.bus;
@@ -1110,6 +1166,7 @@ int main(void) {
     CHECK(!test_trim());
     CHECK(!test_pmu_first_read());
     CHECK(!test_pmu_setup());
+    CHECK(!test_pmu_inputs());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());
