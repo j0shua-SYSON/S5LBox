@@ -278,6 +278,8 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (id)objectForKey:(id)key;
 @end
 @interface NSMutableDictionary : NSDictionary @end
+extern _Bool CFDictionaryGetValueIfPresent(id,id,id *);
+extern _Bool CFDictionaryContainsKey(id,id);
 extern void CFDictionaryApplyFunction(id,void (*)(const void *,const void *,void *),void *);
 typedef struct { NSDictionary *dict; unsigned count,errors; } DictionaryVisits;
 static void visitPair(const void *key,const void *value,void *context) {
@@ -519,6 +521,40 @@ extern BOOL CFPreferencesAppSynchronize(id);
 - (BOOL)isExecuting;
 - (BOOL)isMainThread;
 @end
+extern _Bool OSSpinLockTry(volatile int *);
+extern void OSSpinLockLock(volatile int *);
+extern void OSSpinLockUnlock(volatile int *);
+extern int OSAtomicAdd32(int,volatile int *);
+@interface SpinProbe : NSObject {
+@public volatile int lock,ready,entered;
+}
+- (void)worker:(id)unused;
+@end
+@implementation SpinProbe
+- (void)worker:(id)unused {
+    (void)unused;
+    ready=1;
+    OSSpinLockLock(&lock);
+    entered=1;
+    OSSpinLockUnlock(&lock);
+}
+@end
+static unsigned spinlock_smoke(void) {
+    unsigned failures=0;
+    SpinProbe *p=[[SpinProbe alloc] init];
+    failures+=!OSSpinLockTry(&p->lock) || OSSpinLockTry(&p->lock);
+    NSThread *worker=[[NSThread alloc] initWithTarget:p selector:@selector(worker:) object:0];
+    [worker start];
+    for (unsigned i=0;i<1000 && !p->ready;i++) [NSThread sleepForTimeInterval:0.001];
+    failures+=!p->ready || p->entered;
+    OSSpinLockUnlock(&p->lock);
+    for (unsigned i=0;i<1000 && ![worker isFinished];i++) [NSThread sleepForTimeInterval:0.001];
+    failures+=![worker isFinished] || !p->entered || p->lock;
+    volatile int value=0x7fffffff;
+    failures+=OSAtomicAdd32(1,&value)!=(-2147483647-1);
+    [worker release]; [p release];
+    return failures;
+}
 @interface NSCondition : NSObject
 - (void)setName:(id)name;
 - (id)name;
@@ -1243,6 +1279,12 @@ extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAle
        lineBreakMode:(int)mode baselineAdjustment:(int)adjustment;
 @end
 @interface UILabel : UIView
+- (void)setEnabled:(BOOL)value;
+- (BOOL)isEnabled;
+- (void)setHighlighted:(BOOL)value;
+- (BOOL)isHighlighted;
+- (void)setHighlightedTextColor:(id)color;
+- (id)highlightedTextColor;
 - (void)sizeToFit;
 - (CGSize)sizeThatFits:(CGSize)constraint;
 - (UIFont *)font;
@@ -1560,6 +1602,16 @@ static unsigned text_shadow_smoke(void) {
     [label setShadowColor:0];
     memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
     failures += memcmp(shadow,plain,sizeof(plain))!=0;
+    failures+=![label isEnabled] || [label isHighlighted] || [label highlightedTextColor]!=0;
+    [label setEnabled:0];
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures+=[label isEnabled] || memcmp(shadow,plain,sizeof(plain))==0;
+    [label setEnabled:1];
+    id highlight=[UIColor colorWithRed:0 green:1 blue:0 alpha:1];
+    [label setHighlightedTextColor:highlight]; [label setHighlighted:1];
+    memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
+    failures+=![label isHighlighted] || [label highlightedTextColor]!=highlight || memcmp(shadow,plain,sizeof(plain))==0;
+    [label setHighlighted:0]; [label setHighlightedTextColor:0];
     UIFont *font=[label font];
     failures += [label adjustsFontSizeToFitWidth] || [[font fontWithSize:9] pointSize]!=9;
     [label setText:@"Long line of text"];
@@ -2945,6 +2997,10 @@ static unsigned sort_smoke(void) {
         [NSNull null],@"first",@"new",@"second",0]];
     failures += [values objectForKey:@"first"]!=0 || ![[values objectForKey:@"second"] isEqualToString:@"new"];
     [values setValuesForKeysWithDictionary:[NSDictionary dictionaryWithObject:@"last" forKey:@"third"]];
+    id result=@"unchanged";
+    failures+=CFDictionaryGetValueIfPresent(values,@"first",&result) || ![result isEqualToString:@"unchanged"];
+    failures+=!CFDictionaryGetValueIfPresent(values,@"second",&result) || ![result isEqualToString:@"new"];
+    failures+=!CFDictionaryGetValueIfPresent(values,@"second",0) || !CFDictionaryContainsKey(values,@"third");
     DictionaryVisits visits={values,0,0};
     CFDictionaryApplyFunction([NSDictionary dictionary],visitPair,&visits);
     failures += visits.count!=0;
@@ -3236,6 +3292,65 @@ extern _Bool CGContextIsPathEmpty(void *);
 extern void CGContextSetAlpha(void *,float);
 extern void CGContextBeginTransparencyLayer(void *,void *);
 extern void CGContextEndTransparencyLayer(void *);
+extern void *CGGradientCreateWithColorComponents(void *,const float *,const float *,unsigned);
+extern void *CGGradientCreateWithColors(void *,id,const float *);
+extern void *CGGradientRetain(void *);
+extern void CGGradientRelease(void *);
+extern void CGContextDrawLinearGradient(void *,void *,CGPoint,CGPoint,unsigned);
+extern void CGContextDrawTiledImage(void *,CGRect,void *);
+extern void CGContextClipToMask(void *,CGRect,void *);
+extern const float *CGImageGetDecode(void *);
+extern void CGContextSetLineDash(void *,float,const float *,unsigned);
+extern void *CGPathCreateCopy(void *);
+extern void CGPathAddPath(void *,const TextTransform *,void *);
+extern _Bool CGPathContainsPoint(void *,const TextTransform *,CGPoint,_Bool);
+
+static unsigned quartz_paint_smoke(void) {
+    unsigned failures=0;
+    void *rgb=CGColorSpaceCreateDeviceRGB();
+    unsigned char pixels[4][8][4]={0};
+    void *c=CGBitmapContextCreate(pixels,8,4,8,32,rgb,1);
+    float colors[]={1,0,0,1, 0,1,0,1, 0,0,1,1};
+    float loc[]={0,0.25f,1};
+    void *g=CGGradientCreateWithColorComponents(rgb,colors,loc,3);
+    failures+=!g || CGGradientRetain(g)!=g;
+    CGGradientRelease(g);
+    colors[0]=0; loc[1]=0.75f;
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c,1,0);
+    CGContextDrawLinearGradient(c,g,(CGPoint){0.5f,0},(CGPoint){4.5f,0},0);
+    CGContextRestoreGState(c);
+    CGGradientRelease(g);
+    failures+=pixels[0][0][3] || pixels[0][6][3] || pixels[0][1][0]<250 ||
+              pixels[0][2][1]<250 || pixels[0][5][2]<250;
+    id red=[[UIColor colorWithRed:1 green:0 blue:0 alpha:1] CGColor];
+    id blue=[[UIColor colorWithRed:0 green:0 blue:1 alpha:1] CGColor];
+    g=CGGradientCreateWithColors(0,[NSArray arrayWithObjects:red,blue,0],0);
+    CGContextDrawLinearGradient(c,g,(CGPoint){2,0},(CGPoint){5,0},3);
+    CGGradientRelease(g);
+    failures+=pixels[0][0][0]<250 || pixels[0][7][2]<250 ||
+              pixels[0][3][0]<125 || pixels[0][3][0]>130 || pixels[0][3][2]<125;
+    // The tile origin is fixed in user space, including negative indices.
+    unsigned char texels[8]={0,255,0,255, 0,0,255,255};
+    void *tileCtx=CGBitmapContextCreate(texels,2,1,8,8,rgb,1);
+    void *tile=CGBitmapContextCreateImage(tileCtx);
+    CGContextRelease(tileCtx);
+    CGContextDrawTiledImage(c,(CGRect){{1,0},{2,1}},tile);
+    CGImageRelease(tile);
+    failures+=pixels[1][0][2]<250 || pixels[2][1][1]<250 || pixels[0][7][1]<250;
+    memset(pixels,0,sizeof pixels);
+    float dash[]={2};
+    CGContextSetLineDash(c,0,dash,1);
+    CGContextMoveToPoint(c,0,1.5f);
+    CGContextAddLineToPoint(c,8,1.5f);
+    CGContextStrokePath(c);
+    failures+=pixels[2][0][3]<250 || pixels[2][2][3] || pixels[2][4][3]<250 || pixels[2][7][3];
+    CGContextSetLineDash(c,0,0,0);
+    CGContextRelease(c); CGColorSpaceRelease(rgb);
+    printf("S5LBOX-HLE-QUARTZ-PAINT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 static unsigned path_smoke(void) {
     unsigned failures=0;
     unsigned char px[16][16][4]={0};
@@ -3247,6 +3362,14 @@ static unsigned path_smoke(void) {
     CGPathAddLineToPoint(triangle,0,12,0);
     CGPathAddLineToPoint(triangle,0,0,12);
     CGPathCloseSubpath(triangle);
+    void *copy=CGPathCreateCopy(triangle);
+    CGPathAddPath(triangle,0,copy);
+    TextTransform shift={1,0,0,1,-20,0};
+    failures+=!CGPathContainsPoint(copy,&shift,(CGPoint){22,2},0);
+    failures+=CGPathContainsPoint(copy,0,(CGPoint){11,11},0);
+    failures+=CGPathContainsPoint(triangle,0,(CGPoint){2,2},1);
+    CGPathRelease(triangle);
+    triangle=copy;
     CGContextSaveGState(c);
     CGContextTranslateCTM(c,2,1);
     CGContextBeginPath(c);
@@ -4313,6 +4436,24 @@ static unsigned bitmap_format_smoke(void) {
         void *provider=CGDataProviderCreateDirect(&state,16,&cb);
         // The first two samples are ASCII '0' and '1'.
         void *mask=CGImageMaskCreate(1,2,8,8,1,provider,0,0);
+        float range[2]={1,0};
+        void *inverse=CGImageMaskCreate(1,2,8,8,1,provider,range,0);
+        range[0]=0;
+        const float *copyRange=CGImageGetDecode(inverse);
+        failures+=CGImageGetDecode(mask)!=0 || !copyRange || copyRange[0]!=1 || copyRange[1]!=0;
+        CGImageRelease(inverse);
+        unsigned char masked[3][4][4]={0};
+        void *dest=CGBitmapContextCreate(masked,4,3,8,16,rgb,1);
+        CGContextSaveGState(dest);
+        CGContextTranslateCTM(dest,1,0);
+        CGContextClipToMask(dest,(CGRect){{0,0},{2,2}},mask);
+        CGContextSetRGBFillColor(dest,1,1,1,1);
+        CGContextFillRect(dest,(CGRect){{-1,0},{4,3}});
+        failures+=masked[1][1][3]!=207 || masked[2][2][3]!=206 || masked[0][1][3] || masked[1][3][3];
+        CGContextRestoreGState(dest);
+        CGContextFillRect(dest,(CGRect){{3,0},{1,1}});
+        failures+=masked[2][3][3]!=255;
+        CGContextRelease(dest);
         CGDataProviderRelease(provider);
         failures += !mask || !CGImageIsMask(mask);
         failures += CGImageGetColorSpace(mask)!=0 || !CGImageGetColorSpace(image);
@@ -4794,7 +4935,7 @@ static unsigned foundation_compat_smoke(void) {
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
     unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
-    failures += serialization_smoke();
+    failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+decimal_smoke();
     failures += runtime_io_smoke();
@@ -4881,7 +5022,7 @@ static unsigned foundation_compat_smoke(void) {
     failures += [[basicCopy toValue] longValue]!=2 || [[basicCopy byValue] longValue]!=3;
     failures += ![[basicCopy keyPath] isEqualToString:@"opacity"];
     [basicCopy release]; failures += [from retainCount]!=1; [from release];
-    return failures+screenFailures+kvc_smoke()+sort_smoke()+toolbar_smoke()+redraw_smoke()+transaction_smoke()+archive_smoke()+passive_view_smoke()+toolbar_archive_smoke()+geometry_dictionary_smoke()+progress_view_smoke()+cell_background_smoke()+scanner_string_smoke()+binary_heap_smoke()+thread_identity_smoke()+condition_smoke()+thread_dispatch_smoke()+png_export_smoke()+file_manager_lifetime_smoke()+text_shadow_smoke()+control_lifetime_smoke()+view_order_smoke();
+    return failures+screenFailures+kvc_smoke()+sort_smoke()+toolbar_smoke()+redraw_smoke()+transaction_smoke()+archive_smoke()+passive_view_smoke()+toolbar_archive_smoke()+geometry_dictionary_smoke()+progress_view_smoke()+cell_background_smoke()+scanner_string_smoke()+binary_heap_smoke()+thread_identity_smoke()+condition_smoke()+spinlock_smoke()+thread_dispatch_smoke()+png_export_smoke()+file_manager_lifetime_smoke()+text_shadow_smoke()+control_lifetime_smoke()+view_order_smoke();
 }
 
 int main(int argc,char **argv) {

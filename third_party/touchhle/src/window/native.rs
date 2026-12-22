@@ -506,6 +506,104 @@ mod tests {
         };
         assert_eq!(touches[&FingerId::Touch(8)], (120., 120.));
     }
+    // Use an actual UIKit hierarchy without opening a host window or GL context.
+    // The native-window resource tests in CI supply the Mach-O bundle.
+    #[cfg(feature = "native-window")]
+    #[test]
+    #[ignore = "requires S5LBOX_HLE_SMOKE_APP"]
+    fn resource_tests_uikit_rotation_and_touch_mapping() {
+        use crate::bundle::Bundle;
+        use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+        use crate::frameworks::uikit;
+        use crate::fs::BundleData;
+        use crate::objc::{id, msg, msg_class, release};
+
+        let mut queue = VecDeque::new();
+        let path = std::env::var_os("S5LBOX_HLE_SMOKE_APP").unwrap();
+        let data = BundleData::open_any(std::path::Path::new(&path)).unwrap();
+        let (bundle, fs) = Bundle::new_bundle_and_fs_from_host_path(data, true).unwrap();
+        let opts = Options {
+            headless: true,
+            ..Default::default()
+        };
+        let env = &mut Environment::new(bundle, fs, opts, vec![]).unwrap();
+        env.cpu.regs_mut()[crate::cpu::Cpu::SP] = 0xfffffff0;
+        let mut surface = window(&mut queue);
+        surface.surface.abi_version = 3;
+        surface.surface.width = 480;
+        env.window = Some(Box::new(surface));
+        let pool: id = msg_class![env; NSAutoreleasePool new];
+        let _: id = msg_class![env; UIApplication new];
+        let device: id = msg_class![env; UIDevice currentDevice];
+        let frame = CGRect {
+            origin: CGPoint { x: 0., y: 0. },
+            size: CGSize {
+                width: 320.,
+                height: 480.,
+            },
+        };
+        let win: id = msg_class![env; UIWindow alloc];
+        let win: id = msg![env; win initWithFrame:frame];
+        let root: id = msg_class![env; UIView alloc];
+        let root: id = msg![env; root initWithFrame:frame];
+        let vc: id = msg_class![env; _RotationProbe new];
+        () = msg![env; vc setView:root];
+        () = msg![env; win addSubview:root];
+        () = msg![env; win makeKeyAndVisible];
+
+        // Rejected upside-down rotation changes the device orientation only.
+        for (device_angle, interface, tag) in [(3i32, 3, 13), (2, 3, 13), (4, 4, 34), (1, 1, 41)] {
+            queue.push_back(InputEvent {
+                kind: 10,
+                finger: device_angle.into(),
+                ..Default::default()
+            });
+            queue.push_back(InputEvent {
+                kind: 1,
+                finger: 1,
+                x: 0.25,
+                y: 0.625,
+                ..Default::default()
+            });
+            let opts = Options::default();
+            env.window_mut().poll_for_events(&opts);
+            let _ = uikit::handle_events(env);
+            let actual_device: i32 = msg![env; device orientation];
+            let actual_interface: i32 = msg![env; vc interfaceOrientation];
+            let actual_tag: i32 = msg![env; root tag];
+            assert_eq!(
+                (actual_device, actual_interface, actual_tag),
+                (device_angle, interface, tag)
+            );
+            let (width, height) = if interface == 1 {
+                (320., 480.)
+            } else {
+                (480., 320.)
+            };
+            let bounds: CGRect = msg![env; root bounds];
+            assert!(
+                (bounds.size.width - width).abs() < 0.01
+                    && (bounds.size.height - height).abs() < 0.01
+            );
+
+            env.window_mut().poll_for_events(&opts);
+            let Some(Event::TouchesDown(points)) = env.window_mut().pop_event() else {
+                panic!("lost touch after orientation event")
+            };
+            let (x, y) = points[&FingerId::Touch(1)];
+            let p = CGPoint { x, y };
+            let relative: CGPoint = msg![env; root convertPoint:p fromView:win];
+            assert!(
+                (relative.x - width * 0.25).abs() < 0.01
+                    && (relative.y - height * 0.625).abs() < 0.01,
+                "orientation {interface}: {relative:?}"
+            );
+        }
+        release(env, vc);
+        release(env, root);
+        release(env, win);
+        release(env, pool);
+    }
     #[test]
     fn viewport_presentation_keeps_native_resolution_and_maps_off_center_taps() {
         unsafe extern "C" fn record(ctx: *mut c_void, x: u32, y: u32, w: u32, h: u32) -> i32 {

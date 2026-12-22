@@ -16,7 +16,7 @@ use super::{CGFloat, CGRect, CGSize};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::{CFRelease, CFRetain, CFTypeRef};
 use crate::image::Image;
-use crate::mem::{ConstPtr, GuestUSize};
+use crate::mem::{ConstPtr, GuestUSize, MutPtr};
 use crate::objc::{autorelease, nil, objc_classes, ClassExports, HostObject, ObjC};
 use crate::Environment;
 
@@ -54,7 +54,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 // visible anywhere.
 @implementation _touchHLE_CGImage: NSObject
 - (())dealloc {
-    let space = env.objc.borrow::<CGImageHostObject>(this).color_space;
+    let object = env.objc.borrow::<CGImageHostObject>(this);
+    let space = object.color_space;
+    if !object.decode.is_null() {
+        env.mem.free(object.decode.cast());
+    }
     CGColorSpaceRelease(env, space);
     env.objc.dealloc_object(this, &mut env.mem)
 }
@@ -65,6 +69,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 struct CGImageHostObject {
     image: Image,
     is_mask: bool,
+    decode: MutPtr<CGFloat>,
     // Lazily created and owned by this image. CGImageGetColorSpace borrows it.
     color_space: CGColorSpaceRef,
 }
@@ -90,6 +95,7 @@ pub fn from_image(env: &mut Environment, image: Image) -> CGImageRef {
     let host_obj = Box::new(CGImageHostObject {
         image,
         is_mask: false,
+        decode: MutPtr::null(),
         color_space: nil,
     });
     let class = env.objc.get_known_class("_touchHLE_CGImage", &mut env.mem);
@@ -230,8 +236,30 @@ fn CGImageMaskCreate(
         return nil;
     };
     let image = from_image(env, mask);
-    env.objc.borrow_mut::<CGImageHostObject>(image).is_mask = true;
+    let obj = env.objc.borrow_mut::<CGImageHostObject>(image);
+    obj.is_mask = true;
+    if !decode.is_null() {
+        obj.decode = copy_mask_decode(&mut env.mem, range);
+    }
     image
+}
+
+fn copy_mask_decode(mem: &mut crate::mem::Mem, range: [CGFloat; 2]) -> MutPtr<CGFloat> {
+    let ptr: MutPtr<CGFloat> = mem.alloc(2 * crate::mem::guest_size_of::<CGFloat>()).cast();
+    mem.write(ptr, range[0]);
+    mem.write(ptr + 1, range[1]);
+    ptr
+}
+
+fn CGImageGetDecode(env: &mut Environment, image: CGImageRef) -> ConstPtr<CGFloat> {
+    if image == nil {
+        ConstPtr::null()
+    } else {
+        env.objc
+            .borrow::<CGImageHostObject>(image)
+            .decode
+            .cast_const()
+    }
 }
 
 pub(super) fn CGImageIsMask(env: &mut Environment, image: CGImageRef) -> bool {
@@ -292,7 +320,9 @@ fn CGImageCreateCopyWithColorSpace(
     color_space: CGColorSpaceRef,
 ) -> CGImageRef {
     // The backing pixels have already been expanded to RGBA.
-    if image == nil || CGImageIsMask(env, image) || color_space == nil
+    if image == nil
+        || CGImageIsMask(env, image)
+        || color_space == nil
         || CGColorSpaceGetModel(env, color_space) != kCGColorSpaceModelRGB
     {
         return nil;
@@ -460,10 +490,15 @@ fn CGImageCreateWithImageInRect(
     let crop = from_image(env, new_img);
     let source = env.objc.borrow::<CGImageHostObject>(image);
     let is_mask = source.is_mask;
+    let decode = source.decode;
     let space = source.color_space;
     let space = CGColorSpaceRetain(env, space);
     let result = env.objc.borrow_mut::<CGImageHostObject>(crop);
     result.is_mask = is_mask;
+    if !decode.is_null() {
+        let range = [env.mem.read(decode), env.mem.read(decode + 1)];
+        result.decode = copy_mask_decode(&mut env.mem, range);
+    }
     result.color_space = space;
     crop
 }
@@ -478,6 +513,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGImageCreateCopyWithColorSpace(_, _)),
     export_c_func!(CGImageCreateWithPNGDataProvider(_, _, _, _)),
     export_c_func!(CGImageCreateWithJPEGDataProvider(_, _, _, _)),
+    export_c_func!(CGImageGetDecode(_)),
     export_c_func!(CGImageGetAlphaInfo(_)),
     export_c_func!(CGImageGetColorSpace(_)),
     export_c_func!(CGImageGetWidth(_)),

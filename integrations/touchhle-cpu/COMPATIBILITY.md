@@ -1,8 +1,8 @@
-# Additional touchHLE compatibility targets
+# touchHLE compatibility checks
 
-This matrix covers 20 additional utility apps and 20 additional games. It is a
-validation plan, not a list of supported apps. The original 20-app investigation
-remains documented in [the integration notes](README.md).
+The first two tables track 20 utility apps and 20 games. The last table covers
+additional apps tested on the phone. See [the integration notes](README.md)
+for the original Legacy Store sample and instructions for rotation and tilt.
 
 A pass requires the listed functions, readable graphics, responsive input,
 sustained use without a crash or stall, and save/relaunch checks where applicable.
@@ -12,24 +12,24 @@ alone is never a pass. Results apply only to the exact version and tested build.
 The initial device baseline uses build `d9052b50`, an iPhone 6s Plus running iOS
 15.8.5, and an offline iPhone OS 3.1.3 profile. The guest OS is not booted.
 Archives and private test logs are not distributed in this repository.
-The latest 40-app desktop startup sweep uses `00d5abae` with a shared OpenAL
+An early 40-app desktop startup sweep used `00d5abae` with a shared OpenAL
 library on Windows. Thirteen apps remained running for 25 seconds; the other
 27 encountered a startup failure. These observations identify blockers and do
 not establish functionality. Device results below identify their tested build.
 
 ## Utilities
 
-| App | Version | Required functional checks | Latest result |
+| App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
-| PCalc RPN Calculator | 2.3.3 | Arithmetic, scientific and RPN operations; settings persist | Desktop startup: missing CFNumberFormatterCreate. |
-| Convertbot — The Amazing Unit Converter | 1.6.1 | Convert units and switch categories; saved choices persist | Device build 39dfa4bd: passes sound initialization, then fails on missing NSNumberFormatter. |
-| Units - Unit Converter for your iPhone | 1.9.1 | Convert length, mass and temperature; navigate categories | Blocked: black display after more than two minutes; input did not reveal usable UI. |
-| Flashlight RGB | 1.0.2 | Change RGB controls and restore saved color | Blocked: missing UINavigationBar. |
+| PCalc RPN Calculator | 2.3.3 | Arithmetic, scientific and RPN operations; settings persist | On `ffc80772`, startup passed the earlier dictionary callback and stopped at `CFDictionaryGetValueIfPresent`. Arithmetic remains unverified. |
+| Convertbot — The Amazing Unit Converter | 1.6.1 | Convert units and switch categories; saved choices persist | On `a182cfec`, startup reached `NSDecimalNumber` and stopped. |
+| Units - Unit Converter for your iPhone | 1.9.1 | Convert length, mass and temperature; navigate categories | On `a182cfec`, the screen stayed black for two minutes. A tap did not reveal controls. Home returned to Apps. |
+| Flashlight RGB | 1.0.2 | Change RGB controls and restore saved color | On `e7db5a0a`, swipes changed the color from cyan to blue to white. It reopened on white. Persistence of a non-default color still needs checking. |
 | iHandy Level Free | 1.60.0 | Tilt response, calibration and saved calibration | Desktop startup: missing NSCalendar. |
-| Clock | 2.0.2 | Clock updates, settings and timer behavior | Device build 3ffc8cb7: passes key-value getters and setters, then fails on missing change-observer registration. |
+| Clock | 2.0.2 | Clock updates, settings and timer behavior | On `e7db5a0a`, Info opened and the analog selection survived Home and relaunch. On `a182cfec`, local time matched the phone. The timer remains untested. |
 | Notes | 1.0 | Create, edit, delete and reopen a saved note | Desktop startup: missing WebPreferences. |
 | ToDo | 2.0 | Create, complete and edit tasks; relaunch persistence | Desktop startup: missing NSPersistentStoreCoordinator. |
-| SketchBook Mobile | 1.5 | Draw, undo, save and reopen a sketch | Redraw, archives, NIB toolbars and geometry dictionaries pass ARMv6 checks. Desktop startup now reaches missing UINavigationController setNavigationBarHidden:animated:. Drawing and persistence remain unverified. |
+| SketchBook Mobile | 1.5 | Draw, undo, save and reopen a sketch | On `e7db5a0a`, the terms screen appeared. The test ended there. Drawing and persistence remain unverified. |
 | Good Reader (large PDF viewer) - read big PDF files with reflow | 3.8.1 | Open a local document, navigate pages and remember position | Desktop startup: guest CPU memory fault; cause unconfirmed. |
 | Stanza | 3.2 | Open an offline book, turn pages and save position | Desktop startup: missing UITabBarController. |
 | Brushes - iPhone Edition | 2.2.2 | Draw, undo and reopen saved artwork | Desktop startup: missing CGImageMaskCreate. |
@@ -44,38 +44,50 @@ not establish functionality. Device results below identify their tested build.
 
 ## Games
 
-| App | Version | Required functional checks | Latest result |
+| App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
 | Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | Device build b065e116: menus respond and the first level renders; gameplay is slow. Tilt control, stage completion and persistence remain unverified. |
-| Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | Device build 23a5d292: Quick Race renders and continues running; pause and options respond. Tilt steering, race completion and persistence remain unverified. |
+| Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | On `a182cfec`, Quick Race responded to left and right steering with the optional tilt pad. Pause and Resume worked. Race completion and persistence remain unverified. |
 | Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | Desktop startup passes address parsing and number-type queries. It now stops at the mutable URL request timeout setter. |
 | Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | Desktop startup: missing UINavigationController setNavigationBarHidden:animated:. |
 | Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | Device build 1f8d4c8e: race renders; pause labels are upright and the paused frame remains visible. Resume works after the delegate lifetime fix; a second pause and End Game return to the main menu. Tilt steering, race completion, sustained play and persistence remain unverified. |
 | R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | Desktop startup: unsupported compressed texture format 0x8c92 in the desktop OpenGL backend. Device behavior remains unverified. |
 | Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | NIB progress views now decode and draw; ARMv6 state and pixel checks pass. Desktop startup advances to missing UIPickerView dataSource support. Functionality remains unverified. |
 | Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | Desktop startup: no crash during 25 seconds; functionality unverified. |
-| Edge | 1.62 | Complete a level, precise controls and saved progress | Device build 60bd8788: offline install passes; blank display persists beyond three minutes. |
-| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | On desktop, jump input, Game Over and Retry work. The local leaderboard still showed 278 m and 104 m after reopening. The distance displays correctly. Leaderboard tabs respond but the back arrow did not. |
-| Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On iPhone, a saved Grasslands mission resumed. Build b0714bec also displays the map list after a fresh offline install, scrolling and relaunch. Older test profiles may need a cache rebuild. Multi-wave play remains unverified. |
+| Edge | 1.62 | Complete a level, precise controls and saved progress | On `a182cfec`, New Game opened level 1, but only a diagonal line appeared for over 90 seconds. Gameplay is blocked. |
+| Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | On `54e9c8ae`, a jump cleared the first gap and the run reached 180 m. Retry, pause, Resume and Exit worked. Local Scores retained the run and earlier 104 m scores, and Back worked. |
+| Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On `e7db5a0a`, four towers were placed in Grasslands. Pause, fast-forward and Save & Quit worked. Reopening and resuming restored all four towers. Loading took about 45–55 seconds. See the older cache notes below. |
 | Minigore | 7.0 | Movement and firing through sustained combat; restart | Desktop startup: CFURL string conversion rejects the requested character encoding. Gameplay remains unverified. |
 | iCopter | 1.4 | Sustained flight, restart and saved high score | Device build cf7c00bf: transitions now complete; short flights render and touch holds/releases work. Collisions return to the title normally. Score 122 survives Home and relaunch. Longer play and frame pacing remain unverified. |
 | Flight Control | 1.9.2 | Draw landing paths through a session; saved score | Desktop startup: missing glRenderbufferStorageMultisampleAPPLE. |
 | Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | Desktop startup: missing NSNetServiceBrowser. |
-| Trism | 1.4 | Complete a puzzle session and retain progress | Desktop build 106a36be passes title shadows, parameterless delayed selectors and relative view insertion; startup now reaches missing NSNumberFormatter. |
+| Trism | 1.4 | Complete a puzzle session and retain progress | On `a182cfec`, Infinism opened and Start Game displayed the board. Dragging a tile stopped execution at `CGContextBeginPath`. |
 | Aqua Forest | 1.1.3 | Draw and interact with a physics scene; complete a level | Device build b6082ad3: category and level menus work; touch-tutorial scenes respond to swipes, and a drawing tutorial displays water drawn with a sustained stroke. The material picker opens but clips some labels. Level completion, saved progress, sustained frame pacing and audio remain unverified. |
-| Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | Device build 52d6dcea renders the mission, saves to an empty slot, closes normally through Home and retains the slot after reopening. Loading that slot restores the rendered mission, and Resume responds. Save-slot dates display without the previous NSDateFormatter failure. Tilt steering, firing, mission completion and sustained play remain unverified. |
+| Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | On `ffc80772`, a saved mission resumed. The tilt pad lifted the helicopter, moved it right and turned it left. The fire button highlighted and pause opened. A complete mission remains unverified. |
 | SPACE DEADBEEF | 1.01 | Sustained gameplay, firing, pause/resume and restart | Desktop startup: no crash during 25 seconds; functionality unverified. |
-| Trace | 1.3 | Draw paths, complete a stage and retain progress | Device build 23a5d292: orientation corrected, first two levels completed, platform drawing and jumping work. First-level completion time survives relaunch and app reinstall; longer play remains untested. |
+| Trace | 1.3 | Draw paths, complete a stage and retain progress | On `e7db5a0a`, drawing, moving and jumping completed World 1 level 3 and opened level 4. On `23a5d292`, the level 1 time survived relaunch and reinstall. |
 
-## Additional reported games
+## Additional iPhone tests
 
-| App | Version | Latest device result |
+| App | Version | Observed result |
 | --- | --- | --- |
 | Angry Birds | 1.0 | On build b0714bec, the offline profile retained a score of 29,870 through an in-place update. A drag and release completed level 1 with 31,080. The new high score, two stars and unlocked level 3 survived Home and relaunch. Initial loading still takes tens of seconds. |
-| Super Monkey Ball Lite | 1.0 | Build 3322b6fd: title reached within 40 seconds; mode selection, level flyover and tilt-calibration screens respond. Build 3de6bf45 again reaches the title, mode selection and calibration screens, and Home closes normally. Physical calibration and stage completion remain unverified. This is separate from the full version above. |
-| Beer Pong U | 1.2 | Build 46f9c6f9: the oversized-read crash is fixed on the iPhone; Time Attack and CPU Challenge render, and shot-style, help and quit controls respond. Relaunch works. Build 6fde244b confirms landscape presentation with no local override. Build 106a36be again passes Time Attack rendering, advancing timer, Lob selection, quit-to-menu and normal Home closure. The game uses physical tilt to throw; throwing, scoring and saved results remain unverified. |
+| Super Monkey Ball Lite | 1.0 | On `a182cfec`, the optional tilt pad at 25° held the calibration target for five seconds. Forward movement advanced the tutorial to the right-turn instruction. Completing a stage and physical tilt remain unverified. |
+| Beer Pong U | 1.2 | On `ffc80772`, menu taps worked at all four screen angles. In Time Attack the rotated tilt pad charged and released a Lob. Reset Rotation worked during pause, but the game clock advanced on resume. Scoring remains unverified. |
+| Doodle Jump | 1.0 | On `a182cfec`, steering with the tilt pad reached 1,266 points. Pause and Resume worked. |
+| Fruit Ninja | 1.0 | On `e7db5a0a`, swipe input cut fruit and improved the best score from 36 to 40. Retry and pause worked. |
+| Pocket God | 1.0 | On `e7db5a0a`, the add button created two characters and dragging moved a character. |
+| Tetris | 1.0.55 | On `e7db5a0a`, Marathon level 1 responded to swipes, scored 74 points and resumed after pause. Startup took about 100 seconds. |
+| Geekbench | 2.2.8 | On `54e9c8ae`, the offline benchmark completed in about 15 minutes. Results scrolled and Back returned to the start. Nothing was uploaded. |
+| Battleship | 1.0.6 | On `ffc80772`, the keyboard accepted a name and Classic opened. A ship dragged to the selected squares after a quarter turn. After Reset Rotation, a shot at E5 landed on E5, the opponent took its turn and the menu reopened. Loading to name entry took about 105 seconds. |
+| Bowmaster | 1.0 | On `ffc80772`, Play opened the first stage. Targets moved and pause and resume worked. Several effects and counters rendered as colored blocks. Scoring remains unverified. |
+| MONOPOLY | 1.1.13 | On `ffc80772`, startup progressed past the segmented control and stopped at `setEnabled:` on a label. |
+| Plants vs. Zombies | 1.0 | On `ffc80772`, startup advanced past audio notifications and stopped at `OSSpinLockTry`. |
 
-## Runtime changes under validation
+## Earlier runtime investigations
+
+These notes follow individual fixes in development order. A later build in
+the tables above supersedes an earlier result for the same app.
 
 Thread exit now runs Darwin cleanup handlers and thread-local destructors before
 waking joiners. Normal return and explicit `pthread_exit` use the same cleanup;

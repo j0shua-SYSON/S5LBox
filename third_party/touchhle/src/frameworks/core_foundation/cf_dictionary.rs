@@ -20,7 +20,7 @@ use crate::frameworks::foundation::ns_dictionary::{
     CFDictionaryKeyCallBacks, CFDictionaryValueCallBacks,
 };
 use crate::frameworks::foundation::NSUInteger;
-use crate::mem::{ConstPtr, ConstVoidPtr, Mem, MutVoidPtr};
+use crate::mem::{ConstPtr, ConstVoidPtr, Mem, MutPtr, MutVoidPtr};
 use crate::objc::{id, msg, msg_class, nil};
 use crate::Environment;
 
@@ -102,6 +102,30 @@ fn CFDictionaryGetValue(
     let key: id = key.cast().cast_mut();
     let res: id = msg![env; dict objectForKey:key];
     res.cast().cast_const()
+}
+
+fn CFDictionaryGetValueIfPresent(
+    env: &mut Environment,
+    dict: CFDictionaryRef,
+    key: ConstVoidPtr,
+    out: MutPtr<ConstVoidPtr>,
+) -> bool {
+    let value = CFDictionaryGetValue(env, dict, key);
+    if value.is_null() {
+        return false;
+    }
+    if !out.is_null() {
+        env.mem.write(out, value);
+    }
+    true
+}
+
+fn CFDictionaryContainsKey(
+    env: &mut Environment,
+    dict: CFDictionaryRef,
+    key: ConstVoidPtr,
+) -> bool {
+    !CFDictionaryGetValue(env, dict, key).is_null()
 }
 
 fn CFDictionaryGetCount(env: &mut Environment, dict: CFDictionaryRef) -> CFIndex {
@@ -279,6 +303,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFDictionaryRemoveValue(_, _)),
     export_c_func!(CFDictionaryRemoveAllValues(_)),
     export_c_func!(CFDictionaryGetValue(_, _)),
+    export_c_func!(CFDictionaryGetValueIfPresent(_, _, _)),
+    export_c_func!(CFDictionaryContainsKey(_, _)),
     export_c_func!(CFDictionaryGetCount(_)),
     export_c_func!(CFDictionaryApplyFunction(_, _, _)),
     export_c_func!(CFDictionaryGetKeysAndValues(_, _, _)),

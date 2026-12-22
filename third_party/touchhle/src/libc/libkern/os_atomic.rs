@@ -22,7 +22,7 @@ fn OSAtomicAdd32(env: &mut Environment, amount: i32, value_ptr: MutPtr<i32>) -> 
 
 fn OSAtomicAdd32Barrier(env: &mut Environment, the_amount: i32, the_value: MutPtr<i32>) -> i32 {
     let curr = env.mem.read(the_value);
-    let new = curr + the_amount;
+    let new = curr.wrapping_add(the_amount);
     env.mem.write(the_value, new);
     new
 }
@@ -82,6 +82,22 @@ fn OSAtomicCompareAndSwapPtrBarrier(
     }
 }
 
+fn OSSpinLockTry(env: &mut Environment, lock: MutPtr<i32>) -> bool {
+    OSAtomicCompareAndSwap32Barrier(env, 0, 1, lock)
+}
+
+fn OSSpinLockLock(env: &mut Environment, lock: MutPtr<i32>) {
+    // All guest threads share this worker. Yield on contention so the
+    // thread holding the lock gets a chance to run and release it.
+    while !OSSpinLockTry(env, lock) {
+        env.yield_thread(crate::environment::ThreadBlock::NotBlocked);
+    }
+}
+
+fn OSSpinLockUnlock(env: &mut Environment, lock: MutPtr<i32>) {
+    env.mem.write(lock, 0);
+}
+
 fn OSMemoryBarrier(_env: &mut Environment) {
     // no-op
 }
@@ -94,5 +110,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(OSAtomicCompareAndSwap32Barrier(_, _, _)),
     export_c_func!(OSAtomicCompareAndSwapPtr(_, _, _)),
     export_c_func!(OSAtomicCompareAndSwapPtrBarrier(_, _, _)),
+    export_c_func!(OSSpinLockTry(_)),
+    export_c_func!(OSSpinLockLock(_)),
+    export_c_func!(OSSpinLockUnlock(_)),
     export_c_func!(OSMemoryBarrier()),
 ];

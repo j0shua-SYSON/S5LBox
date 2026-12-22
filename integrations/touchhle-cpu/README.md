@@ -85,6 +85,22 @@ the running guest's file service. Installation and
 updates still belong to the guest's normal installer. No per-app re-signing or
 executable-memory allocation is introduced by the interpreter.
 
+### Rotation and tilt
+
+Turn the phone to change orientation. UIKit apps can accept or decline the
+change. For a fixed-orientation app, open **Controls** (the sliders icon) and
+choose **Rotate Screen** to turn the picture clockwise by 90°. Repeat to turn
+it again or choose **Reset Rotation**. The controls stay upright. The adjustment
+lasts until you close the app.
+
+Games that request the accelerometer use device motion by default. For a
+touch alternative, choose **Show Tilt Pad**. Drag to steer, then release to
+return to the **Resting Angle**. Try 25° for Super Monkey Ball Lite's tutorial.
+Choose **Use Device Motion** to switch back.
+
+See [compatibility checks](COMPATIBILITY.md) for tested app versions, gameplay,
+saved progress and known failures. Some apps take more than a minute to start.
+
 ## Verified behavior
 
 On 2026-10-20, the integrated build passed CI and the following path passed on
@@ -225,14 +241,19 @@ returned to the main screen. The document view now requests a redraw even
 when the scroll position is unchanged. An ARMv6 test checks the first paint
 without a scroll. The older fallback tests above predate this work.
 
-Presentation ABI 2 brackets each native GLES borrow with a host graphics gate.
+Presentation ABI 3 reports the active viewport so portrait and landscape
+frames can use the original 320 × 480 or 480 × 320 pixels. The host crops
+the inactive border and supplies touch positions relative to that viewport.
+The older ABI 2 still presents the full surface.
+
+Presentation ABI 2 and later bracket each native GLES borrow with a host graphics gate.
 Context creation, destruction and frame presentation use the same gate. On
 pause or loss of host activity, it excludes the worker and drains every live
 context before returning; startup and cleanup also wait until the gate reopens.
 Raw GL calls must not escape the GLES borrow. The device checks above exercise
 the integrated lifecycle but are not a long-duration interruption stress test.
 
-## Legacy Store compatibility checks
+## Earlier Legacy Store compatibility checks
 
 All 20 selected ARMv6 app versions passed offline installation on the iOS 15.8.5
 test phone. Runtime checks found shared failures in large-file transfers,
@@ -266,7 +287,7 @@ the live-service test covers the ceiling, reuse after close, stale IDs and
 disconnect cleanup. Build `121ccd77` was installed on the phone: Angry Birds
 now reaches its menu and first level, responds to slingshot gestures and opens
 the pause menu. Home returns to the launcher, but the shutdown log exposes a
-missing `NSThread cancel` method. Completing a level is not yet verified.
+missing `NSThread cancel` method. Later builds completed level 1 and saved the result.
 The live helper is published under a new versioned executable path so existing
 installations can upgrade safely.
 

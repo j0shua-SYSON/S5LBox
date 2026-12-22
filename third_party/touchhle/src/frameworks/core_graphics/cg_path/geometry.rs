@@ -3,9 +3,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-//! Convert Quartz circular arcs to cubic segments before applying the CTM.
+//! Quartz path construction, hit testing and stroke geometry.
 use std::f32::consts::{FRAC_PI_2, TAU};
-use tiny_skia::{PathBuilder, Point, Transform};
+use tiny_skia::{FillRule, Mask, Path, PathBuilder, Point, Stroke, Transform};
 
 pub(super) fn point(t: Transform, x: f32, y: f32) -> Point {
     let mut p = Point::from_xy(x, y);
@@ -100,9 +100,68 @@ pub(super) fn arc_to(path: &mut PathBuilder, t: Transform, p1: Point, p2: Point,
     );
 }
 
+pub(super) fn stroked(path: Path, mut stroke: Stroke, t: Transform, scale: f32) -> Option<Path> {
+    // Construct each dash in user space. Path::stroke itself ignores dash
+    // settings. For a hairline, only the final outline has a device width.
+    if stroke.width == 0. && stroke.dash.is_none() {
+        stroke.width = 1.;
+        return path.stroke(&stroke, 1.);
+    }
+    let mut user = path.transform(t.invert()?)?;
+    if let Some(pattern) = stroke.dash.take() {
+        user = user.dash(&pattern, scale)?;
+    }
+    if stroke.width == 0. {
+        stroke.width = 1.;
+        user.transform(t)?.stroke(&stroke, 1.)
+    } else {
+        user.stroke(&stroke, scale)?.transform(t)
+    }
+}
+
+pub(super) fn contains(p: &Path, x: f32, y: f32, even_odd: bool) -> bool {
+    // Center the point on a single sample so curves and winding are
+    // evaluated the same way as a non-antialiased path fill.
+    let rule = if even_odd {
+        FillRule::EvenOdd
+    } else {
+        FillRule::Winding
+    };
+    let mut sample = Mask::new(1, 1).unwrap();
+    sample.fill_path(p, rule, false, Transform::from_translate(0.5 - x, 0.5 - y));
+    sample.data()[0] > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn winding_and_dashes_match_pixel_centers() {
+        let mut triangle = PathBuilder::new();
+        triangle.move_to(0., 0.);
+        triangle.line_to(12., 0.);
+        triangle.line_to(0., 12.);
+        triangle.close();
+        let single = triangle.clone().finish().unwrap();
+        triangle.push_path(&single);
+        let double = triangle.finish().unwrap();
+        assert!(contains(&single, 2., 2., false));
+        assert!(!contains(&single, 11., 11., false));
+        assert!(contains(&double, 2., 2., false));
+        assert!(!contains(&double, 2., 2., true));
+
+        let mut line = PathBuilder::new();
+        line.move_to(0., 1.5);
+        line.line_to(8., 1.5);
+        let stroke = Stroke {
+            dash: tiny_skia::StrokeDash::new(vec![2., 2.], 0.),
+            ..Default::default()
+        };
+        let ink = stroked(line.finish().unwrap(), stroke, Transform::identity(), 1.).unwrap();
+        for i in 0..8 {
+            assert_eq!(contains(&ink, i as f32 + 0.5, 1.5, false), i % 4 < 2);
+        }
+    }
     #[test]
     fn tangent_corners_and_degenerate_turns() {
         for y in [10., -10.] {

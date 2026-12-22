@@ -36,6 +36,28 @@ pub mod ui_toolbar;
 pub mod ui_view;
 pub mod ui_view_controller;
 
+// Only the embedded-window tests register this controller. It accepts both
+// landscape orientations and portrait, and uses its tag to record callbacks.
+#[cfg(all(test, feature = "native-window"))]
+const ROTATION_PROBE: crate::objc::ClassExports = crate::objc::objc_classes! {
+    (env, this, _cmd);
+    @implementation _RotationProbe: UIViewController
+    - (bool)shouldAutorotateToInterfaceOrientation:(i32)next {
+        next != 2
+    }
+    - (())willRotateToInterfaceOrientation:(i32)next duration:(f64)_duration {
+        let view: crate::objc::id = msg![env; this view];
+        () = msg![env; view setTag:next];
+    }
+    - (())didRotateFromInterfaceOrientation:(i32)previous {
+        let view: crate::objc::id = msg![env; this view];
+        let next: i32 = msg![env; view tag];
+        let pair = previous * 10 + next;
+        () = msg![env; view setTag:pair];
+    }
+    @end
+};
+
 pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     path: "/System/Library/Frameworks/UIKit.framework/UIKit",
     aliases: &[],
@@ -77,6 +99,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ui_view::ui_web_view::CLASSES,
         ui_view::ui_window::CLASSES,
         ui_view_controller::CLASSES,
+        #[cfg(all(test, feature = "native-window"))]
+        ROTATION_PROBE,
         ui_view_controller::ui_navigation_controller::CLASSES,
         ui_view_controller::ui_tab_bar_controller::CLASSES,
         ui_view_controller::ui_table_view_controller::CLASSES,

@@ -30,6 +30,9 @@ pub struct UILabelHostObject {
     font: id,
     /// `UIColor*`
     text_color: id,
+    highlighted_color: id,
+    enabled: bool,
+    highlighted: bool,
     /// `UIColor*`; nil disables the unblurred text shadow.
     shadow_color: id,
     shadow_offset: CGSize,
@@ -47,6 +50,9 @@ impl Default for UILabelHostObject {
             text: nil,
             font: nil,
             text_color: nil,
+            highlighted_color: nil,
+            enabled: true,
+            highlighted: false,
             shadow_color: nil,
             shadow_offset: CGSize {
                 width: 0.0,
@@ -87,6 +93,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let text_color: id = msg![env; coder decodeObjectForKey:key_ns_string];
     () = msg![env; this setTextColor:text_color];
 
+    let key = get_static_str(env, "UIHighlightedTextColor");
+    let color: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setHighlightedTextColor:color];
+    let key = get_static_str(env, "UIEnabled");
+    if msg![env; coder containsValueForKey:key] {
+        let enabled: bool = msg![env; coder decodeBoolForKey:key];
+        () = msg![env; this setEnabled:enabled];
+    }
     let key_ns_string = get_static_str(env, "UIBackgroundColor");
     let bg_color: id = msg![env; coder decodeObjectForKey:key_ns_string];
     let bg_color = if bg_color == nil {
@@ -122,6 +136,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         text,
         font,
         text_color,
+        highlighted_color,
+        enabled: _,
+        highlighted: _,
         shadow_color,
         shadow_offset: _,
         text_alignment: _,
@@ -133,6 +150,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, text);
     release(env, font);
     release(env, text_color);
+    release(env, highlighted_color);
     release(env, shadow_color);
     msg_super![env; this dealloc]
 }
@@ -186,6 +204,30 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setMinimumFontSize:(CGFloat)size {
     env.objc.borrow_mut::<UILabelHostObject>(this).minimum_font_size = size.max(0.0);
+    () = msg![env; this setNeedsDisplay];
+}
+
+- (bool)isEnabled {
+    env.objc.borrow::<UILabelHostObject>(this).enabled
+}
+- (())setEnabled:(bool)enabled {
+    env.objc.borrow_mut::<UILabelHostObject>(this).enabled = enabled;
+    () = msg![env; this setNeedsDisplay];
+}
+- (bool)isHighlighted {
+    env.objc.borrow::<UILabelHostObject>(this).highlighted
+}
+- (())setHighlighted:(bool)highlighted {
+    env.objc.borrow_mut::<UILabelHostObject>(this).highlighted = highlighted;
+    () = msg![env; this setNeedsDisplay];
+}
+- (id)highlightedTextColor {
+    env.objc.borrow::<UILabelHostObject>(this).highlighted_color
+}
+- (())setHighlightedTextColor:(id)color {
+    retain(env, color);
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<UILabelHostObject>(this).highlighted_color, color);
+    release(env, old);
     () = msg![env; this setNeedsDisplay];
 }
 
@@ -305,6 +347,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         text,
         font,
         text_color,
+        highlighted_color,
+        enabled,
+        highlighted,
         shadow_color,
         shadow_offset,
         text_alignment,
@@ -356,12 +401,14 @@ pub const CLASSES: ClassExports = objc_classes! {
         },
     };
 
+    let text_color = if highlighted && highlighted_color != nil { highlighted_color } else { text_color };
     // Draw the same glyph layout twice: an offset, unblurred shadow behind the
     // foreground. Both passes use the existing context transform and clipping.
     for (color, offset) in [(shadow_color, shadow_offset), (text_color, CGSize::default())] {
         if color == nil { continue; }
         let (r, g, b, a) = ui_color::get_rgba(&env.objc, color);
-        CGContextSetRGBFillColor(env, context, r, g, b, a);
+        let opacity = if enabled { a } else { 0.5 * a };
+        CGContextSetRGBFillColor(env, context, r, g, b, opacity);
         let mut rect = rect;
         rect.origin.x += offset.width;
         rect.origin.y += offset.height;

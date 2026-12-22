@@ -1052,7 +1052,50 @@ pub fn get_data(objc: &ObjC, context: CGContextRef) -> (GuestUSize, GuestUSize, 
     (bitmap_data.width, bitmap_data.height, bitmap_data.data)
 }
 
+/// Sample a repeating image in user space. The image origin is at the top
+/// of a tile while bitmap coordinates start at the lower left.
+fn CGContextDrawTiledImage(
+    env: &mut Environment,
+    c: CGContextRef,
+    tile: CGRect,
+    image: CGImageRef,
+) {
+    if c.is_null() || image.is_null() || tile.size.width <= 0. || tile.size.height <= 0. {
+        return;
+    }
+    let as_mask = cg_image::CGImageIsMask(env, image);
+    let image = cg_image::borrow_image(&env.objc, image);
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, c);
+    let inverse = drawer.transform.invert();
+    let fill = drawer.rgb_fill_color();
+    for y in 0..drawer.height() {
+        for x in 0..drawer.width() {
+            let user = inverse.apply_to_point(CGPoint {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+            });
+            let u = ((user.x - tile.origin.x) / tile.size.width).rem_euclid(1.);
+            let v = ((user.y - tile.origin.y) / tile.size.height).rem_euclid(1.);
+            let sx = ((u * w as f32) as u32).min(w - 1);
+            let sy = h - 1 - ((v * h as f32) as u32).min(h - 1);
+            let dest = (x as i32, y as i32);
+            if let Some(color) = image.get_pixel((sx as i32, sy as i32)) {
+                if as_mask {
+                    drawer.cover(dest, fill, color.3);
+                } else {
+                    drawer.put_pixel(dest, color, true);
+                }
+            }
+        }
+    }
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CGContextDrawTiledImage(_, _, _)),
     export_c_func!(CGContextBeginTransparencyLayer(_, _)),
     export_c_func!(CGContextEndTransparencyLayer(_)),
     export_c_func!(CGBitmapContextCreate(_, _, _, _, _, _, _)),

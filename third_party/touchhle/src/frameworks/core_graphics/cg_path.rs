@@ -70,6 +70,49 @@ fn CGPathCreateMutable(env: &mut Environment) -> CGPathRef {
     env.objc
         .alloc_object(class, Box::<MutablePath>::default(), &mut env.mem)
 }
+fn CGPathCreateCopy(env: &mut Environment, path: CGPathRef) -> CGPathRef {
+    if path.is_null() {
+        return path;
+    }
+    let copy = env.objc.borrow::<MutablePath>(path).0.clone();
+    let new = CGPathCreateMutable(env);
+    env.objc.borrow_mut::<MutablePath>(new).0 = copy;
+    new
+}
+
+fn CGPathAddPath(env: &mut Environment, dst: CGPathRef, m: MatrixPtr, src: CGPathRef) {
+    if src.is_null() {
+        return;
+    }
+    let path = env.objc.borrow::<MutablePath>(src).0.clone().finish();
+    mutable(env, dst, m, |p, t| append(p, t, path));
+}
+
+fn CGPathContainsPoint(
+    env: &mut Environment,
+    path: CGPathRef,
+    m: MatrixPtr,
+    point: CGPoint,
+    even_odd: bool,
+) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    // Quartz applies this transform to the query point, not the path.
+    let pt = if m.is_null() {
+        point
+    } else {
+        env.mem.read(m).apply_to_point(point)
+    };
+    if !pt.x.is_finite() || !pt.y.is_finite() {
+        return false;
+    }
+    let Some(p) = env.objc.borrow::<MutablePath>(path).0.clone().finish() else {
+        return false;
+    };
+    geometry::contains(&p, pt.x, pt.y, even_odd)
+}
+
 fn CGPathRetain(env: &mut Environment, path: CGPathRef) -> CGPathRef {
     if path.is_null() {
         path
@@ -288,6 +331,35 @@ fn CGContextSetLineWidth(env: &mut Environment, c: CGContextRef, width: f32) {
             .width = width;
     }
 }
+fn CGContextSetLineDash(
+    env: &mut Environment,
+    c: CGContextRef,
+    phase: f32,
+    lengths: ConstPtr<f32>,
+    count: u32,
+) {
+    if c.is_null() || count > 65536 || (count != 0 && lengths.is_null()) {
+        return;
+    }
+    let dash = if count == 0 {
+        None
+    } else {
+        let mut parts: Vec<_> = (0..count).map(|i| env.mem.read(lengths + i)).collect();
+        if count % 2 == 1 {
+            parts.extend_from_within(..);
+        }
+        let Some(dash) = tiny_skia::StrokeDash::new(parts, phase) else {
+            return;
+        };
+        Some(dash)
+    };
+    env.objc
+        .borrow_mut::<CGContextHostObject>(c)
+        .paint
+        .stroke
+        .dash = dash;
+}
+
 fn CGContextSetLineCap(env: &mut Environment, c: CGContextRef, cap: i32) {
     if !c.is_null() {
         env.objc
@@ -391,21 +463,11 @@ fn draw(env: &mut Environment, c: CGContextRef, path: Option<Path>, mode: i32) {
         let s = env.objc.borrow::<CGContextHostObject>(c);
         let t = s.transform;
         let color = s.paint.stroke_color;
-        let mut stroke = s.paint.stroke.clone();
+        let stroke = s.paint.stroke.clone();
         // The current path is in device space. Stroke in user space when
         // possible so an anisotropic CTM does not give every edge one width.
         let scale = t.a.hypot(t.b).max(t.c.hypot(t.d)).max(1.);
-        let matrix = matrix(t);
-        let outline = if stroke.width == 0. {
-            stroke.width = 1.;
-            path.stroke(&stroke, 1.)
-        } else {
-            matrix
-                .invert()
-                .and_then(|inv| path.transform(inv))
-                .and_then(|p| p.stroke(&stroke, scale))
-                .and_then(|p| p.transform(matrix))
-        };
+        let outline = geometry::stroked(path, stroke, matrix(t), scale);
         if let Some(p) = outline {
             paint(env, c, &p, FillRule::Winding, Some(color));
         }
@@ -471,9 +533,47 @@ fn clip(env: &mut Environment, c: CGContextRef, path: Option<Path>, rule: FillRu
     if c.is_null() {
         return;
     }
-    let Some(mut new) = mask(env, c, path.as_ref(), rule) else {
+    let Some(new) = mask(env, c, path.as_ref(), rule) else {
         return;
     };
+    intersect_clip(env, c, new);
+}
+
+fn CGContextClipToMask(
+    env: &mut Environment,
+    c: CGContextRef,
+    rect: CGRect,
+    image: super::cg_image::CGImageRef,
+) {
+    if c.is_null() || image.is_null() {
+        return;
+    }
+    let Some(mut result) = mask(env, c, None, FillRule::Winding) else {
+        return;
+    };
+    // Mask creation already inverts the samples and applies its decode
+    // array. Ordinary monochrome images carry positive coverage in red.
+    let channel = if super::cg_image::CGImageIsMask(env, image) {
+        3
+    } else {
+        0
+    };
+    let source = super::cg_image::borrow_image(&env.objc, image);
+    let (w, h) = source.dimensions();
+    if w > 0 && h > 0 {
+        let stride = result.width() as usize;
+        let drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, c);
+        for ((x, y), (u, v)) in drawer.iter_transformed_pixels(rect) {
+            let row = h - 1 - ((v * h as f32) as u32).min(h - 1);
+            let col = ((u * w as f32) as u32).min(w - 1);
+            result.data_mut()[y as usize * stride + x as usize] =
+                source.pixels()[((row * w + col) as usize) * 4 + channel];
+        }
+    }
+    intersect_clip(env, c, result);
+}
+
+fn intersect_clip(env: &mut Environment, c: CGContextRef, mut new: Mask) {
     let state = env.objc.borrow_mut::<CGContextHostObject>(c);
     if let Some(previous) = &state.paint.clip {
         for (dst, &src) in new.data_mut().iter_mut().zip(previous.data()) {
@@ -509,6 +609,9 @@ fn CGContextClipToRect(env: &mut Environment, c: CGContextRef, rect: CGRect) {
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGPathCreateMutable()),
+    export_c_func!(CGPathCreateCopy(_)),
+    export_c_func!(CGPathAddPath(_, _, _)),
+    export_c_func!(CGPathContainsPoint(_, _, _, _)),
     export_c_func!(CGPathRetain(_)),
     export_c_func!(CGPathRelease(_)),
     export_c_func!(CGPathIsEmpty(_)),
@@ -533,6 +636,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextAddArc(_, _, _, _, _, _, _)),
     export_c_func!(CGContextAddArcToPoint(_, _, _, _, _, _)),
     export_c_func!(CGContextSetLineWidth(_, _)),
+    export_c_func!(CGContextSetLineDash(_, _, _, _)),
     export_c_func!(CGContextSetLineCap(_, _)),
     export_c_func!(CGContextSetLineJoin(_, _)),
     export_c_func!(CGContextSetStrokeColorWithColor(_, _)),
@@ -545,6 +649,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextStrokeRect(_, _)),
     export_c_func!(CGContextStrokeLineSegments(_, _, _)),
     export_c_func!(CGContextClip(_)),
+    export_c_func!(CGContextClipToMask(_, _, _)),
     export_c_func!(CGContextEOClip(_)),
     export_c_func!(CGContextClipToRect(_, _)),
 ];
