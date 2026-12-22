@@ -238,6 +238,13 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             paths->spi0 = true;
         } else if (!strcmp(argv[i], "--i2c0-sensors") && !options->sensors) {
             options->sensors = true;
+        } else if (!strcmp(argv[i], "--compass-trim") && !options->has_trim && i + 3 < argc - 2) {
+            for (unsigned j = 0; j < 3; ++j) {
+                uint64_t x;
+                if (!decimal(argv[++i], UINT8_MAX, &x)) return false;
+                options->trim[j] = (uint8_t)x;
+            }
+            options->has_trim = true;
         } else {
             const char **path;
             if (!strcmp(argv[i], "--iboot")) path = &paths->iboot;
@@ -259,6 +266,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!options->nand_ordinary || paths->nand) &&
            (!paths->ecc || paths->fmi) &&
            (!paths->wait_page || paths->ecc) &&
+           (!options->has_trim || options->sensors) &&
            (!options->pmu0.mode || options->sensors) &&
            (!options->pmu_setup || options->pmu0.mode == N88_PMU0_SAMPLE) &&
            (!paths->readback || paths->dsim) &&
@@ -281,7 +289,7 @@ int main(int argc, char **argv) {
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
-              "[--i2c0-sensors [--pmu-reg0 N|pending [--pmu-setup]]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--i2c0-sensors [--compass-trim X Y Z] [--pmu-reg0 N|pending [--pmu-setup]]] [--nor-empty-banks [--nor-erased-pair]] "
               "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -447,7 +455,8 @@ int main(int argc, char **argv) {
                options.nor_erased ? "with fresh NVRAM and erased sectors fa/fb" :
                options.nor_empty_banks ? "with two fresh NVRAM banks only" : "without array");
     if (options.sensors)
-        puts("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e without EEPROM, 1f absent");
+        printf("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e %s, 1f absent\n",
+               options.has_trim ? "with virtual trim" : "without EEPROM");
     if (paths.dsim)
         printf("iBoot DSIM body %u instructions, %u delays, %u controller writes, "
                "explicit idle state and 24 MHz clocks\n",
@@ -556,6 +565,11 @@ int main(int argc, char **argv) {
                " sequence=%" PRIu64 " pending=%u remaining=%" PRIu32 "\n",
                (unsigned)guest.swi.known, guest.swi.control, guest.swi.str_delay,
                guest.swi.sequence, (unsigned)guest.swi.pending, guest.swi.remaining);
+    if (options.has_trim)
+        printf("Compass trim=%02x/%02x/%02x gain=%02x/%02x/%02x mode=%02x\n",
+               (unsigned)options.trim[0], (unsigned)options.trim[1], (unsigned)options.trim[2],
+               (unsigned)guest.compass.gain[0], (unsigned)guest.compass.gain[1],
+               (unsigned)guest.compass.gain[2], (unsigned)guest.compass.ms1);
     if (options.sensors) {
         const s5l8920_i2c_t *bus = &guest.board.i2c[0];
         printf("I2C0 accel=%" PRIu64 " compass=%" PRIu64 " nacks=%" PRIu64 "\n",

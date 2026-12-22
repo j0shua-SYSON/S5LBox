@@ -96,7 +96,9 @@ typedef struct {
     bool empty_config;
     bool nor_erased; /* Fresh, erased pair of 4 KiB sectors below the NVRAM banks. */
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
-    bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
+    bool sensors; /* I2C0 accelerometer and single compass. */
+    bool has_trim;
+    uint8_t trim[3]; /* AK8973 EEPROM 66..68 only, no default. */
     n88_pmu0_t pmu0;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     bool zero_backlight;

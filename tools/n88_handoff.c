@@ -389,13 +389,15 @@ static bool configure_dart(s5l8920_t *board, const n88_dart_inputs_t *inputs) {
     return true;
 }
 
-static bool configure_sensors(n88_handoff_t *g) {
+static bool configure_sensors(n88_handoff_t *g, const n88_options_t *options) {
+    uint8_t eeprom[AK8973_EEPROM_SIZE] = {0};
+    if (options->has_trim) memcpy(eeprom + 4, options->trim, sizeof options->trim);
     /* N88 iBoot at 0x4ff04e24 writes zero to the auxiliary byte. The
      * kernel uses this prior configuration without writing it again. */
     g->board.bus.write8(g->board.bus.ctx, S5L8920_I2C_BASE + 0x14, 0);
     return !arm_bus_access_failed(&g->board.bus) &&
            lis331dl_init(&g->accelerometer, true, 1000000) &&
-           ak8973_init(&g->compass, true, false, NULL, 0);
+           ak8973_init(&g->compass, true, false, eeprom, options->has_trim ? 0x70 : 0);
 }
 
 static bool configure_display(n88_handoff_t *g, size_t length, const n88_options_t *options,
@@ -428,6 +430,9 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     if (!g || !tree || !length || length > N88_TREE_CAPACITY) return false;
     if (options) {
         if (!options->has_die && (options->die_low || options->die_high)) return false;
+        if (options->has_trim && !options->sensors) return false;
+        if (!options->has_trim && (options->trim[0] || options->trim[1] || options->trim[2]))
+            return false;
         const n88_pmu0_t *p = &options->pmu0;
         if (options->pmu_setup && p->mode != N88_PMU0_SAMPLE) return false;
         if (p->mode != N88_PMU0_GUARDED && !options->sensors) return false;
@@ -461,7 +466,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
          !n88_llb_audio_init(&g->board, options->llb, &a8, &g->audio_steps)) ||
         (options && options->gpio && !configure_gpio(&g->board, options->gpio)) ||
         (options && options->dart && !configure_dart(&g->board, options->dart)) ||
-        (options && options->sensors && !configure_sensors(g)) ||
+        (options && options->sensors && !configure_sensors(g, options)) ||
         (options && !configure_display(g, length, options, &a8)) ||
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);

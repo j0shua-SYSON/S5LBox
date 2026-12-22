@@ -480,6 +480,35 @@ static int test_sensors(void) {
     return 0;
 }
 
+static int test_trim(void) {
+    const uint8_t bytes[] = {0, 0x8a, 0xff};
+    n88_options_t o = {.has_trim = true, .trim = {0, 0x8a, 0xff}};
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.sensors = true;
+    o.has_trim = false;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.has_trim = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    memset(o.trim, 0, sizeof o.trim);
+    CHECK(guest.compass.eeprom_known == 0x70 && !memcmp(guest.compass.eeprom + 4, bytes, 3));
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_I2C_BASE;
+    for (unsigned t = 0; t < 2400; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(!sensor_request(0x1e, 0xe0, 2) && !wait_for_sensor(1620, N88_TICK_OK));
+    b->write32(b->ctx, base + 12, 0x10);
+    for (unsigned t = 0; t < 7200; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(!sensor_request(0x1e, 0x66 + i, -1) && !wait_for_sensor(2160, N88_TICK_OK));
+        CHECK(b->read32(b->ctx, base + 12) == 0x10 && b->read32(b->ctx, base + 0x20) == bytes[i]);
+        b->write32(b->ctx, base + 12, 0x10);
+    }
+    CHECK(guest.compass_transfers == 4 && !guest.address_nacks);
+    CHECK(!sensor_request(0x1e, 0x65, -1) && !wait_for_sensor(2160, N88_TICK_I2C0));
+    CHECK(guest.compass_transfers == 4 && !guest.board.i2c[0].rx_count);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int pmu_request(unsigned reg, unsigned len, uint32_t data) {
     arm_bus_t *b = &guest.bus;
     const uint32_t base = S5L8920_I2C_BASE;
@@ -1078,6 +1107,7 @@ int main(void) {
     CHECK(!test_dart());
     CHECK(!test_spi0());
     CHECK(!test_sensors());
+    CHECK(!test_trim());
     CHECK(!test_pmu_first_read());
     CHECK(!test_pmu_setup());
     CHECK(!test_display_guards());

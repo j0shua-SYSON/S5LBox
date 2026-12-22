@@ -3308,6 +3308,18 @@ status and events. No PMU event, input pin level, or sensor calibration is
 inferred. With sample 4 the next pending request reads one byte at compass
 register 0x66.
 
+### Virtual compass trim
+
+`--compass-trim X Y Z` requires `--i2c0-sensors`. Three decimal bytes
+supply just registers `0x66..0x68` of the AK8973 EEPROM. Other bytes
+stay unknown. Reads still require the correct mode and elapsed setup
+time. Omitting the option leaves the entire EEPROM unknown.
+
+With PMU setup and test input `119 119 122`, the first read completes.
+The next I2C0 request reads four bytes at PMU address `0x74`, offset
+`0x05`, after 339,303,875 steps. The compass remains in EEPROM mode.
+No physical trim values or magnetic field samples are assumed.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use
