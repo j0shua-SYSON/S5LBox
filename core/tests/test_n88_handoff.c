@@ -924,6 +924,37 @@ static int test_display_guards(void) {
     return 0;
 }
 
+static int test_nor_erased(void) {
+    n88_options_t o = {.empty_config = true, .nor_erased = true};
+    CHECK(!n88_handoff_init(&guest, tree, used, &o) && !guest.spi0_storage);
+    o.nor_empty_banks = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    b->write32(b->ctx, S5L8920_GPIO_BASE + 4 * 148, 0x213);
+    b->write32(b->ctx, S5L8920_CLOCK_SELECT_BASE + 4 * 19, 0xf01);
+    CHECK(s5l8920_clock_gate_configure(m, 9, 15) && n88_spi0_attach(&guest));
+    CHECK(guest.nor_erased && guest.spi0_storage);
+    for (unsigned i = 0xfa000; i < 0xfc000; ++i) CHECK(guest.spi0_storage[i] == 0xff);
+    for (unsigned i = 0; i < SST25VF080B_KNOWN_WORDS; ++i)
+        CHECK(guest.spi0_flash.known_sectors[i] == (i == 7 ? 0xfc000000u : 0u));
+    for (unsigned i = 0; i < 2400; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    const uint8_t end[] = {3, 0x0f, 0xbf, 0xff, 0xff, 0xff};
+    CHECK(!spi0_request(end, sizeof end));
+    for (unsigned i = 0; i < 96; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    for (unsigned i = 0; i < 5; ++i) CHECK(b->read32(b->ctx, S5L8920_SPI_BASE + 0x20) == 0xff);
+    CHECK(b->read32(b->ctx, S5L8920_SPI_BASE + 0x20) == 0x5a);
+    b->write32(b->ctx, S5L8920_GPIO_BASE + 4 * 148, 0x213);
+    const uint8_t prior[] = {3, 0x0f, 0x9f, 0xff, 0xff};
+    CHECK(!spi0_request(prior, sizeof prior));
+    for (unsigned i = 0; i < 79; ++i) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+    CHECK(n88_handoff_tick(&guest) == N88_TICK_SPI0 && guest.spi0_flash.address == 0xf9fff);
+    CHECK(guest.spi0_bytes == 10 && !arm_bus_access_failed(b));
+    n88_handoff_free(&guest);
+    CHECK(!guest.nor_erased && !guest.spi0_storage);
+    return 0;
+}
+
 static int test_nor_banks(void) {
     n88_options_t options = {.nor_empty_banks = true};
     CHECK(!n88_handoff_init(&guest, tree, used, &options));
@@ -1009,6 +1040,7 @@ int main(void) {
     CHECK(!test_virtual_die());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
+    CHECK(!test_nor_erased());
 
     /* The CLI validates the complete LLB before the isolated call.
      * An immediate return in a synthetic unit case cannot provide clocks. */

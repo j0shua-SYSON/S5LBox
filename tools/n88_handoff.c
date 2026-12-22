@@ -213,6 +213,7 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
         if (!id) return false;
         memcpy(id, options->product_id, N88_PRODUCT_ID_SIZE);
     }
+    if (options && options->nor_erased && !options->nor_empty_banks) return false;
     if (options && options->nor_empty_banks && !options->empty_config) return false;
     if (options && options->empty_config) {
         /* Missing SrNm/SwBh records leave the original fields untouched.
@@ -227,6 +228,10 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
              * Copy the prepared bytes now, before the guest can edit RAM. */
             g->spi0_storage = malloc(SST25VF080B_SIZE);
             if (!g->spi0_storage) return false;
+            if (options->nor_erased) {
+                memset(g->spi0_storage + 0xfa000, 0xff, 0x2000);
+                g->nor_erased = true;
+            }
             memcpy(g->spi0_storage + 0xfc000, bank, S5L8920_NVRAM_PROXY_SIZE);
             memcpy(g->spi0_storage + 0xfe000, bank, S5L8920_NVRAM_PROXY_SIZE);
         }
@@ -469,8 +474,10 @@ bool n88_spi0_attach(n88_handoff_t *g) {
     const sst25vf080b_timing_t timing = {7000, 18000000, 19000000, 20000000, 35000000};
     if (!g || !g->board.ram || g->board.timebase_ticks || g->board.spi_flash[0]) return false;
     if (g->spi0_storage) {
-        /* Only the four initialized 4 KiB sectors are known. */
-        const uint32_t known[SST25VF080B_KNOWN_WORDS] = {[7] = 0xf0000000u};
+        /* The lower 250 sectors stay unavailable in both configurations. */
+        const uint32_t known[SST25VF080B_KNOWN_WORDS] = {
+            [7] = g->nor_erased ? 0xfc000000u : 0xf0000000u
+        };
         if (!sst25vf080b_init_partial(&g->spi0_flash, g->spi0_storage, SST25VF080B_SIZE,
                                       known, &timing, true, true)) return false;
     } else if (!sst25vf080b_init_unbacked(&g->spi0_flash, &timing, true, true)) {

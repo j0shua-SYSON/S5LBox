@@ -121,3 +121,7 @@ expect_failure("Usage" ${args} 1 --virtual-die 4294967296 0 "${unknown}" "${unkn
 expect_failure("Usage" ${args} 1 --virtual-die 1 -1 "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 --virtual-die 1 2 --virtual-die 3 4 "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 --virtual-die 0 4294967295 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${spi_args} --empty-config --nor-erased-pair "${unknown}" "${unknown}")
+set(erased_args ${spi_args} --empty-config --nor-empty-banks --nor-erased-pair)
+expect_failure("Usage" ${args} 1 ${erased_args} --nor-erased-pair "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 ${erased_args} "${unknown}" "${unknown}")

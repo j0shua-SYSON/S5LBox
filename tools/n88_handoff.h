@@ -62,6 +62,7 @@ typedef struct {
     uint64_t sdhc_resets, sdhc_starts;
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */
+    bool nor_erased;
     uint64_t spi0_bytes;
     lis331dl_t accelerometer;
     ak8973_t compass;
@@ -92,6 +93,7 @@ typedef struct {
     bool has_seed;
     uint16_t seed;
     bool empty_config;
+    bool nor_erased; /* Fresh, erased pair of 4 KiB sectors below the NVRAM banks. */
     bool nor_empty_banks; /* Two copies of the fresh empty_config proxy. */
     bool sensors; /* I2C0 accelerometer and single compass, no EEPROM data. */
     n88_pmu0_t pmu0;

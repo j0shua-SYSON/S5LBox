@@ -3285,6 +3285,20 @@ With both the PMU read and NAND page left pending, the kernel consumes
 the properties while constructing its platform UUID. Using test words
 `305419896 341`, SPI0 subsequently requests data at NOR offset `0xfa000`.
 
+## Erased sectors next to the NVRAM banks
+
+`--nor-erased-pair` requires `--nor-empty-banks`. The two 4 KiB NOR
+sectors starting at offsets `0xfa000` and `0xfb000` start erased
+on a fresh virtual chip. The N88 tree identifies both regions. Each
+array byte there starts at `0xff`. The two NVRAM banks retain their
+previous contents and the 250 lower sectors remain unavailable.
+
+With a virtual die and the first PMU and NAND reads still pending, the
+kernel reads both additional sectors over SPI. At a bound of 410 million
+steps the CPU is in the delay loop following WFI while the IOP polls
+the outstanding page request. This provides no populated flash records
+or page completion.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

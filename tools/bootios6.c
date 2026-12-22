@@ -185,6 +185,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->empty_config = true;
         } else if (!strcmp(argv[i], "--nor-empty-banks") && !options->nor_empty_banks) {
             options->nor_empty_banks = true;
+        } else if (!strcmp(argv[i], "--nor-erased-pair") && !options->nor_erased) {
+            options->nor_erased = true;
         } else if (!strcmp(argv[i], "--chip-b5") && !options->chip_b5) {
             options->chip_b5 = true;
         } else if (!strcmp(argv[i], "--virtual-die") && !options->has_die && i + 2 < argc - 2) {
@@ -261,6 +263,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
              !options->audio_routes && !options->no_device_keys) ||
             paths->llb) &&
            (!paths->panel || (paths->gpio_levels && paths->readback)) &&
+           (!options->nor_erased || options->nor_empty_banks) &&
            (!options->nor_empty_banks || (paths->spi0 && options->empty_config));
 }
 
@@ -275,7 +278,8 @@ int main(int argc, char **argv) {
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
-              "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
+              "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
               stderr);
@@ -437,6 +441,7 @@ int main(int argc, char **argv) {
                (unsigned)guest.board.dart[1].table_input_mask);
     if (paths.spi0)
         printf("SPI0 cold SST25VF080B candidate %s, 24 MHz NCLK, GPIO 148, gate 9\n",
+               options.nor_erased ? "with fresh NVRAM and erased sectors fa/fb" :
                options.nor_empty_banks ? "with two fresh NVRAM banks only" : "without array");
     if (options.sensors)
         puts("I2C0 auxiliary byte zero, 400 kHz, LIS331DL 1d, AK8973 1e without EEPROM, 1f absent");
