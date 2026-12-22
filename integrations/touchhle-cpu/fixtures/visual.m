@@ -2249,6 +2249,17 @@ static unsigned provider_smoke(void) {
     return failures;
 }
 typedef struct { unsigned location,length; } NSRange;
+@interface NSArray (ArrayRangeTests)
+- (id)subarrayWithRange:(NSRange)range;
+- (unsigned)indexOfObjectIdenticalTo:(id)object;
+@end
+@interface NSMutableArray (ArrayRangeTests)
+- (void)removeObjectsInRange:(NSRange)range;
+- (void)removeObject:(id)object;
+- (void)removeObjectIdenticalTo:(id)object;
+- (void)removeLastObject;
+- (void)removeObjectsInArray:(id)array;
+@end
 @interface UITextField : UIControl
 - (void)setDelegate:(id)delegate;
 - (void)setText:(id)text;
@@ -2866,7 +2877,18 @@ static unsigned sort_smoke(void) {
     NSMutableArray *single=[NSMutableArray arrayWithObject:objects[0]];
     NSMutableArray *pair=[NSMutableArray arrayWithObjects:objects count:2];
     failures += [single count]!=1 || [pair count]!=2 || [[NSMutableArray arrayWithObjects:0] count]!=0;
-    [single removeAllObjects]; [pair removeAllObjects];
+    NSMutableArray *sequence=[NSMutableArray arrayWithObjects:@"a",@"b",@"b",@"c",@"b",@"a",0];
+    NSArray *slice=[sequence subarrayWithRange:(NSRange){1,3}];
+    failures += [slice count]!=3 || ![[slice objectAtIndex:2] isEqualToString:@"c"];
+    [sequence removeObjectsInRange:(NSRange){6,0}];
+    [sequence removeObjectsInRange:(NSRange){2,2}];
+    failures += [sequence count]!=4 || [sequence indexOfObjectIdenticalTo:@"b"]!=1;
+    [sequence removeObject:@"b"];
+    failures += [sequence count]!=2 || ![[sequence objectAtIndex:1] isEqualToString:@"a"];
+    [sequence removeObjectIdenticalTo:@"a"];
+    failures += [sequence count]!=0;
+    [sequence removeLastObject];
+    [single removeAllObjects]; [pair removeObjectsInArray:pair];
     failures += [single count]!=0 || [pair count]!=0;
     NSMutableString *key=[@"score" mutableCopy];
     NSSortDescriptor *score=[[NSSortDescriptor alloc] initWithKey:key ascending:1];
@@ -4534,6 +4556,25 @@ static unsigned runtime_io_smoke(void) {
     failures += freopen(path,"rb",stream)!=stream;
     char check[9]={0};
     failures += fread(check,1,8,stream)!=8 || memcmp(check,"word 34!",8)!=0;
+    failures += freopen(path,"w+b",stream)!=stream;
+    // A signed char is promoted to int before it reaches fputc. In
+    // particular, writing -1 is a successful 0xff byte, not EOF.
+    for (int byte=-128;byte<128;byte++) failures += fputc(byte,stream)!=(unsigned char)byte;
+    failures += fputc(0x141,stream)!='A' || ftell(stream)!=257;
+    failures += fseek(stream,0,SEEK_SET)!=0;
+    unsigned char binary[257]={0};
+    failures += fread(binary,1,sizeof binary,stream)!=sizeof binary;
+    for (int i=0;i<256;i++) failures += binary[i]!=(unsigned char)(i-128);
+    failures += binary[256]!='A' || ungetc(EOF,stream)!=EOF || ungetc(-2,stream)!=254;
+    failures += fread(binary,1,2,stream)!=1 || binary[0]!=254 || ftell(stream)!=257;
+    failures += freopen(path,"w+",stream)!=stream;
+    failures += fputs("abc\ntail",stream)==EOF || fseek(stream,0,SEEK_SET)!=0;
+    memset(check,'?',sizeof check);
+    failures += fgets(check,1,stream)!=check || check[0]!=0 || ftell(stream)!=0;
+    failures += fgets(check,4,stream)!=check || strcmp(check,"abc")!=0 || check[4]!='?';
+    failures += fgets(check,4,stream)!=check || strcmp(check,"\n")!=0;
+    failures += fgets(check,sizeof check,stream)!=check || strcmp(check,"tail")!=0;
+    failures += fgets(check,sizeof check,stream)!=NULL;
     failures += fclose(stream)!=0 || remove(path)!=0;
     printf("S5LBOX-HLE-RUNTIME-IO %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;

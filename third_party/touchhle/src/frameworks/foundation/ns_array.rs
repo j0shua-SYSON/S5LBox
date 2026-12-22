@@ -187,6 +187,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     NSNotFound as NSUInteger
 }
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object {
+    let count: NSUInteger = msg![env; this count];
+    for i in 0..count {
+        let current: id = msg![env; this objectAtIndex:i];
+        if current == object { return i; }
+    }
+    NSNotFound as NSUInteger
+}
+
+- (id)subarrayWithRange:(NSRange)range {
+    let count: NSUInteger = msg![env; this count];
+    let end = range.location.checked_add(range.length).expect("invalid subarray range");
+    assert!(end <= count, "subarray range out of bounds");
+    let mut values = Vec::with_capacity(range.length as usize);
+    for i in range.location..end {
+        let object: id = msg![env; this objectAtIndex:i];
+        values.push(retain(env, object));
+    }
+    let result = from_vec(env, values);
+    autorelease(env, result)
+}
+
 - (bool)containsObject:(id)object {
     let idx: NSUInteger = msg![env; this indexOfObject:object];
     idx != NSNotFound as NSUInteger
@@ -352,6 +374,27 @@ pub const CLASSES: ClassExports = objc_classes! {
     res
 }
 
+- (())removeObjectsInRange:(NSRange)range {
+    let count: NSUInteger = msg![env; this count];
+    let end = range.location.checked_add(range.length).expect("invalid removal range");
+    assert!(end <= count, "array removal range out of bounds");
+    // Dispatch the primitive so that subclasses and CFArray release callbacks
+    // preserve their own element ownership rules.
+    for i in (range.location..end).rev() {
+        () = msg![env; this removeObjectAtIndex:i];
+    }
+}
+
+- (())removeObjectIdenticalTo:(id)object {
+    let count: NSUInteger = msg![env; this count];
+    for i in (0..count).rev() {
+        let current: id = msg![env; this objectAtIndex:i];
+        if current == object {
+            () = msg![env; this removeObjectAtIndex:i];
+        }
+    }
+}
+
 - (())addObjectsFromArray:(id)other { // NSArray*
     let enumerator: id = msg![env; other objectEnumerator];
     loop {
@@ -462,17 +505,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     build_description(env, this)
 }
 
-- (id)subarrayWithRange:(NSRange)range {
-    let mut tmp = Vec::new();
-    tmp.extend_from_slice(
-        &env.objc.borrow::<ArrayHostObject>(this).array[range.location as usize..(range.location + range.length) as usize]
-    );
-    for &obj in &tmp {
-        retain(env, obj);
-    }
-    let res = from_vec(env, tmp);
-    autorelease(env, res)
-}
 
 @end
 
@@ -701,8 +733,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             to_remove.push(i);
         }
     }
-    // TODO: runtime here is O(n^2), it could be O(n) instead
-    for i in to_remove {
+    // Later indices are invalidated by removing an earlier occurrence.
+    for i in to_remove.into_iter().rev() {
         () = msg![env; this removeObjectAtIndex:i];
     }
 }
@@ -719,8 +751,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())removeLastObject {
-    let object = env.objc.borrow_mut::<ArrayHostObject>(this).array.pop().unwrap();
-    release(env, object)
+    let object = env.objc.borrow_mut::<ArrayHostObject>(this).array.pop();
+    if let Some(object) = object { release(env, object); }
 }
 
 - (())removeAllObjects {
@@ -729,11 +761,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     for object in array {
         release(env, object);
     }
-
-    env.objc.borrow_mut::<ArrayHostObject>(this).array = Vec::new()
 }
 
 - (())removeObjectsInArray:(id)other { // NSArray*
+    if this == other {
+        () = msg![env; this removeAllObjects];
+        return;
+    }
     let other_count: NSUInteger = msg![env; other count];
     if other_count == 0 {
         return;

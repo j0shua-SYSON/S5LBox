@@ -220,7 +220,10 @@ fn fread(
     // Yes, the item_size/n_items split doesn't mean anything. The C standard
     // really does expect you to just multiply and divide like this, with no
     // attempt being made to ensure a whole number are read or written!
-    let mut total_size = item_size.checked_mul(n_items).unwrap();
+    let Some(mut total_size) = item_size.checked_mul(n_items) else {
+        set_errno(env, EINVAL);
+        return 0;
+    };
     let FILEHostObject {
         ref mut pushbacks, ..
     } = env
@@ -231,13 +234,21 @@ fn fread(
         let to_copy = pushbacks.len().min(total_size as usize);
         let offset = pushbacks.len() - to_copy;
 
-        _ = &pushbacks[offset..].reverse();
+        pushbacks[offset..].reverse();
         let to_copy: GuestUSize = to_copy.try_into().unwrap();
         env.mem
             .bytes_at_mut(buffer.cast(), to_copy)
             .copy_from_slice(&pushbacks[offset..]);
         pushbacks.truncate(offset);
 
+        // ungetc moved this descriptor back. Move it forward for the bytes
+        // provided by the pushback stack, as fgetc does for a single byte.
+        if to_copy != 0 {
+            let FILE { fd } = env.mem.read(file_ptr);
+            if posix_io::lseek(env, fd, to_copy.into(), SEEK_CUR) < 0 {
+                return to_copy / item_size;
+            }
+        }
         if total_size == to_copy {
             return total_size / item_size;
         }
@@ -306,46 +317,51 @@ fn __srget(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
 }
 
 fn ungetc(env: &mut Environment, c: i32, file_ptr: MutPtr<FILE>) -> i32 {
-    assert!(c != EOF); // TODO
+    if c == EOF {
+        return EOF;
+    }
     _touchHLE_check_file_object_lock(env, file_ptr);
     let FILE { fd } = env.mem.read(file_ptr);
-    let curr_offset = posix_io::lseek(env, fd, 0, SEEK_CUR);
-    assert!(curr_offset > 0);
-    // Note: successful seeking clears EOF indicator
-    let new_offset = posix_io::lseek(env, fd, -1, SEEK_CUR);
-    assert!(new_offset >= 0); // TODO: handle error
+    if posix_io::lseek(env, fd, 0, SEEK_CUR) <= 0
+        || posix_io::lseek(env, fd, -1, SEEK_CUR) < 0
+    {
+        return EOF;
+    }
     let FILEHostObject {
         ref mut pushbacks, ..
     } = env
         .libc_state
         .stdio
         .get_file_host_obj_mut(&mut env.mem, file_ptr);
-    pushbacks.push(c.try_into().unwrap());
-    log_dbg!("ungetc pushbacks: {:?}", pushbacks);
-    c
+    pushbacks.push(c as u8);
+    i32::from(c as u8)
 }
 
 fn fgets(
     env: &mut Environment,
     str: MutPtr<u8>,
-    size: GuestUSize,
+    size: i32,
     stream: MutPtr<FILE>,
 ) -> MutPtr<u8> {
+    if size <= 0 || str.is_null() {
+        return Ptr::null();
+    }
     let mut read = 0;
-    let mut tmp = str;
-    while read < size && fread(env, tmp.cast(), 1, 1, stream) != 0 {
-        tmp += 1;
+    while read < size as u32 - 1 {
+        let byte = fgetc(env, stream);
+        if byte == EOF {
+            if read == 0 {
+                return Ptr::null();
+            }
+            break;
+        }
+        env.mem.write(str + read, byte as u8);
         read += 1;
-        if env.mem.read(tmp - 1) == b'\n' {
+        if byte == i32::from(b'\n') {
             break;
         }
     }
-
-    if read == 0 {
-        return Ptr::null();
-    } else {
-        env.mem.write(tmp, b'\0');
-    }
+    env.mem.write(str + read, 0);
     str
 }
 
@@ -353,23 +369,18 @@ fn fputs(env: &mut Environment, str: ConstPtr<u8>, stream: MutPtr<FILE>) -> i32 
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    // TODO: this function doesn't set errno or return EOF yet
-    let str_len = strlen(env, str);
-    fwrite(env, str.cast(), str_len, 1, stream)
-        .try_into()
-        .unwrap()
+    let len = strlen(env, str);
+    if len == 0 || fwrite(env, str.cast(), 1, len, stream) == len { 0 } else { EOF }
 }
 
 fn fputc(env: &mut Environment, c: i32, stream: MutPtr<FILE>) -> i32 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    let ptr: MutPtr<u8> = env.mem.alloc_and_write(c.try_into().unwrap());
-    let res = fwrite(env, ptr.cast_const().cast(), 1, 1, stream)
-        .try_into()
-        .unwrap();
+    // C converts the int argument to unsigned char. Signed bytes and EOF
+    // itself are valid input, and a successful write returns the byte.
+    let byte = c as u8;
+    let ptr = env.mem.alloc_and_write(byte);
+    let written = fwrite(env, ptr.cast_const().cast(), 1, 1, stream);
     env.mem.free(ptr.cast());
-    res
+    if written == 1 { byte.into() } else { EOF }
 }
 
 // From man page,
@@ -396,7 +407,10 @@ fn fwrite(
     _touchHLE_check_file_object_lock(env, file_ptr);
     let FILE { fd } = env.mem.read(file_ptr);
 
-    let total_size = item_size.checked_mul(n_items).unwrap();
+    let Some(total_size) = item_size.checked_mul(n_items) else {
+        set_errno(env, EINVAL);
+        return 0;
+    };
 
     // TODO: Refactor, use traits instead of this hack
     match fd {
@@ -626,11 +640,7 @@ fn putchar(env: &mut Environment, c: u8) -> i32 {
     set_errno(env, 0);
 
     if let Some(stream) = env.libc_state.stdio.redirected_stdout {
-        return if fputc(env, c.into(), stream) == 1 {
-            c.into()
-        } else {
-            EOF
-        };
+        return fputc(env, c.into(), stream);
     }
     if std::io::stdout().write_all(&[c]).is_ok() {
         c.into()
