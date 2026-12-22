@@ -11,6 +11,7 @@
 mod encoding;
 mod path_algorithms;
 
+use super::ns_decimal_number::NSDecimal;
 use super::ns_keyed_archiver::set_value_to_encode_for_current_key;
 use super::{ns_array, ns_keyed_unarchiver};
 use super::{
@@ -1291,6 +1292,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (f32)floatValue {
     float_value_common(env, this)
 }
+- (NSDecimal)decimalValue {
+    NSDecimal::parse(&to_rust_string(env, this))
+}
+
 - (f64)doubleValue {
     float_value_common(env, this)
 }

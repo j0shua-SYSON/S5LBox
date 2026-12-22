@@ -102,26 +102,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, Box::new(font), &mut env.mem)
 }
 
-- (id)initWithCoder:(id)coder {
-    let name_key = get_static_str(env, "UIFontName");
-    let name: id = msg![env; coder decodeObjectForKey:name_key];
-    let kind = if name == nil {
-        FontKind::SansRegular
-    } else {
-        get_equivalent_font(&to_rust_string(env, name)).unwrap_or(FontKind::SansRegular)
-    };
-    let size_key = get_static_str(env, "UIFontPointSize");
-    let size: CGFloat = msg![env; coder decodeFloatForKey:size_key];
-    let size = if size.is_finite() && size > 0.0 { size } else { 14.0 };
-    *env.objc.borrow_mut::<UIFontHostObject>(this) = UIFontHostObject { kind, size };
-    this
-}
-
-- (id)copyWithZone:(NSZonePtr)_zone {
-    retain(env, this);
-    this
-}
-
 // Values are checked against iPhone 3GS, iOS 4.0.1
 + (CGFloat)labelFontSize {
     17.0
@@ -172,6 +152,26 @@ pub const CLASSES: ClassExports = objc_classes! {
     };
     let new = env.objc.alloc_object(this, Box::new(host_object), &mut env.mem);
     autorelease(env, new)
+}
+
+- (id)initWithCoder:(id)coder {
+    let name_key = get_static_str(env, "UIFontName");
+    let name: id = msg![env; coder decodeObjectForKey:name_key];
+    let kind = if name == nil {
+        FontKind::SansRegular
+    } else {
+        get_equivalent_font(&to_rust_string(env, name)).unwrap_or(FontKind::SansRegular)
+    };
+    let size_key = get_static_str(env, "UIFontPointSize");
+    let size: CGFloat = msg![env; coder decodeFloatForKey:size_key];
+    let size = if size.is_finite() && size > 0.0 { size } else { 14.0 };
+    *env.objc.borrow_mut::<UIFontHostObject>(this) = UIFontHostObject { kind, size };
+    this
+}
+
+- (id)copyWithZone:(NSZonePtr)_zone {
+    retain(env, this);
+    this
 }
 
 - (CGFloat)pointSize {

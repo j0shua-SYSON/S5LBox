@@ -25,6 +25,7 @@ pub mod ns_coder;
 pub mod ns_data;
 pub mod ns_date;
 pub mod ns_date_formatter;
+mod ns_decimal_number;
 pub mod ns_dictionary;
 pub mod ns_enumerator;
 pub mod ns_error;
@@ -115,6 +116,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_url_request::CLASSES,
         ns_user_defaults::CLASSES,
         ns_value::CLASSES,
+        ns_decimal_number::CLASSES,
         ns_xml_parser::CLASSES,
     ],
     constant_exports: &[
@@ -152,6 +154,7 @@ pub struct State {
     ns_time_zone: ns_time_zone::State,
     ns_user_defaults: ns_user_defaults::State,
     ns_value: ns_value::State,
+    ns_decimal: ns_decimal_number::State,
 }
 
 #[derive(Default)]

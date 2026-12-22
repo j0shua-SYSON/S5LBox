@@ -229,7 +229,10 @@ static unsigned methods_smoke(void) {
 #if __has_warning("-Wcast-function-type-mismatch")
 #pragma clang diagnostic pop
 #endif
+typedef struct { unsigned w[5]; } NSDecimal;
 @interface NSNumber : NSObject
+- (NSDecimal)decimalValue;
+- (id)stringValue;
 + (id)numberWithBool:(BOOL)value;
 + (id)numberWithInt:(int)value;
 + (id)numberWithDouble:(double)value;
@@ -253,6 +256,7 @@ static unsigned methods_smoke(void) {
 - (CGPoint)CGPointValue;
 @end
 @interface NSString : NSObject
+- (NSDecimal)decimalValue;
 + (id)stringWithFormat:(id)format, ...;
 + (id)stringWithContentsOfURL:(id)url;
 - (id)initWithContentsOfURL:(id)url;
@@ -4183,6 +4187,52 @@ extern id CFNumberFormatterGetFormat(id);
 extern id CFNumberFormatterCreateStringWithValue(void *,id,int,const void *);
 extern id CFNumberFormatterCreateNumberFromString(void *,id,id,NSRange *,unsigned);
 extern BOOL CFNumberFormatterGetValueFromString(id,id,NSRange *,int,void *);
+@interface NSDecimalNumber : NSNumber
++ (id)decimalNumberWithString:(id)text;
++ (id)decimalNumberWithString:(id)text locale:(id)locale;
++ (id)decimalNumberWithDecimal:(NSDecimal)value;
++ (id)zero;
++ (id)one;
+- (id)initWithString:(id)text;
+- (id)decimalNumberByAdding:(id)other;
+- (id)decimalNumberByDividingBy:(id)other;
+- (id)decimalNumberByRoundingAccordingToBehavior:(id)behavior;
+- (int)compare:(id)other;
+- (id)descriptionWithLocale:(id)locale;
+@end
+@interface NSDecimalNumberHandler : NSObject
++ (id)decimalNumberHandlerWithRoundingMode:(unsigned)mode scale:(short)scale
+    raiseOnExactness:(BOOL)exact raiseOnOverflow:(BOOL)overflow
+    raiseOnUnderflow:(BOOL)underflow raiseOnDivideByZero:(BOOL)zero;
+@end
+static unsigned decimal_smoke(void) {
+    unsigned failures=0;
+    id comma=[NSDictionary dictionaryWithObject:@"," forKey:@"NSLocaleDecimalSeparator"];
+    NSDecimalNumber *a=[[NSDecimalNumber alloc] initWithString:@"0.1"];
+    NSDecimalNumber *b=[NSDecimalNumber decimalNumberWithString:@"0,2" locale:comma];
+    id sum=[a decimalNumberByAdding:b];
+    failures += ![[sum stringValue] isEqualToString:@"0.3"];
+    failures += ![[sum descriptionWithLocale:comma] isEqualToString:@"0,3"];
+    NSDecimal words=[@"-123.45" decimalValue];
+    failures += words.w[0]!=0x31fe || words.w[1]!=12345 || words.w[2] || words.w[3] || words.w[4];
+    id negative=[NSDecimalNumber decimalNumberWithDecimal:words];
+    failures += [[negative stringValue] isEqualToString:@"-123.45"]!=1;
+    id large=[NSDecimalNumber decimalNumberWithString:@"12345678901234567890123456789012345678"];
+    id copy=[NSDecimalNumber decimalNumberWithDecimal:[large decimalValue]];
+    failures += ![[copy stringValue] isEqualToString:@"12345678901234567890123456789012345678"];
+    failures += [large compare:[large decimalNumberByAdding:[NSDecimalNumber one]]]!=-1;
+    id two=[NSDecimalNumber decimalNumberWithDecimal:[[NSNumber numberWithInt:2] decimalValue]];
+    id half=[[NSDecimalNumber one] decimalNumberByDividingBy:two];
+    failures += [half doubleValue]!=0.5 || [b compare:a]!=1;
+    id handler=[NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode:3 scale:1
+        raiseOnExactness:0 raiseOnOverflow:0 raiseOnUnderflow:0 raiseOnDivideByZero:0];
+    id value=[NSDecimalNumber decimalNumberWithString:@"2.25"];
+    failures += ![[[value decimalNumberByRoundingAccordingToBehavior:handler] stringValue] isEqualToString:@"2.2"];
+    failures += ![[[a decimalNumberByDividingBy:[NSDecimalNumber zero]] stringValue] isEqualToString:@"NaN"];
+    [a release];
+    return failures;
+}
+
 static unsigned number_formatter_smoke(void) {
     unsigned failures=0;
     id locale=CFLocaleCreate(NULL,@"de_DE");
@@ -4746,7 +4796,7 @@ static unsigned foundation_compat_smoke(void) {
     unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
-    failures += number_storage_smoke()+positional_format_smoke();
+    failures += number_storage_smoke()+positional_format_smoke()+decimal_smoke();
     failures += runtime_io_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;

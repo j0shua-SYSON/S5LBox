@@ -5,6 +5,7 @@
  */
 //! The `NSValue` class cluster, including `NSNumber`.
 
+use super::ns_decimal_number::NSDecimal;
 use super::ns_string::{from_rust_ordering, from_rust_string};
 use super::{
     _nib_archive_decoder, ns_keyed_unarchiver, NSComparisonResult, NSOrderedSame, NSUInteger,
@@ -110,6 +111,16 @@ pub(crate) fn is_floating_point(env: &Environment, object: id) -> bool {
 }
 
 impl NSNumberHostObject {
+    pub(super) fn decimal(&self) -> NSDecimal {
+        if self.is_float() {
+            match self {
+                Self::Float(n) => NSDecimal::parse(&n.to_string()),
+                _ => NSDecimal::parse(&self.as_double().to_string()),
+            }
+        } else {
+            NSDecimal::parse(&self.as_i128().to_string())
+        }
+    }
     fn as_bool(&self) -> bool {
         match self {
             NSNumberHostObject::Bool(x) => *x,
@@ -442,6 +453,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 
+- (NSDecimal)decimalValue {
+    env.objc.borrow::<NSNumberHostObject>(this).decimal()
+}
+
 - (bool)boolValue {
     env.objc.borrow::<NSNumberHostObject>(this).as_bool()
 }
@@ -587,8 +602,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         (false, false) => num.as_i128().cmp(&other_num.as_i128()),
         // In case of having a float, we promote to double for comparison
         _ => {
-            // TODO: handle partial cmp fails
-            let res = num.as_double().partial_cmp(&other_num.as_double()).unwrap();
+            // NSDecimalNumber exposes an invalid result as NaN.
+            let res = num.as_double().partial_cmp(&other_num.as_double()).unwrap_or_else(|| {
+                other_num.as_double().is_nan().cmp(&num.as_double().is_nan())
+            });
             if res == Ordering::Equal {
                 // On ties, we compare as i128 as well
                 num.as_i128().cmp(&other_num.as_i128())
