@@ -101,6 +101,8 @@ typedef struct {
     bool audio_routes; /* Original LLB setup with three AudioComplex channels. */
     bool has_product_id;
     uint8_t product_id[N88_PRODUCT_ID_SIZE];
+    bool has_die; /* Virtual CHIPID words at offsets 8 and 12. */
+    uint32_t die_low, die_high;
     bool chip_b5; /* DT chip revision 0x15, independent of the CPU revision. */
     const n88_nand_inputs_t *nand; /* Cold ID scan and publication only. */
     const uint8_t *nand_iboot; /* Matching verified iBoot for NAND discovery. */

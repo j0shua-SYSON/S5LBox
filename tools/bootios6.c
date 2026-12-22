@@ -187,6 +187,13 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->nor_empty_banks = true;
         } else if (!strcmp(argv[i], "--chip-b5") && !options->chip_b5) {
             options->chip_b5 = true;
+        } else if (!strcmp(argv[i], "--virtual-die") && !options->has_die && i + 2 < argc - 2) {
+            uint64_t low, high;
+            if (!decimal(argv[++i], UINT32_MAX, &low) || !decimal(argv[++i], UINT32_MAX, &high))
+                return false;
+            options->has_die = true;
+            options->die_low = (uint32_t)low;
+            options->die_high = (uint32_t)high;
         } else if (!strcmp(argv[i], "--zero-backlight") && !options->zero_backlight) {
             options->zero_backlight = true;
         } else if (!strcmp(argv[i], "--iboot-dsim") && !paths->dsim) {
@@ -262,7 +269,7 @@ int main(int argc, char **argv) {
     n88_options_t options = {0};
     input_paths_t paths = {0};
     if (!parse_options(argc, argv, &steps, &options, &paths)) {
-        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
+        fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] [--virtual-die LOW HIGH] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
@@ -410,6 +417,8 @@ int main(int argc, char **argv) {
            options.has_seed ? "explicit test seed" : "no seed supplied");
     if (options.empty_config)
         puts("No SrNm or SwBh factory records, fresh empty NVRAM variables");
+    if (options.has_die)
+        puts("Virtual die words supplied, N88 chip-id and unique-chip-id published");
     if (options.chip_b5)
         puts("Selected N88 chip revision B5 (0x15)");
     if (options.zero_backlight)

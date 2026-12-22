@@ -3271,6 +3271,20 @@ With both this wait and the first PMU read left pending, the kernel
 next reads the unprepared `unique-chip-id` property. With PMU sample 4
 it requests a four-byte I2C write at register 9 before that point.
 
+## Virtual N88 device identifiers
+
+`--virtual-die LOW HIGH` takes two unsigned decimal 32-bit inputs. It
+configures only CHIPID words at offsets 8 and 12 and publishes three
+properties under `/chosen`. The N88 iBoot publisher writes `chip-id`
+as `0x8920`, stores both words in `die-id`, and rearranges their low
+42 bits for `unique-chip-id`. These inputs represent a virtual device.
+They provide no keys, authorization or physical identity. Without the
+option the registers and all three placeholders stay guarded.
+
+With both the PMU read and NAND page left pending, the kernel consumes
+the properties while constructing its platform UUID. Using test words
+`305419896 341`, SPI0 subsequently requests data at NOR offset `0xfa000`.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

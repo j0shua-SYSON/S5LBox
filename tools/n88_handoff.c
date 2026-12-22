@@ -182,6 +182,25 @@ static bool configure_tree(n88_handoff_t *g, size_t length, const n88_options_t 
     memcpy(fw, version, sizeof version);
     put32(reg, PRAM_PA);
     put32(reg + 4, S5L8920_RAM_BASE + S5L8920_RAM_SIZE - PRAM_PA);
+    if (options && options->has_die) {
+        /* N88 iBoot publishes the die words verbatim and rearranges
+         * fields from their low 42 bits for unique-chip-id. */
+        uint32_t low = options->die_low, high = options->die_high;
+        uint64_t unique = ((uint64_t)(low & 0x1fffffu) << 21) |
+                          (((low >> 21) & 31u) << 16) | ((low >> 26) << 2) |
+                          ((high & 0x3fcu) << 6) | (high & 3u);
+        uint8_t *die = prepare(g, &dt, &chosen, "die-id", 8);
+        uint8_t *chip = prepare(g, &dt, &chosen, "chip-id", 4);
+        uint8_t *id = prepare(g, &dt, &chosen, "unique-chip-id", 8);
+        if (!die || !chip || !id ||
+            !s5l8920_chipid_configure(&g->board, 8, low) ||
+            !s5l8920_chipid_configure(&g->board, 12, high)) return false;
+        put32(die, low);
+        put32(die + 4, high);
+        put32(chip, 0x8920);
+        put32(id, (uint32_t)unique);
+        put32(id + 4, (uint32_t)(unique >> 32));
+    }
     if (options && options->zero_backlight) {
         dt_node_t light;
         if (dt_child(&dt, &root, "backlight", &light) != DT_OK ||
@@ -403,6 +422,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     static const arm_a8_config_t a8 = {ARM_A8_R3P2, 32, 32, 256};
     if (!g || !tree || !length || length > N88_TREE_CAPACITY) return false;
     if (options) {
+        if (!options->has_die && (options->die_low || options->die_high)) return false;
         const n88_pmu0_t *p = &options->pmu0;
         if (p->mode != N88_PMU0_GUARDED && !options->sensors) return false;
         if (p->mode != N88_PMU0_SAMPLE && p->sample) return false;

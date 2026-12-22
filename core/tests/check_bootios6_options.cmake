@@ -116,3 +116,8 @@ expect_failure("Usage" ${args} 1 --llb-clocks b --fmi --wait-page "${unknown}" "
 set(wait_args --llb-clocks b --fmi --fmi-ecc --wait-page)
 expect_failure("Usage" ${args} 1 ${wait_args} --wait-page "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 ${wait_args} "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --virtual-die 1 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --virtual-die 4294967296 0 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --virtual-die 1 -1 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 --virtual-die 1 2 --virtual-die 3 4 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 --virtual-die 0 4294967295 "${unknown}" "${unknown}")

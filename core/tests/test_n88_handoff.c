@@ -13,7 +13,7 @@
 
 static n88_handoff_t guest;
 static uint8_t tree[16384];
-static uint32_t serial, behavior, proxy;
+static uint32_t serial, behavior, proxy, die_at, soc_at, unique_at;
 static uint32_t chip, io_rates, usb_hz, audio_hz, vic_off, calibration, product_id;
 static uint32_t used, model, bus_hz, seed_at, unknown, debug, cpu_id, vram, cells_at, pwm, pmu;
 
@@ -45,7 +45,10 @@ static void build(void) {
     model = property("model", "iPhone2,1", 10);
     property("compatible", compatible, sizeof compatible);
     serial = property("serial-number", NULL, 32);
-    node("chosen", 6, 0);
+    node("chosen", 9, 0);
+    die_at = property("die-id", NULL, 8);
+    soc_at = property("chip-id", NULL, 4);
+    unique_at = property("unique-chip-id", NULL, 8);
     proxy = property("nvram-proxy-data", NULL, S5L8920_NVRAM_PROXY_SIZE);
     behavior = property("software-behavior", NULL, 16);
     seed_at = property("random-seed", NULL, 2);
@@ -587,6 +590,43 @@ static int test_sdhc(void) {
     return 0;
 }
 
+static int test_virtual_die(void) {
+    static const uint32_t vectors[][4] = {
+        {0, 0, 0, 0}, {0x12345678, 0x155, 0xcf115511, 0x28a},
+        {0x12345678, 0xfffffd55, 0xcf115511, 0x28a},
+        {0xffffffff, 0xffffffff, 0xffffffff, 0x3ff}
+    };
+    n88_options_t o = {.die_low = 1};
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    CHECK(n88_handoff_init(&guest, tree, used, NULL));
+    CHECK(!guest.board.chipid_configured && guest.unprepared[die_at] &&
+          guest.unprepared[soc_at] && guest.unprepared[unique_at]);
+    n88_handoff_free(&guest);
+    o.has_die = true;
+    for (unsigned i = 0; i < sizeof vectors / sizeof vectors[0]; ++i) {
+        o.die_low = vectors[i][0];
+        o.die_high = vectors[i][1];
+        CHECK(n88_handoff_init(&guest, tree, used, &o));
+        arm_bus_t *b = &guest.bus;
+        CHECK(guest.board.chipid_configured == 12);
+        CHECK(b->read32(b->ctx, S5L8920_CHIPID_BASE + 8) == o.die_low);
+        CHECK(b->read32(b->ctx, S5L8920_CHIPID_BASE + 12) == o.die_high);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + die_at) == o.die_low);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + die_at + 4) == o.die_high);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + unique_at) == vectors[i][2]);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + unique_at + 4) == vectors[i][3]);
+        CHECK(b->read32(b->ctx, N88_TREE_PA + soc_at) == 0x8920);
+        CHECK(!arm_bus_access_failed(b) && !guest.board.cpu.cycles && !guest.board.timebase_ticks);
+        CHECK(guest.unprepared[unknown] && guest.unprepared[chip]);
+        n88_handoff_free(&guest);
+    }
+    tree[unique_at + 7] = 1;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    tree[unique_at + 7] = 0;
+    CHECK(!guest.board.ram && !guest.board.chipid_configured);
+    return 0;
+}
+
 static int test_page_wait(void) {
     s5l8920_t *m = &guest.board;
     arm_bus_t *b = &guest.bus;
@@ -966,6 +1006,7 @@ int main(void) {
     CHECK(!test_fmi());
     CHECK(!test_fmi_ecc());
     CHECK(!test_page_wait());
+    CHECK(!test_virtual_die());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
 
