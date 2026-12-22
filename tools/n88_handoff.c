@@ -389,6 +389,27 @@ static bool configure_dart(s5l8920_t *board, const n88_dart_inputs_t *inputs) {
     return true;
 }
 
+bool n88_pmu_add_rail(n88_pmu_inputs_t *pmu, uint8_t reg, uint8_t value) {
+    if (!pmu || pmu->rail_count >= S5L8920_PMU_VOLTAGE_REGISTERS ||
+        !(reg == 0x14 || reg == 0x23 || (reg >= 0x2c && reg <= 0x2f))) return false;
+    for (unsigned i = 0; i < pmu->rail_count; ++i)
+        if (pmu->rails[i].reg == reg) return false;
+    pmu->rails[pmu->rail_count].reg = reg;
+    pmu->rails[pmu->rail_count++].value = value;
+    return true;
+}
+
+static bool configure_rails(n88_handoff_t *g) {
+    const n88_pmu_inputs_t *p = &g->pmu_inputs;
+    for (unsigned i = 0; i < p->rail_count; ++i) {
+        uint8_t reg = p->rails[i].reg;
+        for (unsigned j = 0; j < i; ++j)
+            if (p->rails[j].reg == reg) return false;
+        if (!s5l8920_pmu_voltage_configure(&g->board, reg, p->rails[i].value)) return false;
+    }
+    return true;
+}
+
 static bool configure_sensors(n88_handoff_t *g, const n88_options_t *options) {
     uint8_t eeprom[AK8973_EEPROM_SIZE] = {0};
     if (options->has_trim) memcpy(eeprom + 4, options->trim, sizeof options->trim);
@@ -438,6 +459,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
             (!pmu->has_status && (pmu->status || pmu->has_pins))) return false;
         if ((pmu->has_control && !options->pmu_setup) ||
             (!pmu->has_control && pmu->control)) return false;
+        if (pmu->rail_count > S5L8920_PMU_VOLTAGE_REGISTERS ||
+            (pmu->rail_count && !options->pmu_setup)) return false;
         if (!pmu->has_pins)
             for (unsigned i = 0; i < sizeof pmu->pins; ++i)
                 if (pmu->pins[i]) return false;
@@ -468,7 +491,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         !s5l8920_load(&g->board, N88_TREE_PA, tree, length) ||
         (options && options->llb &&
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
-        !configure_tree(g, length, options) ||
+        !configure_tree(g, length, options) || !configure_rails(g) ||
         (g->pmu_inputs.has_status && !s5l8920_pmu_status_input(&g->board, g->pmu_inputs.status)) ||
         (g->pmu_inputs.has_control && !s5l8920_pmu_control_configure(&g->board, g->pmu_inputs.control)) ||
         (options && options->no_device_keys &&
@@ -630,7 +653,11 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (!i->write && !m->pmu_config.pins_programmed)
             return s5l8920_i2c_complete(m, 0, i->sequence, true, g->pmu_inputs.pins, 8);
         return s5l8920_pmu_config_service(m, i->sequence);
-    } else if (i->address == 0x74 && g->pmu_setup && i->write) {
+    } else if (i->address == 0x74 && g->pmu_setup) {
+        for (unsigned j = 0; j < g->pmu_inputs.rail_count; ++j)
+            if (i->subaddress == g->pmu_inputs.rails[j].reg)
+                return s5l8920_pmu_voltage_service(m, i->sequence);
+        if (!i->write) return false;
         if (i->subaddress == 9 && i->length == 4)
             return s5l8920_pmu_events_service(m, i->sequence);
         if (i->subaddress == 0x12 && i->length == 2)

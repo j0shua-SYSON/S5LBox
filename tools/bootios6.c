@@ -208,6 +208,10 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->nand_ordinary = true;
         } else if (!strcmp(argv[i], "--pmu-setup") && !options->pmu_setup) {
             options->pmu_setup = true;
+        } else if (!strcmp(argv[i], "--pmu-rail") && i + 2 < argc - 2) {
+            uint64_t reg, byte;
+            if (!decimal(argv[++i], UINT8_MAX, &reg) || !decimal(argv[++i], UINT8_MAX, &byte) ||
+                !n88_pmu_add_rail(&options->pmu_inputs, (uint8_t)reg, (uint8_t)byte)) return false;
         } else if (!strcmp(argv[i], "--pmu-control") && !options->pmu_inputs.has_control &&
                    i + 1 < argc - 2) {
             uint64_t value;
@@ -290,6 +294,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!options->has_trim || options->sensors) &&
            (!options->pmu0.mode || options->sensors) &&
            (!options->pmu_setup || options->pmu0.mode == N88_PMU0_SAMPLE) &&
+           (!options->pmu_inputs.rail_count || options->pmu_setup) &&
            (!options->pmu_inputs.has_control || options->pmu_setup) &&
            (!options->pmu_inputs.has_status || options->pmu_setup) &&
            (!options->pmu_inputs.has_pins || options->pmu_inputs.has_status) &&
@@ -314,7 +319,7 @@ int main(int argc, char **argv) {
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors [--compass-trim X Y Z] [--pmu-reg0 N|pending [--pmu-setup "
-              "[--pmu-control N] [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--pmu-control N] [--pmu-rail REG BYTE]... [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
               "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -531,6 +536,16 @@ int main(int argc, char **argv) {
     if (options.pmu_inputs.has_control)
         printf("PMU control initial=%02x value=%02x\n",
                (unsigned)guest.board.pmu_control_initial, (unsigned)guest.board.pmu_control_value);
+    if (options.pmu_inputs.rail_count) {
+        const s5l8920_pmu_voltage_t *v = &guest.board.pmu_voltage;
+        printf("PMU voltage configured=%02x programmed=%02x slots=", (unsigned)v->configured,
+               (unsigned)v->programmed);
+        for (unsigned j = 0; j < S5L8920_PMU_VOLTAGE_REGISTERS; ++j) {
+            if (v->configured & (1u << j)) printf("%02x", (unsigned)v->value[j]);
+            else printf("--");
+        }
+        putchar('\n');
+    }
     if (options.pmu_inputs.has_status)
         printf("PMU external status=%08" PRIx32 "\n", options.pmu_inputs.status);
     if (options.pmu_inputs.has_pins) {

@@ -3345,6 +3345,21 @@ back. Using that input with the first pin image, the kernel reads the byte,
 sets bit 4 and reaches a read of `0x14` at 340,468,900 steps. Neighboring
 fields, analog effects and power transitions remain outside this model.
 
+## Explicit N88 voltage registers
+
+With PMU setup enabled, each `--pmu-rail REG BYTE` supplies one initial
+byte using decimal arguments. The supported register numbers are 20, 35
+and 44 through 47. Duplicate, unsupported and out-of-range entries fail.
+Only a supplied register participates in one-byte reads or programming.
+Readback reflects the latest guest write. Omitted registers leave a request
+pending, and the diagnostic separates configured and programmed slots.
+
+For one N88 LLB input combination, register 0x14 was written as 0x19,
+0x23 as 0x40 and 0x2f as 0. The 10B500 kernel later asks for 0x2d and
+0x2e. Separate experimental values for those slots are caller choices.
+This models the register transactions only. Voltage settling and physical
+rail behavior are unverified.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

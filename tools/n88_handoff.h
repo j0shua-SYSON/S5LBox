@@ -43,7 +43,12 @@ typedef struct {
     uint8_t control;
     uint32_t status;
     uint8_t pins[8];
+    unsigned rail_count;
+    struct { uint8_t reg, value; } rails[S5L8920_PMU_VOLTAGE_REGISTERS];
 } n88_pmu_inputs_t;
+
+/* One observed voltage byte. Reject unknown registers and duplicates. */
+bool n88_pmu_add_rail(n88_pmu_inputs_t *pmu, uint8_t reg, uint8_t value);
 
 typedef enum {
     N88_SDHC_ABSENT,

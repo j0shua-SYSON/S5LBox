@@ -635,6 +635,39 @@ static int test_pmu_control(void) {
     return 0;
 }
 
+static int test_pmu_rails(void) {
+    n88_options_t o = {.sensors = true, .pmu0 = {.mode = N88_PMU0_SAMPLE}};
+    n88_pmu_inputs_t *p = &o.pmu_inputs;
+    const uint8_t first = 0x19, second = 0x12, bad = 0x72, last = 0;
+    CHECK(!n88_pmu_add_rail(NULL, 0x14, 0));
+    CHECK(!n88_pmu_add_rail(p, 0x15, 0));
+    CHECK(n88_pmu_add_rail(p, 0x14, first) && !n88_pmu_add_rail(p, 0x14, first));
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_setup = true;
+    CHECK(n88_pmu_add_rail(p, 0x2f, last));
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x14, &first, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x14, &second, 1, true, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x14, &second, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x2f, &last, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x2d, &last, 1, false, N88_TICK_I2C0));
+    CHECK(guest.board.pmu_voltage.configured == 0x21 && guest.board.pmu_voltage.programmed == 1);
+    n88_handoff_free(&guest);
+    CHECK(n88_pmu_add_rail(p, 0x23, 0x40) && n88_pmu_add_rail(p, 0x2c, 1));
+    CHECK(n88_pmu_add_rail(p, 0x2d, 2) && n88_pmu_add_rail(p, 0x2e, 3));
+    CHECK(!n88_pmu_add_rail(p, 0x2e, 4));
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x14, &bad, 1, true, N88_TICK_I2C0));
+    CHECK(guest.board.pmu_voltage.configured == 0x3f && !guest.board.pmu_voltage.programmed);
+    n88_handoff_free(&guest);
+    p->rail_count = 7;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    p->rail_count = 2;
+    p->rails[1] = p->rails[0];
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    return 0;
+}
+
 static int test_pmu_first_read(void) {
     const uint32_t base = S5L8920_I2C_BASE;
     arm_bus_t *b = &guest.bus;
@@ -1186,6 +1219,7 @@ int main(void) {
     CHECK(!test_pmu_setup());
     CHECK(!test_pmu_inputs());
     CHECK(!test_pmu_control());
+    CHECK(!test_pmu_rails());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());
