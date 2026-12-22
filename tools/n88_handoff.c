@@ -467,6 +467,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         if (options->has_trim && !options->sensors) return false;
         if (!options->has_trim && (options->trim[0] || options->trim[1] || options->trim[2]))
             return false;
+        if (options->pmu_saved && !options->pmu_setup) return false;
         const n88_pmu_inputs_t *pmu = &options->pmu_inputs;
         if ((pmu->has_status && !options->pmu_setup) ||
             (!pmu->has_status && (pmu->status || pmu->has_pins))) return false;
@@ -474,6 +475,10 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
             (!pmu->has_control && pmu->control)) return false;
         if ((pmu->has_reg26 && !options->pmu_setup) ||
             (!pmu->has_reg26 && pmu->reg26)) return false;
+        if ((pmu->saved_mask && !options->pmu_saved) ||
+            (pmu->saved_mask >> S5L8920_PMU_SAVED_COUNT)) return false;
+        for (unsigned i = 0; i < S5L8920_PMU_SAVED_COUNT; ++i)
+            if (!(pmu->saved_mask & (1u << i)) && pmu->saved[i]) return false;
         if (pmu->rail_count > S5L8920_PMU_VOLTAGE_REGISTERS ||
             (pmu->rail_count && !options->pmu_setup)) return false;
         if (!pmu->has_pins)
@@ -497,6 +502,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         g->pmu_inputs = options->pmu_inputs;
         g->pmu_reg26 = options->pmu_inputs.reg26;
         g->pmu_setup = options->pmu_setup;
+        g->pmu_saved = options->pmu_saved;
     }
     g->bus = (arm_bus_t){
         .ctx = g, .read8 = read8, .read16 = read16, .read32 = read32,
@@ -521,6 +527,14 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         !arm_reset_cortex_a8(&g->board.cpu, &g->bus, &a8)) {
         n88_handoff_free(g);
         return false;
+    }
+    for (unsigned i = 0; i < S5L8920_PMU_SAVED_COUNT; ++i) {
+        if ((g->pmu_inputs.saved_mask & (1u << i)) &&
+            !s5l8920_pmu_saved_configure(&g->board, S5L8920_PMU_SAVED_REGISTER + i,
+                                         g->pmu_inputs.saved[i])) {
+            n88_handoff_free(g);
+            return false;
+        }
     }
     configure_args(g, (uint32_t)length);
     g->board.cpu.r[0] = N88_ARGS_PA;
@@ -680,6 +694,9 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
             return s5l8920_i2c_complete(m, 0, i->sequence, true, g->pmu_inputs.pins, 8);
         return s5l8920_pmu_config_service(m, i->sequence);
     } else if (i->address == 0x74 && g->pmu_setup) {
+        if (g->pmu_saved && i->subaddress >= S5L8920_PMU_SAVED_REGISTER &&
+            i->subaddress < S5L8920_PMU_SAVED_REGISTER + S5L8920_PMU_SAVED_COUNT)
+            return s5l8920_pmu_saved_service(m, i->sequence);
         for (unsigned j = 0; j < g->pmu_inputs.rail_count; ++j)
             if (i->subaddress == g->pmu_inputs.rails[j].reg)
                 return s5l8920_pmu_voltage_service(m, i->sequence);

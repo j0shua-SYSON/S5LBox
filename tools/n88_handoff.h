@@ -41,6 +41,7 @@ typedef struct {
 typedef struct {
     bool has_status, has_pins, has_control, has_reg26;
     uint8_t control, reg26;
+    uint8_t saved_mask, saved[S5L8920_PMU_SAVED_COUNT];
     uint32_t status;
     uint8_t pins[8];
     unsigned rail_count;
@@ -83,6 +84,7 @@ typedef struct {
     n88_pmu0_t pmu0;
     n88_pmu_inputs_t pmu_inputs;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
+    bool pmu_saved; /* Retain 0x60..0x63 after individual guest writes. */
     uint64_t pmu0_sequence;
     uint8_t pmu_reg26; /* Current configuration byte, separate from the initial input. */
     uint64_t accel_transfers, compass_transfers, address_nacks;
@@ -117,6 +119,7 @@ typedef struct {
     n88_pmu0_t pmu0;
     n88_pmu_inputs_t pmu_inputs;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
+    bool pmu_saved; /* Retain 0x60..0x63 after individual guest writes. */
     bool zero_backlight;
     bool no_device_keys; /* All hardware key slots unavailable. */
     bool nand_ordinary; /* Selected unchanged fields after non-toggle, non-PPN publication. */

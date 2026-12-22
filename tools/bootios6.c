@@ -210,6 +210,17 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->nand_ordinary = true;
         } else if (!strcmp(argv[i], "--pmu-setup") && !options->pmu_setup) {
             options->pmu_setup = true;
+        } else if (!strcmp(argv[i], "--pmu-saved") && !options->pmu_saved) {
+            options->pmu_saved = true;
+        } else if (!strcmp(argv[i], "--pmu-gp") && i + 2 < argc - 2) {
+            uint64_t reg, byte;
+            if (!decimal(argv[++i], UINT8_MAX, &reg) || !decimal(argv[++i], UINT8_MAX, &byte) ||
+                reg < S5L8920_PMU_SAVED_REGISTER ||
+                reg >= S5L8920_PMU_SAVED_REGISTER + S5L8920_PMU_SAVED_COUNT) return false;
+            unsigned index = (unsigned)reg - S5L8920_PMU_SAVED_REGISTER;
+            if (options->pmu_inputs.saved_mask & (1u << index)) return false;
+            options->pmu_inputs.saved_mask |= (uint8_t)(1u << index);
+            options->pmu_inputs.saved[index] = (uint8_t)byte;
         } else if (!strcmp(argv[i], "--pmu-rail") && i + 2 < argc - 2) {
             uint64_t reg, byte;
             if (!decimal(argv[++i], UINT8_MAX, &reg) || !decimal(argv[++i], UINT8_MAX, &byte) ||
@@ -303,6 +314,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!options->has_trim || options->sensors) &&
            (!options->pmu0.mode || options->sensors) &&
            (!options->pmu_setup || options->pmu0.mode == N88_PMU0_SAMPLE) &&
+           (!options->pmu_saved || options->pmu_setup) &&
+           (!options->pmu_inputs.saved_mask || options->pmu_saved) &&
            (!options->pmu_inputs.rail_count || options->pmu_setup) &&
            (!options->pmu_inputs.has_control || options->pmu_setup) &&
            (!options->pmu_inputs.has_reg26 || options->pmu_setup) &&
@@ -329,7 +342,7 @@ int main(int argc, char **argv) {
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors [--compass-trim X Y Z] [--pmu-reg0 N|pending [--pmu-setup "
-              "[--pmu-control N] [--pmu-reg-0x26 N] [--pmu-rail REG BYTE]... [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--pmu-saved [--pmu-gp REG BYTE]...] [--pmu-control N] [--pmu-reg-0x26 N] [--pmu-rail REG BYTE]... [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
               "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -545,6 +558,16 @@ int main(int argc, char **argv) {
     if (options.pmu0.mode)
         printf("PMU 74/00 sequence=%" PRIu64 " delivered=%u\n", guest.pmu0_sequence,
                (unsigned)(guest.pmu0_sequence && options.pmu0.mode == N88_PMU0_SAMPLE));
+    if (options.pmu_saved) {
+        const s5l8920_pmu_saved_t *s = &guest.board.pmu_saved;
+        printf("PMU saved initial=%02x written=%02x bytes=",
+               (unsigned)s->configured, (unsigned)s->programmed);
+        for (unsigned i = 0; i < S5L8920_PMU_SAVED_COUNT; ++i) {
+            if ((s->configured | s->programmed) & (1u << i)) printf("%02x", (unsigned)s->value[i]);
+            else fputs("--", stdout);
+        }
+        putchar('\n');
+    }
     if (options.pmu_inputs.has_control)
         printf("PMU control initial=%02x value=%02x\n",
                (unsigned)guest.board.pmu_control_initial, (unsigned)guest.board.pmu_control_value);

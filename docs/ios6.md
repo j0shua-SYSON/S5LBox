@@ -3386,6 +3386,25 @@ changes bits under mask 0x34 in one operation and bit 3 in another.
 A write changing other bits or both groups at once stays pending. No
 initial value is assumed and no electrical effect is inferred.
 
+## Retained startup bytes and PMU interrupt input
+
+With PMU setup enabled, `--pmu-saved` routes one-byte guest reads and
+writes at 0x60 through 0x63 to the board's saved registers. An untouched
+byte remains unknown unless `--pmu-gp REG BYTE` supplies its initial value
+using a decimal register number from 96 to 99. Each initial value may be
+given only once. The guest's later writes take precedence. There is no
+automatic increment, inferred boot reason or persistence across guest
+destruction.
+
+In the 10B500 tree, GPIOs 157, 158 and 162 are the PMU, ambient light
+sensor and accelerometer interrupt inputs respectively. The kernel
+configures them for low levels. An external low sample can keep a level
+interrupt pending across acknowledgements. The caller must supply actual
+levels or choose an explicit scenario. The handoff does not unconditionally
+clear them. With all three high in one scenario the kernel writes 0x30
+to register 0x61 and asks for the other saved bytes before reading four
+bytes at 0x68.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use
