@@ -1476,6 +1476,7 @@ extern void *CGBitmapContextCreate(void *data,unsigned width,unsigned height,uns
 extern void CGContextRelease(void *context);
 extern void CGContextSaveGState(void *context);
 extern void CGContextFillRect(void *context,CGRect rect);
+extern void CGContextClearRect(void *context,CGRect rect);
 extern void CGContextSetRGBFillColor(void *context,float r,float g,float b,float a);
 extern _Bool CGColorEqualToColor(id first,id second);
 extern void CGContextRestoreGState(void *context);
@@ -4466,6 +4467,14 @@ static unsigned bitmap_format_smoke(void) {
         CGImageRelease(inverse);
         unsigned char masked[3][4][4]={0};
         void *dest=CGBitmapContextCreate(masked,4,3,8,16,rgb,1);
+        // New contexts draw with opaque black. Clearing pixels leaves the
+        // current color untouched, as does restoring a saved graphics state.
+        CGRect probe={{3,0},{1,1}};
+        const unsigned char black[4]={0,0,0,255};
+        CGContextFillRect(dest,probe);
+        failures+=memcmp(masked[2][3],black,4)!=0;
+        CGContextClearRect(dest,probe);
+        failures+=masked[2][3][3]!=0;
         CGContextSaveGState(dest);
         CGContextTranslateCTM(dest,1,0);
         CGContextClipToMask(dest,(CGRect){{0,0},{2,2}},mask);
@@ -4473,8 +4482,8 @@ static unsigned bitmap_format_smoke(void) {
         CGContextFillRect(dest,(CGRect){{-1,0},{4,3}});
         failures+=masked[1][1][3]!=207 || masked[2][2][3]!=206 || masked[0][1][3] || masked[1][3][3];
         CGContextRestoreGState(dest);
-        CGContextFillRect(dest,(CGRect){{3,0},{1,1}});
-        failures+=masked[2][3][3]!=255;
+        CGContextFillRect(dest,probe);
+        failures+=memcmp(masked[2][3],black,4)!=0;
         CGContextRelease(dest);
         CGDataProviderRelease(provider);
         failures += !mask || !CGImageIsMask(mask);

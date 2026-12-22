@@ -30,6 +30,8 @@ use crate::objc::ObjC;
 use crate::Environment;
 use std::sync::Arc;
 
+const DEFAULT_FILL_COLOR: super::cg_path::Color = (0.0, 0.0, 0.0, 1.0);
+
 #[derive(Copy, Clone)]
 pub(super) struct CGBitmapContextData {
     pub(super) data: MutVoidPtr,
@@ -212,8 +214,7 @@ pub fn CGBitmapContextCreate(
             alpha_info: bitmap_info & kCGBitmapAlphaInfoMask,
             little_endian: bitmap_info & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
         }),
-        // TODO: is this the correct default?
-        rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+        rgb_fill_color: DEFAULT_FILL_COLOR,
         fill_pattern: None,
         font: Ptr::null(),
         font_size: 14.0,
@@ -864,7 +865,7 @@ fn test_iter_transformed_pixels() {
                 alpha_info: 0,
                 little_endian: false,
             },
-            rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+            rgb_fill_color: DEFAULT_FILL_COLOR,
             blend_mode: kCGBlendModeNormal,
             antialias: true,
             clip: None,
