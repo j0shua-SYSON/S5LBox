@@ -47,6 +47,7 @@ const UIUserInterfaceIdiomPad: UIUserInterfaceIdiom = 1;
 pub struct State {
     current_device: Option<id>,
     is_generating_device_orientation_notifications: bool,
+    host_orientation: Option<UIDeviceOrientation>,
 }
 impl State {
     pub fn is_generating_device_orientation_notifications(&self) -> bool {
@@ -123,6 +124,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (UIDeviceOrientation)orientation {
+    if let Some(value) = env.framework_state.uikit.ui_device.host_orientation {
+        return value;
+    }
     match env.window().current_rotation() {
         DeviceOrientation::Portrait => UIDeviceOrientationPortrait,
         DeviceOrientation::PortraitUpsideDown => UIDeviceOrientationPortraitUpsideDown,
@@ -131,6 +135,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 - (())setOrientation:(UIDeviceOrientation)orientation {
+    env.framework_state.uikit.ui_device.host_orientation = None;
     let prev_orientation = env.window().current_rotation();
     env.on_parent_stack_in_coroutine(|window, _| {window.rotate_device(match orientation {
         UIDeviceOrientationPortrait => DeviceOrientation::Portrait,
@@ -195,6 +200,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Device orientation can change even when the active controller keeps
+/// its current interface orientation. Keep these two observations separate.
+pub fn host_orientation_changed(env: &mut Environment, orientation: UIDeviceOrientation) {
+    let state = &mut env.framework_state.uikit.ui_device;
+    if state.host_orientation == Some(orientation) {
+        return;
+    }
+    state.host_orientation = Some(orientation);
+    super::ui_view::ui_window::rotate_for_device(env, orientation);
+    if env
+        .framework_state
+        .uikit
+        .ui_device
+        .is_generating_device_orientation_notifications()
+    {
+        generate_device_orientation_notification(env);
+    }
+}
 
 pub fn generate_device_orientation_notification(env: &mut Environment) {
     let center: id = msg_class![env; NSNotificationCenter defaultCenter];

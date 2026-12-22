@@ -165,6 +165,7 @@ pub struct AudioStreamPacketDescription {
 }
 unsafe impl SafeRead for AudioStreamPacketDescription {}
 
+#[derive(Default)]
 #[repr(C, packed)]
 pub struct SMPTETime {
     pub subframes: i16,
@@ -179,6 +180,7 @@ pub struct SMPTETime {
 }
 unsafe impl SafeRead for SMPTETime {}
 
+#[derive(Default)]
 #[repr(C, packed)]
 pub struct AudioTimeStamp {
     pub sample_time: f64,
@@ -202,3 +204,4 @@ pub const kAudioFormatFlagIsBigEndian: AudioFormatFlags = 1 << 1;
 pub const kAudioFormatFlagIsSignedInteger: AudioFormatFlags = 1 << 2;
 pub const kAudioFormatFlagIsPacked: AudioFormatFlags = 1 << 3;
 pub const kAudioFormatFlagIsAlignedHigh: AudioFormatFlags = 1 << 4;
+pub const kAudioFormatFlagIsNonInterleaved: AudioFormatFlags = 1 << 5;

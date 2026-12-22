@@ -252,6 +252,8 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     CMMotionManager *_motion;
     HLETiltPad *_tiltPad;
     CGFloat _frameAspect;
+    NSUInteger _displayTurns;
+    UIInterfaceOrientation _lastOrientation;
     const s5lbox_hle_control *_control;
     BOOL _paused,_closing,_forceAvailable,_finished,_inactive,_wantsTextInput;
     BOOL _wantsIdleTimerDisabled,_holdsIdleTimer,_previousIdleTimerDisabled;
@@ -319,6 +321,8 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews]; CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
     CGFloat aspect=_frameAspect>0?_frameAspect:2.0/3.0;
+    BOOL sideways=(_displayTurns&1)!=0;
+    if (sideways) aspect=1.0/aspect;
     BOOL sides=safe.size.width>safe.size.height*1.45 && safe.size.width>=420;
     CGFloat padSize=MAX(0,MIN(104,MIN(safe.size.width/2-66,safe.size.height*(sides?0.4:0.23))));
     CGRect stage=safe;
@@ -334,12 +338,38 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         _controls.frame=CGRectMake(CGRectGetMaxX(safe)-72,CGRectGetMaxY(safe)-60,48,48);
     }
     CGFloat height=MAX(0,MIN(stage.size.height,stage.size.width/aspect)),width=height*aspect;
-    _display.frame=CGRectMake(CGRectGetMidX(stage)-width/2,CGRectGetMidY(stage)-height/2,width,height);
+    // Set bounds and center independently. UIKit's point conversion then
+    // gives the original guest coordinates at all four display angles.
+    _display.bounds=CGRectMake(0,0,sideways?height:width,sideways?width:height);
+    _display.center=CGPointMake(CGRectGetMidX(stage),CGRectGetMidY(stage));
+    _display.transform=CGAffineTransformMakeRotation(_displayTurns*M_PI_2);
+    CGRect displayRect=CGRectMake(_display.center.x-width/2,_display.center.y-height/2,width,height);
     _tiltPad.frame=CGRectMake(CGRectGetMinX(safe)+8,CGRectGetMaxY(safe)-padSize-8,padSize,padSize);
-    _status.frame=CGRectInset(_display.frame,16,16); _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(_display.frame)+32);
-    _tryNative.frame=CGRectMake(safe.origin.x+20,CGRectGetMaxY(_display.frame)-56,MAX(0,safe.size.width-40),48);
-    if (_finished) _status.frame=CGRectMake(CGRectGetMinX(_display.frame)+16,CGRectGetMinY(_display.frame)+16,
-        MAX(0,_display.frame.size.width-32),MAX(0,_display.frame.size.height-88));
+    _status.frame=CGRectInset(displayRect,16,16); _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(displayRect)+32);
+    _tryNative.frame=CGRectMake(safe.origin.x+20,CGRectGetMaxY(displayRect)-56,MAX(0,safe.size.width-40),48);
+    if (_finished) _status.frame=CGRectMake(CGRectGetMinX(displayRect)+16,CGRectGetMinY(displayRect)+16,
+        MAX(0,displayRect.size.width-32),MAX(0,displayRect.size.height-88));
+}
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    _display.inputEnabled=NO;
+    [_tiltPad centerTilt];
+    [coordinator animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    } completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self updateInputState];
+    }];
+}
+- (void)rotateDisplay:(NSUInteger)turns {
+    if (_closing || _finished) return;
+    _display.inputEnabled=NO;
+    [_tiltPad centerTilt];
+    _displayTurns=turns%4;
+    [_surface setDisplayQuarterTurns:_displayTurns];
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [self updateInputState];
 }
 - (void)start {
     _control=s5lbox_hle_control_create();
@@ -399,6 +429,18 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     });
 }
 - (void)frame {
+    UIInterfaceOrientation orientation=self.view.window.windowScene.interfaceOrientation;
+    if (_frameAspect>0 && !_closing && !_finished && !_inactive && !_paused &&
+        orientation!=UIInterfaceOrientationUnknown && orientation!=_lastOrientation) {
+        // A portrait launch must preserve the orientation the guest requested
+        // in its Info.plist. Subsequent host rotations are real device events.
+        if (_lastOrientation!=UIInterfaceOrientationUnknown || orientation!=UIInterfaceOrientationPortrait) {
+            s5lbox_hle_input_event event={0};
+            event.kind=10; event.finger=(int64_t)orientation;
+            [_surface enqueueInput:event];
+        }
+        _lastOrientation=orientation;
+    }
     if (_wantsTextInput && _control && _display.inputEnabled)
         [_display applyKeyboard:s5lbox_hle_control_keyboard(_control)];
     CMAccelerometerData *sample=_motion.accelerometerData;
@@ -545,6 +587,12 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 - (void)controls {
     if (_closing || _finished) return;
     UIAlertController *sheet=[UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Rotate Screen" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) { [self rotateDisplay:self->_displayTurns+1]; }]];
+    if (_displayTurns) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Reset Rotation" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) { [self rotateDisplay:0]; }]];
+    }
     if (_motion || _tiltPad) {
         [sheet addAction:[UIAlertAction actionWithTitle:_tiltPad?@"Use Device Motion":@"Show Tilt Pad"
             style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [self toggleTiltPad]; }]];

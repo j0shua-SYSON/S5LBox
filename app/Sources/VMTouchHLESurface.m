@@ -114,6 +114,7 @@ static void Acceleration(void *owner,float *values) {
     BOOL _graphicsSuspended,_graphicsBusy;
     float _acceleration[3];
     BOOL _motionRequested;
+    NSUInteger _displayTurns;
 }
 - (instancetype)initWithWidth:(uint32_t)width height:(uint32_t)height {
     if (!width || !height || width>4096 || height>4096) return nil;
@@ -140,12 +141,24 @@ static void Acceleration(void *owner,float *values) {
 - (void)readAcceleration:(float *)values {
     BOOL request=NO;
     @synchronized(self) {
-        memcpy(values,_acceleration,sizeof _acceleration);
+        // The UIKit view already converts touches into its own coordinates.
+        // Apply the inverse display rotation to gravity too (positive Y is up).
+        float x=_acceleration[0],y=_acceleration[1];
+        switch (_displayTurns) {
+            case 1: values[0]=-y; values[1]=x; break;
+            case 2: values[0]=-x; values[1]=-y; break;
+            case 3: values[0]=y; values[1]=-x; break;
+            default: values[0]=x; values[1]=y; break;
+        }
+        values[2]=_acceleration[2];
         if (!_motionRequested) { _motionRequested=YES; request=YES; }
     }
     if (request) dispatch_async(dispatch_get_main_queue(), ^{
         if (self.accelerationRequested) self.accelerationRequested();
     });
+}
+- (void)setDisplayQuarterTurns:(NSUInteger)turns {
+    @synchronized(self) { _displayTurns=turns%4; }
 }
 - (void)setAccelerationX:(float)x y:(float)y z:(float)z {
     if (!isfinite(x)||!isfinite(y)||!isfinite(z)) return;

@@ -131,6 +131,9 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
             | Event::TouchesMove(..)
             | Event::TouchesUp(..)
             | Event::TouchesCancel(..) => ui_touch::handle_event(env, event),
+            Event::InterfaceOrientation(orientation) => {
+                ui_device::host_orientation_changed(env, orientation);
+            }
             Event::AppWillResignActive => {
                 // Getting this event means touchHLE is becoming inactive, e.g.
                 // due to switching apps. The obvious way to handle this would

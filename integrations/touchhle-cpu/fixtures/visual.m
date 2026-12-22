@@ -274,6 +274,13 @@ static unsigned methods_smoke(void) {
 - (id)objectForKey:(id)key;
 @end
 @interface NSMutableDictionary : NSDictionary @end
+extern void CFDictionaryApplyFunction(id,void (*)(const void *,const void *,void *),void *);
+typedef struct { NSDictionary *dict; unsigned count,errors; } DictionaryVisits;
+static void visitPair(const void *key,const void *value,void *context) {
+    DictionaryVisits *visits=context;
+    visits->count++;
+    visits->errors+=!key || !value || [visits->dict objectForKey:(id)key]!=(id)value;
+}
 @interface NSNull : NSObject
 + (id)null;
 @end
@@ -2872,6 +2879,12 @@ static unsigned sort_smoke(void) {
     [values setValuesForKeysWithDictionary:[NSDictionary dictionaryWithObjectsAndKeys:
         [NSNull null],@"first",@"new",@"second",0]];
     failures += [values objectForKey:@"first"]!=0 || ![[values objectForKey:@"second"] isEqualToString:@"new"];
+    [values setValuesForKeysWithDictionary:[NSDictionary dictionaryWithObject:@"last" forKey:@"third"]];
+    DictionaryVisits visits={values,0,0};
+    CFDictionaryApplyFunction([NSDictionary dictionary],visitPair,&visits);
+    failures += visits.count!=0;
+    CFDictionaryApplyFunction(values,visitPair,&visits);
+    failures += visits.count!=2 || visits.errors!=0;
     [values release];
     id objects[]={@"a",@"b"};
     NSMutableArray *single=[NSMutableArray arrayWithObject:objects[0]];

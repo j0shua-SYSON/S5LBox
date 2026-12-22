@@ -22,7 +22,11 @@ use crate::frameworks::uikit::ui_device::{
     UIDeviceOrientationLandscapeLeft, UIDeviceOrientationLandscapeRight,
     UIDeviceOrientationPortraitUpsideDown,
 };
-use crate::objc::{id, msg, msg_class, msg_super, nil, objc_classes, ClassExports};
+use crate::objc::{
+    id, msg, msg_class, msg_super, nil, objc_classes, release, retain, ClassExports,
+};
+use crate::window::DeviceOrientation;
+use crate::Environment;
 use std::collections::HashMap;
 
 const NORMAL: f32 = 0.0;
@@ -50,9 +54,83 @@ impl State {
     fn bring_forward(&mut self, window: id) {
         let level = self.level(window);
         self.windows.retain(|&other| other != window);
-        let index = self.windows.partition_point(|&other| self.level(other) <= level);
+        let index = self
+            .windows
+            .partition_point(|&other| self.level(other) <= level);
         self.windows.insert(index, window);
     }
+}
+
+fn orient_view(env: &mut Environment, window: id, view: id, orientation: i32) {
+    let transform = match orientation {
+        UIInterfaceOrientationPortraitUpsideDown => {
+            CGAffineTransform::make_rotation(-std::f32::consts::PI)
+        }
+        UIInterfaceOrientationLandscapeLeft => {
+            CGAffineTransform::make_rotation(-std::f32::consts::FRAC_PI_2)
+        }
+        UIInterfaceOrientationLandscapeRight => {
+            CGAffineTransform::make_rotation(std::f32::consts::FRAC_PI_2)
+        }
+        _ => crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransformIdentity,
+    };
+    let frame: CGRect = msg![env; window frame];
+    () = msg![env; view setTransform:transform];
+    () = msg![env; view setFrame:frame];
+}
+
+/// Early UIKit applications commonly install their root view directly on
+/// UIWindow. A game with no such controller owns its own GL orientation.
+pub(crate) fn rotate_for_device(env: &mut Environment, orientation: i32) {
+    let next = match orientation {
+        1 => DeviceOrientation::Portrait,
+        2 => DeviceOrientation::PortraitUpsideDown,
+        3 => DeviceOrientation::LandscapeLeft,
+        4 => DeviceOrientation::LandscapeRight,
+        _ => return,
+    };
+    if env.window().current_rotation() == next {
+        return;
+    }
+    let Some(window) = env.framework_state.uikit.ui_view.ui_window.key_window else {
+        return;
+    };
+    let target = env
+        .objc
+        .borrow::<UIViewHostObject>(window)
+        .subviews
+        .iter()
+        .rev()
+        .find_map(|&view| {
+            let controller = env.objc.borrow::<UIViewHostObject>(view).view_controller;
+            (controller != nil).then_some((view, controller))
+        });
+    let Some((view, controller)) = target else {
+        return;
+    };
+    // UIKit callbacks can replace the active hierarchy. Retain it while
+    // calling out, and never transform a view that has since been detached.
+    retain(env, window);
+    retain(env, view);
+    retain(env, controller);
+    let supported: bool = msg![env; controller shouldAutorotateToInterfaceOrientation:orientation];
+    if supported {
+        let application: id = msg_class![env; UIApplication sharedApplication];
+        let previous: i32 = msg![env; application statusBarOrientation];
+        let duration = 0.0f64;
+        () = msg![env; controller willRotateToInterfaceOrientation:orientation duration:duration];
+        if env.framework_state.uikit.ui_view.ui_window.key_window == Some(window)
+            && env.objc.borrow::<UIViewHostObject>(view).superview == window
+        {
+            env.window_mut().rotate_device(next);
+            orient_view(env, window, view, orientation);
+            () = msg![env; controller willAnimateRotationToInterfaceOrientation:orientation duration:duration];
+            () = msg![env; controller didRotateFromInterfaceOrientation:previous];
+        }
+    }
+    release(env, controller);
+    release(env, view);
+    release(env, window);
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -185,22 +263,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg_super![env; this addSubview:view];
     () = msg![env; vc viewDidAppear:false];
 
-    // Support auto-rotation. This is currently only for apps that request a
-    // non-portrait interface orientation via Info.plist, as we do not yet
-    // support changes of orientation caused by device rotation (TODO).
-    // FIXME: It's unclear when and where this auto-rotation is supposed to
-    //        happen. It must have something to do with mounting the view
-    //        controller to a window, so we do it here. QA1688 (see top of file)
-    //        mentions a breaking behaviour change in iOS 6 that makes
-    //        auto-rotation rely on rootViewController (a property only found in
-    //        iOS 6), so the current implementation is specific to iOS <= 5.
-    // FIXME: Are we supposed to notify the view somehow of the rotation?
-    // FIXME: What do we do if shouldAutorotateToInterfaceOrientation:
-    //        returns false? The status bar has already been rotated…
-    // FIXME: The device orientation stored on env.window can come from one of
-    //        three places (user/default options, setStatusBarOrientation: etc,
-    //        Info.plist UIInterfaceOrientation etc). It's not clear if these
-    //        are really equivalent and should all trigger autorotation.
+    // Use the same geometry for launch orientation and later device events.
     if let Some(orientation) = match env.window.as_ref().unwrap().current_rotation() {
         crate::window::DeviceOrientation::PortraitUpsideDown => Some(UIDeviceOrientationPortraitUpsideDown),
         crate::window::DeviceOrientation::LandscapeLeft => Some(UIDeviceOrientationLandscapeLeft),
@@ -213,33 +276,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         let should = msg![env; vc shouldAutorotateToInterfaceOrientation:orientation];
         log_dbg!("[{:?} shouldAutorotateToInterfaceOrientation:{:?}] => {:?}", vc, orientation, should);
         if should {
-            log_dbg!("App requested autorotation; applying orientation transform to view {:?}.", view);
-            let transform = match orientation {
-                UIInterfaceOrientationPortraitUpsideDown => CGAffineTransform::make_rotation(-std::f32::consts::PI),
-                UIInterfaceOrientationLandscapeLeft => CGAffineTransform::make_rotation(-std::f32::consts::FRAC_PI_2),
-                UIInterfaceOrientationLandscapeRight => CGAffineTransform::make_rotation(std::f32::consts::FRAC_PI_2),
-                _ => unimplemented!(),
-            };
-
-            let window_frame: CGRect = msg![env; this frame];
-            log_dbg!("Window frame: {window_frame:?}");
-            let view_frame: CGRect = msg![env; view frame];
-            log_dbg!("Old view frame: {view_frame:?}");
-
-            () = msg![env; view setTransform:transform];
-
-            // Re-apply the view's old frame to compensate for the rotation
-            // effectively offseting its center position and changing the size.
-            // FIXME: I have no idea if this is how this should be solved, but
-            //        it works for DMC4 Refrain at least.
-
-            let view_frame: CGRect = msg![env; view frame];
-            log_dbg!("Old view frame after transform: {view_frame:?}");
-
-            () = msg![env; view setFrame:window_frame];
-
-            let view_frame: CGRect = msg![env; view frame];
-            log_dbg!("New view frame after re-applying old view frame: {view_frame:?}");
+            orient_view(env, this, view, orientation);
         }
     }
 }
@@ -275,15 +312,18 @@ pub const UIKeyboardDidHideNotification: &str = "UIKeyboardDidHideNotification";
 pub const UIKeyboardBoundsUserInfoKey: &str = "UIKeyboardBoundsUserInfoKey";
 
 pub const CONSTANTS: ConstantExports = &[
-    ("_UIWindowLevelNormal", HostConstant::Custom(|env| {
-        env.mem.alloc_and_write(NORMAL).cast_void().cast_const()
-    })),
-    ("_UIWindowLevelStatusBar", HostConstant::Custom(|env| {
-        env.mem.alloc_and_write(STATUS_BAR).cast_void().cast_const()
-    })),
-    ("_UIWindowLevelAlert", HostConstant::Custom(|env| {
-        env.mem.alloc_and_write(ALERT).cast_void().cast_const()
-    })),
+    (
+        "_UIWindowLevelNormal",
+        HostConstant::Custom(|env| env.mem.alloc_and_write(NORMAL).cast_void().cast_const()),
+    ),
+    (
+        "_UIWindowLevelStatusBar",
+        HostConstant::Custom(|env| env.mem.alloc_and_write(STATUS_BAR).cast_void().cast_const()),
+    ),
+    (
+        "_UIWindowLevelAlert",
+        HostConstant::Custom(|env| env.mem.alloc_and_write(ALERT).cast_void().cast_const()),
+    ),
     (
         "_UIWindowDidBecomeKeyNotification",
         HostConstant::NSString(UIWindowDidBecomeKeyNotification),

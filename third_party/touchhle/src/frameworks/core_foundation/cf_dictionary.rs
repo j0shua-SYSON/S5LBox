@@ -10,7 +10,7 @@
 
 use super::cf_allocator::{kCFAllocatorDefault, CFAllocatorRef};
 use super::{CFHashCode, CFIndex, CFRelease, CFRetain};
-use crate::abi::GuestFunction;
+use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{
     export_c_func, ConstantExports, Dyld, FunctionExports, HostConstant, HostFunction,
 };
@@ -108,6 +108,23 @@ fn CFDictionaryGetCount(env: &mut Environment, dict: CFDictionaryRef) -> CFIndex
     let count: NSUInteger = msg![env; dict count];
     log_dbg!("CFDictionaryGetCount dict {:?} {}", dict, count);
     count.try_into().unwrap()
+}
+
+fn CFDictionaryApplyFunction(
+    env: &mut Environment,
+    dict: CFDictionaryRef,
+    applier: GuestFunction,
+    context: MutVoidPtr,
+) {
+    // allKeys preserves raw pointer keys in non-retaining CF dictionaries.
+    // Do not keep a host borrow across a callback into the app.
+    let keys: id = msg![env; dict allKeys];
+    let count: NSUInteger = msg![env; keys count];
+    for index in 0..count {
+        let key: id = msg![env; keys objectAtIndex:index];
+        let value: id = msg![env; dict objectForKey:key];
+        let () = applier.call_from_host(env, (key, value, context));
+    }
 }
 
 fn CFDictionaryGetKeysAndValues(
@@ -263,5 +280,6 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFDictionaryRemoveAllValues(_)),
     export_c_func!(CFDictionaryGetValue(_, _)),
     export_c_func!(CFDictionaryGetCount(_)),
+    export_c_func!(CFDictionaryApplyFunction(_, _, _)),
     export_c_func!(CFDictionaryGetKeysAndValues(_, _, _)),
 ];

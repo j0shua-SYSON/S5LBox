@@ -86,6 +86,8 @@ pub enum Event {
     /// take over.
     EnterDebugger,
     TextInput(TextInputEvent),
+    /// UIKit orientation number from the host window scene.
+    InterfaceOrientation(i32),
 }
 
 pub enum BatteryState {

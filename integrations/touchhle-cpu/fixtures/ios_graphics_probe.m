@@ -96,6 +96,14 @@ static void ReleaseFrame(void *context,const void *data,size_t size) { (void)dat
             [surface setAccelerationX:NAN y:1 z:1]; // Invalid samples cannot poison the guest.
             presentation.acceleration(presentation.context,acceleration);
             motionOK=motionOK && acceleration[0]==0.25f && acceleration[1]==-0.5f && acceleration[2]==0.75f;
+            const float rotated[][2]={{0.25f,-0.5f},{0.5f,0.25f},{-0.25f,0.5f},{-0.5f,-0.25f}};
+            for (NSUInteger i=0;i<4;i++) {
+                [surface setDisplayQuarterTurns:i];
+                presentation.acceleration(presentation.context,acceleration);
+                motionOK=motionOK && acceleration[0]==rotated[i][0] &&
+                    acceleration[1]==rotated[i][1] && acceleration[2]==0.75f;
+            }
+            [surface setDisplayQuarterTurns:0];
             [surface setAccelerationX:0 y:0 z:-1];
             printf("S5LBOX-HLE-MOTION-BRIDGE %s\n",motionOK?"PASS":"FAIL");
             int status=s5lbox_hle_run_presented(&config,NULL,&presentation,control,&result);

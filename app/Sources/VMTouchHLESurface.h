@@ -18,6 +18,8 @@
 @property(nonatomic,copy) void (^idleTimerChanged)(BOOL enabled);
 // Invoked on main only when the guest first asks for acceleration.
 @property(nonatomic,copy) void (^accelerationRequested)(void);
+// Clockwise display override, independent of the system interface orientation.
+- (void)setDisplayQuarterTurns:(NSUInteger)turns;
 - (void)setAccelerationX:(float)x y:(float)y z:(float)z;
 // Main thread: closes the graphics gate and drains all contexts before return.
 // Resume opens it again. This does not depend on interpreter/file-I/O progress.

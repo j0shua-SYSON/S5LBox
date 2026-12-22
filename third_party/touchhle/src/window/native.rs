@@ -119,6 +119,12 @@ impl Window {
     }
     pub fn poll_for_events(&mut self, _options: &Options) {
         assert!(self.on_main_stack);
+        // A guest can run for several scheduler passes before its run loop
+        // consumes the orientation event. Leave subsequent touches with the
+        // host until UIKit has chosen which viewport they belong to.
+        if matches!(self.events.back(), Some(Event::InterfaceOrientation(_))) {
+            return;
+        }
         // Bound callback work per scheduler pass, even for a broken host.
         for _ in 0..128 {
             if self.events.len() >= 256 {
@@ -176,6 +182,13 @@ impl Window {
                 6 => Event::TextInput(TextInputEvent::Return),
                 7 => Event::AppWillResignActive,
                 8 => Event::Quit,
+                10 if (1..=4).contains(&input.finger) => {
+                    // Dispatch before mapping any later touches. A controller
+                    // may change (or decline to change) the viewport.
+                    self.events
+                        .push_back(Event::InterfaceOrientation(input.finger as i32));
+                    break;
+                }
                 _ => continue,
             };
             self.events.push_back(event);
@@ -453,6 +466,45 @@ mod tests {
             }
             _ => panic!("Incorrect native touch release"),
         }
+    }
+    #[test]
+    fn orientation_is_applied_before_later_touch_coordinates() {
+        let mut queue = VecDeque::from([
+            InputEvent {
+                kind: 10,
+                finger: 0,
+                ..Default::default()
+            },
+            InputEvent {
+                kind: 10,
+                finger: 3,
+                ..Default::default()
+            },
+            InputEvent {
+                kind: 1,
+                finger: 8,
+                x: 0.25,
+                y: 0.625,
+                ..Default::default()
+            },
+        ]);
+        let mut window = window(&mut queue);
+        window.surface.abi_version = 3;
+        let opts = Options::default();
+        window.poll_for_events(&opts);
+        window.poll_for_events(&opts);
+        assert_eq!(queue.len(), 1);
+        assert!(matches!(
+            window.pop_event(),
+            Some(Event::InterfaceOrientation(3))
+        ));
+        assert!(window.pop_event().is_none());
+        window.rotate_device(DeviceOrientation::LandscapeLeft);
+        window.poll_for_events(&opts);
+        let Event::TouchesDown(touches) = window.pop_event().unwrap() else {
+            panic!("expected a touch after rotation");
+        };
+        assert_eq!(touches[&FingerId::Touch(8)], (120., 120.));
     }
     #[test]
     fn viewport_presentation_keeps_native_resolution_and_maps_off_center_taps() {

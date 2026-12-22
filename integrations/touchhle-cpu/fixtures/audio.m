@@ -202,6 +202,119 @@ static void stream_smoke(const unsigned char *mp3,UInt32 length) {
     CHECK(test.ready==1 && test.packets==0);
     CHECK(AudioFileStreamParseBytes(test.stream,1,caf,0)!=0);
 }
+typedef void *AudioUnit;
+typedef struct { UInt32 type,subtype,maker,flags,mask; } ComponentDescription;
+typedef struct {
+    double sampleTime;
+    UInt64 hostTime;
+    double rateScalar;
+    UInt64 clock;
+    unsigned char smpte[24];
+    UInt32 flags,reserved;
+} RenderTime;
+typedef OSStatus (*RenderProc)(void *,UInt32 *,const RenderTime *,UInt32,UInt32,AudioBufferList *);
+typedef struct { RenderProc proc; void *context; } RenderCallback;
+extern void *AudioComponentFindNext(void *,const ComponentDescription *);
+extern OSStatus AudioComponentInstanceNew(void *,AudioUnit *);
+extern OSStatus AudioComponentInstanceDispose(AudioUnit);
+extern OSStatus AudioUnitInitialize(AudioUnit);
+extern OSStatus AudioUnitUninitialize(AudioUnit);
+extern OSStatus AudioUnitSetProperty(AudioUnit,UInt32,UInt32,UInt32,const void *,UInt32);
+extern OSStatus AudioUnitGetProperty(AudioUnit,UInt32,UInt32,UInt32,void *,UInt32 *);
+extern OSStatus AudioUnitSetParameter(AudioUnit,UInt32,UInt32,UInt32,float,UInt32);
+extern OSStatus AudioUnitGetParameter(AudioUnit,UInt32,UInt32,UInt32,float *);
+extern OSStatus AudioUnitAddRenderNotify(AudioUnit,RenderProc,void *);
+extern OSStatus AudioUnitRemoveRenderNotify(AudioUnit,RenderProc,void *);
+extern OSStatus AudioUnitRender(AudioUnit,UInt32 *,const RenderTime *,UInt32,UInt32,AudioBufferList *);
+extern OSStatus AudioOutputUnitStart(AudioUnit);
+extern OSStatus AudioOutputUnitStop(AudioUnit);
+
+typedef struct {
+    AudioUnit unit;
+    unsigned before,rendered,after,errors;
+    int fail,dispose;
+    double next;
+} RenderTest;
+
+static OSStatus notify_unit(void *ctx,UInt32 *flags,const RenderTime *time,UInt32 bus,
+    UInt32 frames,AudioBufferList *io) {
+    RenderTest *test=ctx;
+    CHECK(test && time && (time->flags&1) && time->sampleTime==test->next);
+    CHECK(bus==0 && frames && frames<=256 && io->mNumberBuffers==1);
+    if (*flags&4) {
+        CHECK(test->before==test->after && test->after==test->rendered);
+        test->before++;
+    } else {
+        CHECK((*flags&8) && test->before==test->rendered);
+        CHECK(((int16_t *)io->mBuffers[0].data)[0]==123);
+        test->after++;
+        if (*flags&256) test->errors++;
+        test->next+=frames;
+    }
+    return 0;
+}
+static OSStatus fill_unit(void *ctx,UInt32 *flags,const RenderTime *time,UInt32 bus,
+    UInt32 frames,AudioBufferList *io) {
+    RenderTest *test=ctx;
+    CHECK(bus==0 && !(*flags&12) && time && (time->flags&1));
+    CHECK(frames>0 && frames<=256 && io->mNumberBuffers==1);
+    CHECK(io->mBuffers[0].mNumberChannels==2 && io->mBuffers[0].mDataByteSize==frames*4);
+    memset(io->mBuffers[0].data,0,frames*4);
+    ((int16_t *)io->mBuffers[0].data)[0]=123;
+    test->rendered++;
+    if (test->dispose) {
+        CHECK(AudioComponentInstanceDispose(test->unit)==0);
+        test->unit=NULL;
+    }
+    return test->fail ? -77 : 0;
+}
+static void audio_unit_test(void) {
+    ComponentDescription desc={0x61756f75,0x72696f63,0x6170706c,0,0};
+    void *component=AudioComponentFindNext(NULL,&desc);
+    CHECK(component && !AudioComponentFindNext(component,&desc));
+    RenderTest test={0};
+    CHECK(AudioComponentInstanceNew(component,&test.unit)==0);
+    AudioUnit unit=test.unit;
+    AudioStreamBasicDescription format={22050,kAudioFormatLinearPCM,12,4,1,4,2,16,0};
+    CHECK(AudioUnitSetProperty(unit,8,1,0,&format,sizeof format)==0);
+    UInt32 maxFrames=256;
+    CHECK(AudioUnitSetProperty(unit,14,0,0,&maxFrames,sizeof maxFrames)==0);
+    RenderCallback callback={fill_unit,&test};
+    CHECK(AudioUnitSetProperty(unit,23,1,0,&callback,sizeof callback)==0);
+    CHECK(AudioUnitAddRenderNotify(unit,notify_unit,&test)==0);
+    CHECK(AudioUnitAddRenderNotify(unit,notify_unit,&test)==0);
+    CHECK(AudioUnitInitialize(unit)==0 && AudioUnitInitialize(unit)==0);
+    float volume=0;
+    CHECK(AudioUnitSetParameter(unit,14,0,0,0.25f,0)==0);
+    CHECK(AudioUnitGetParameter(unit,14,0,0,&volume)==0 && volume==0.25f);
+    int16_t pcm[32]={0};
+    AudioBufferList io={1,{{2,sizeof pcm,pcm}}};
+    UInt32 flags=0, size=sizeof(UInt32);
+    RenderTime time={0}; time.flags=1;
+    CHECK(AudioUnitRender(unit,&flags,&time,0,257,&io)!=0 && !test.before);
+    CHECK(AudioUnitRender(unit,&flags,&time,0,16,&io)==0);
+    CHECK(!flags && test.rendered==1 && test.after==1 && !test.errors && pcm[0]==123);
+    time.sampleTime=16;
+    test.fail=1;
+    CHECK(AudioUnitRender(unit,&flags,&time,0,16,&io)==-77 && test.errors==1);
+    OSStatus error=0;
+    CHECK(AudioUnitGetProperty(unit,22,0,0,&error,&size)==0 && error==-77);
+    CHECK(AudioUnitGetProperty(unit,22,0,0,&error,&size)==0 && !error);
+    test.fail=0;
+    test.next=0;
+    CHECK(AudioOutputUnitStart(unit)==0 && AudioOutputUnitStart(unit)==0);
+    pump(0.10);
+    CHECK(AudioOutputUnitStop(unit)==0 && AudioOutputUnitStop(unit)==0);
+    CHECK(test.after>2 && test.after==test.rendered);
+    CHECK(AudioUnitRemoveRenderNotify(unit,notify_unit,&test)==0);
+    unsigned calls=test.after;
+    test.dispose=1;
+    CHECK(AudioOutputUnitStart(unit)==0);
+    pump(0.10);
+    CHECK(!test.unit && test.rendered==calls+1 && test.after==calls);
+    CHECK(AudioUnitUninitialize(unit)!=0 && AudioComponentInstanceDispose(unit)!=0);
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     puts("AUDIO fixture entered");
@@ -299,6 +412,7 @@ int main(void) {
     CHECK(AudioQueueStop(queue, true) == 0);
     CHECK(AudioQueueDispose(queue, true) == 0);
     puts("AUDIO queue playback complete");
+    audio_unit_test();
 
     // Disposal can be requested during playback or from an output callback.
     // The caller may free its context immediately: no later callback is legal.

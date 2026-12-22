@@ -463,6 +463,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (bool)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interface_orientation {
     interface_orientation == UIInterfaceOrientationPortrait
 }
+- (())willRotateToInterfaceOrientation:(UIInterfaceOrientation)_orientation duration:(f64)_duration {}
+- (())willAnimateRotationToInterfaceOrientation:(UIInterfaceOrientation)_orientation duration:(f64)_duration {}
+- (())didRotateFromInterfaceOrientation:(UIInterfaceOrientation)_orientation {}
 
 // UIResponder implementation
 // From the Apple UIView docs regarding [UIResponder nextResponder]:

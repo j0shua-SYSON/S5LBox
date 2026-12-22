@@ -15,8 +15,8 @@ use crate::environment::Environment;
 use crate::export_c_func;
 use crate::frameworks::carbon_core::{paramErr, OSStatus};
 use crate::frameworks::core_audio_types::{
-    fourcc, kAudioFormatFlagIsAlignedHigh, kAudioFormatFlagIsFloat, kAudioFormatFlagIsPacked,
-    kAudioFormatFlagIsSignedInteger, kAudioFormatLinearPCM, AudioStreamBasicDescription,
+    fourcc, kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
+    kAudioFormatLinearPCM, AudioStreamBasicDescription,
 };
 use crate::mem::{ConstPtr, ConstVoidPtr, MutPtr, SafeRead};
 
@@ -38,7 +38,13 @@ impl State {
 
 #[derive(Clone)]
 pub struct AudioComponentInstanceHostObject {
+    pub initialized: bool,
     pub started: bool,
+    pub output_enabled: bool,
+    pub volume: f32,
+    pub last_render_error: OSStatus,
+    pub rendered_frames: u64,
+    pub render_listeners: Vec<AURenderCallbackStruct>,
     pub maximum_frames_per_slice: u32,
     pub global_stream_format: AudioStreamBasicDescription,
     pub input_stream_format: Option<AudioStreamBasicDescription>,
@@ -46,6 +52,7 @@ pub struct AudioComponentInstanceHostObject {
     pub render_callback: Option<AURenderCallbackStruct>,
     pub last_render_time: Option<Instant>,
     pub al_source: Option<ALuint>,
+    pub al_buffers: Vec<ALuint>,
     pub is_running_handler: bool,
 }
 impl Default for AudioComponentInstanceHostObject {
@@ -53,16 +60,21 @@ impl Default for AudioComponentInstanceHostObject {
         // Default values obtained from an iPod Touch 4 running iOS 6.1.6
         // through a test app built targetting iOS 2.0
         AudioComponentInstanceHostObject {
+            initialized: false,
             started: false,
+            output_enabled: true,
+            volume: 1.0,
+            last_render_error: 0,
+            rendered_frames: 0,
+            render_listeners: Vec::new(),
             // returning 1024 based on https://developer.apple.com/documentation/audiotoolbox/kaudiounitproperty_maximumframesperslice
             maximum_frames_per_slice: 1024,
             global_stream_format: AudioStreamBasicDescription {
                 sample_rate: 44100.0,
                 format_id: kAudioFormatLinearPCM,
                 format_flags: kAudioFormatFlagIsFloat
-                    | kAudioFormatFlagIsSignedInteger
-                    | kAudioFormatFlagIsPacked
-                    | kAudioFormatFlagIsAlignedHigh,
+                    | kAudioFormatFlagIsNonInterleaved
+                    | kAudioFormatFlagIsPacked,
                 bytes_per_packet: 4,
                 frames_per_packet: 1,
                 bytes_per_frame: 4,
@@ -75,6 +87,7 @@ impl Default for AudioComponentInstanceHostObject {
             render_callback: None,
             last_render_time: None,
             al_source: None,
+            al_buffers: Vec::new(),
             is_running_handler: false,
         }
     }
@@ -122,27 +135,27 @@ fn AudioComponentFindNext(
     in_component: AudioComponent,
     in_desc: ConstPtr<AudioComponentDescription>,
 ) -> AudioComponent {
-    assert!(in_component.is_null());
-
-    let audio_comp_descr = env.mem.read(in_desc);
-    assert!(audio_comp_descr.component_type == kAudioUnitType_Output);
-    assert!(audio_comp_descr.component_sub_type == kAudioUnitSubType_RemoteIO);
-    assert!(audio_comp_descr.component_manufacturer == kAudioUnitManufacturer_Apple);
+    if !in_component.is_null() || in_desc.is_null() {
+        return AudioComponent::null();
+    }
+    let desc = env.mem.read(in_desc);
+    if !matches!(desc.component_type, 0 | kAudioUnitType_Output)
+        || !matches!(desc.component_sub_type, 0 | kAudioUnitSubType_RemoteIO)
+        || !matches!(
+            desc.component_manufacturer,
+            0 | kAudioUnitManufacturer_Apple
+        )
+        || desc.component_flags & desc.component_flags_mask != 0
+    {
+        return AudioComponent::null();
+    }
 
     let state = State::get(&mut env.framework_state);
     if state.audio_component.is_null() {
         state.audio_component = env.mem.alloc_and_write(OpaqueAudioComponent { _pad: 0 });
     }
 
-    let out_component: AudioComponent = state.audio_component;
-
-    log!(
-        "TODO: AudioComponentFindNext({:?}, {:?}) -> {:?}",
-        in_component,
-        in_desc,
-        out_component
-    );
-    out_component
+    state.audio_component
 }
 
 fn AudioComponentInstanceNew(
@@ -150,6 +163,12 @@ fn AudioComponentInstanceNew(
     in_component: AudioComponent,
     out_instance: MutPtr<AudioComponentInstance>,
 ) -> OSStatus {
+    if in_component.is_null()
+        || out_instance.is_null()
+        || in_component != State::get(&mut env.framework_state).audio_component
+    {
+        return paramErr;
+    }
     let host_object = AudioComponentInstanceHostObject::default();
 
     let guest_instance: AudioComponentInstance = env
@@ -175,21 +194,22 @@ fn AudioComponentInstanceDispose(
     env: &mut Environment,
     in_instance: AudioComponentInstance,
 ) -> OSStatus {
-    let result = if in_instance.is_null() {
-        paramErr
-    } else {
-        State::get(&mut env.framework_state)
-            .audio_component_instances
-            .remove(&in_instance);
-        env.mem.free(in_instance.cast());
-        0
+    let status = super::audio_unit::AudioUnitUninitialize(env, in_instance);
+    if status != 0 {
+        return status;
+    }
+    let Some(unit) = State::get(&mut env.framework_state)
+        .audio_component_instances
+        .remove(&in_instance)
+    else {
+        return paramErr;
     };
-    log_dbg!(
-        "AudioComponentInstanceDispose({:?}) -> {:?}",
-        in_instance,
-        result
-    );
-    result
+    // A callback can dispose its own unit. Defer recycling the address until
+    // the outer render returns so a newly created unit cannot inherit its work.
+    if !unit.is_running_handler {
+        env.mem.free(in_instance.cast());
+    }
+    0
 }
 
 pub const FUNCTIONS: FunctionExports = &[
