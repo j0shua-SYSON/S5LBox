@@ -256,6 +256,8 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (CGPoint)CGPointValue;
 @end
 @interface NSString : NSObject
+- (long long)longLongValue;
+- (int)intValue;
 - (NSDecimal)decimalValue;
 + (id)stringWithFormat:(id)format, ...;
 + (id)stringWithContentsOfURL:(id)url;
@@ -1302,6 +1304,8 @@ extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAle
 - (CGSize)shadowOffset;
 - (void)setShadowOffset:(CGSize)offset;
 - (void)setNumberOfLines:(int)lines;
+- (CGRect)textRectForBounds:(CGRect)rect limitedToNumberOfLines:(int)lines;
+- (void)drawTextInRect:(CGRect)rect;
 - (void)drawRect:(CGRect)rect;
 @end
 @interface NSMutableArray : NSArray
@@ -1557,6 +1561,16 @@ static unsigned text_shadow_smoke(void) {
     [fit sizeToFit];
     CGRect before=[fit frame];
     failures += before.origin.x!=5 || before.origin.y!=8 || before.size.width<=0 || before.size.height<=0;
+    CGRect area={{5,8},{200,50}};
+    [fit setTextAlignment:2];
+    CGRect ink=[fit textRectForBounds:area limitedToNumberOfLines:1];
+    failures += ink.size.width!=before.size.width || ink.size.height!=before.size.height;
+    failures += ink.origin.x+ink.size.width!=205 || ink.origin.y*2+ink.size.height!=66;
+    [fit setTextAlignment:1];
+    ink=[fit textRectForBounds:area limitedToNumberOfLines:1];
+    failures += ink.origin.x*2+ink.size.width!=210;
+    area.size.width=8;
+    failures += [fit textRectForBounds:area limitedToNumberOfLines:1].size.width!=8;
     [fit setText:@"Draw into a bitmap"]; [fit sizeToFit];
     failures += [fit frame].size.width<=before.size.width || [fit frame].size.height!=before.size.height;
     [fit release];
@@ -1569,6 +1583,8 @@ static unsigned text_shadow_smoke(void) {
     UIGraphicsPushContext(context);
     memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
     memcpy(plain,shadow,sizeof(plain));
+    memset(shadow,0,sizeof(shadow)); [label drawTextInRect:[label bounds]];
+    failures += memcmp(plain,shadow,sizeof(plain))!=0;
     CGContextSaveGState(context); CGContextSetShouldAntialias(context,0);
     memset(shadow,0,sizeof(shadow)); [label drawRect:[label bounds]];
     failures += !memcmp(plain,shadow,sizeof(plain));
@@ -4330,6 +4346,12 @@ extern BOOL CFNumberFormatterGetValueFromString(id,id,NSRange *,int,void *);
 @end
 static unsigned decimal_smoke(void) {
     unsigned failures=0;
+    failures += [@" \t-9000000000.25" longLongValue]!=-9000000000LL;
+    failures += [@"+9000000000pts" longLongValue]!=9000000000LL;
+    failures += [@"-9223372036854775809" longLongValue]!=(-9223372036854775807LL-1);
+    failures += [@"9223372036854775808" longLongValue]!=9223372036854775807LL;
+    failures += [@"no score" longLongValue]!=0 || [@"14-2" intValue]!=14;
+    failures += [@"+9000000000" intValue]!=2147483647;
     id comma=[NSDictionary dictionaryWithObject:@"," forKey:@"NSLocaleDecimalSeparator"];
     NSDecimalNumber *a=[[NSDecimalNumber alloc] initWithString:@"0.1"];
     NSDecimalNumber *b=[NSDecimalNumber decimalNumberWithString:@"0,2" locale:comma];

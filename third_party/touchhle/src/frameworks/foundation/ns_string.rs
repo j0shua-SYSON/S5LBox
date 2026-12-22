@@ -1304,17 +1304,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this intValue]
 }
 - (i32)intValue {
-    let st = to_rust_string(env, this);
-    let st = st.trim_start();
-    let mut cutoff = st.len();
-    for (i, c) in st.char_indices() {
-        if !c.is_ascii_digit() && c != '+' && c != '-' {
-            cutoff = i;
-            break;
-        }
-    }
-    // TODO: handle over/underflow properly
-    st[..cutoff].parse().unwrap_or(0)
+    let value = signed_decimal_prefix(&to_rust_string(env, this));
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+- (i64)longLongValue {
+    signed_decimal_prefix(&to_rust_string(env, this))
 }
 
 - (id)lowercaseString {
@@ -1978,6 +1972,27 @@ fn find_units(source: &[u16], target: &[u16], options: NSStringCompareOptions) -
         source.windows(target.len()).position(matches)
     }
 }
+/// NSString's signed conversions stop at the first non-digit after the
+/// optional sign. Accumulate negative numbers directly so MIN stays exact.
+fn signed_decimal_prefix(text: &str) -> i64 {
+    let (digits, negative) = match text.trim_start().as_bytes() {
+        [b'-', digits @ ..] => (digits, true),
+        [b'+', digits @ ..] => (digits, false),
+        digits => (digits, false),
+    };
+    let mut value = 0i64;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        let digit = i64::from(byte - b'0');
+        value = value
+            .saturating_mul(10)
+            .saturating_add(if negative { -digit } else { digit });
+    }
+    value
+}
+
 /// Helper function for shared `doubleValue` and `floatValue` implementations.
 fn float_value_common<F: std::str::FromStr + Default>(env: &mut Environment, string: id) -> F {
     let st = to_rust_string(env, string);
@@ -2114,6 +2129,24 @@ fn line_range_helper(
 #[cfg(test)]
 mod ns_string_tests {
     use super::*;
+    #[test]
+    fn signed_integer_prefixes_and_limits() {
+        for (text, expected) in [
+            ("  \t+9000000000.9", 9_000_000_000),
+            ("12-34", 12),
+            ("", 0),
+            ("--4", 0),
+            ("+ 1", 0),
+            ("0x23", 0),
+            ("-9223372036854775808", i64::MIN),
+            ("9223372036854775808", i64::MAX),
+            ("-9223372036854775809", i64::MIN),
+            ("9999999999999999999999", i64::MAX),
+        ] {
+            assert_eq!(signed_decimal_prefix(text), expected, "{text:?}");
+        }
+    }
+
     #[test]
     fn linerange_tests() {
         let range = |x, y| NSRange {

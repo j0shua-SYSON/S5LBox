@@ -67,6 +67,33 @@ impl Default for UILabelHostObject {
     }
 }
 
+fn measured_size(env: &mut crate::Environment, this: id, size: CGSize, lines: NSInteger) -> CGSize {
+    let label = env.objc.borrow::<UILabelHostObject>(this);
+    let (text, font) = (label.text, label.font);
+    let mode = label.line_break_mode;
+    if text == nil || font == nil {
+        return CGSize {
+            width: 0.0,
+            height: 0.0,
+        };
+    }
+    // With no initial frame there is no width constraint. This is common
+    // when a label is first laid out for drawing into a texture.
+    let mut fit: CGSize = if lines == 1 || size.width <= 0.0 {
+        msg![env; text sizeWithFont:font]
+    } else {
+        msg![env; text sizeWithFont:font constrainedToSize:size lineBreakMode:mode]
+    };
+    if lines > 0 {
+        let height: CGFloat = msg![env; font lineHeight];
+        fit.height = fit.height.min(height * lines as CGFloat);
+    }
+    CGSize {
+        width: fit.width.ceil(),
+        height: fit.height.ceil(),
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -314,24 +341,26 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
-    let label = env.objc.borrow::<UILabelHostObject>(this);
-    let (text, font) = (label.text, label.font);
-    let (lines, mode) = (label.number_of_lines, label.line_break_mode);
-    if text == nil || font == nil {
-        return CGSize { width: 0.0, height: 0.0 };
-    }
-    // With no initial frame there is no width constraint. This is common
-    // when a label is first laid out for drawing into a texture.
-    let mut fit: CGSize = if lines == 1 || size.width <= 0.0 {
-        msg![env; text sizeWithFont:font]
-    } else {
-        msg![env; text sizeWithFont:font constrainedToSize:size lineBreakMode:mode]
+    let lines = env.objc.borrow::<UILabelHostObject>(this).number_of_lines;
+    measured_size(env, this, size, lines)
+}
+
+- (CGRect)textRectForBounds:(CGRect)bounds limitedToNumberOfLines:(NSInteger)lines {
+    let alignment = env.objc.borrow::<UILabelHostObject>(this).text_alignment;
+    let mut size = measured_size(env, this, bounds.size, lines);
+    size.width = size.width.min(bounds.size.width.max(0.0));
+    size.height = size.height.min(bounds.size.height.max(0.0));
+    let padding = bounds.size.width - size.width;
+    let inset = match alignment {
+        UITextAlignmentCenter => padding / 2.0,
+        UITextAlignmentRight => padding,
+        _ => 0.0,
     };
-    if lines > 0 {
-        let height: CGFloat = msg![env; font lineHeight];
-        fit.height = fit.height.min(height * lines as CGFloat);
-    }
-    CGSize { width: fit.width.ceil(), height: fit.height.ceil() }
+    let origin = CGPoint {
+        x: bounds.origin.x + inset,
+        y: bounds.origin.y + (bounds.size.height - size.height) / 2.0,
+    };
+    CGRect { origin, size }
 }
 
 - (())setBaselineAdjustment:(UIBaselineAdjustment)value {
@@ -340,6 +369,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())drawRect:(CGRect)_rect {
     let bounds: CGRect = msg![env; this bounds];
+    () = msg![env; this drawTextInRect:bounds];
+}
+
+- (())drawTextInRect:(CGRect)bounds {
     let context = UIGraphicsGetCurrentContext(env);
 
     let &mut UILabelHostObject {
