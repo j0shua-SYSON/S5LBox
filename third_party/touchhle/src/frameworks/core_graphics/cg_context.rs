@@ -6,17 +6,14 @@
 //! `CGContext.h`
 
 use super::cg_affine_transform::{CGAffineTransform, CGAffineTransformIdentity};
-use super::cg_bitmap_context::{
-    CGBitmapContextDrawer, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
-};
+use super::cg_bitmap_context::CGBitmapContextDrawer;
 use super::cg_color::CGColorRef;
 use super::cg_color_space::{
     kCGColorSpaceModelMonochrome, kCGColorSpaceModelRGB, CGColorSpaceGetModel, CGColorSpaceRef,
 };
 use super::cg_font::{CGFontHostObject, CGFontRef, CGFontRelease, CGFontRetain, CGGlyph};
-use super::cg_geometry::CGPointZero;
 use super::cg_image::CGImageRef;
-use super::{cg_bitmap_context, cg_color, CGFloat, CGPoint, CGRect, CGSize};
+use super::{cg_bitmap_context, cg_color, cg_path, CGFloat, CGPoint, CGRect, CGSize};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::{CFRelease, CFRetain, CFTypeRef};
 use crate::frameworks::uikit;
@@ -58,6 +55,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     if bitmap_data.data_is_owned {
         env.mem.free(bitmap_data.data);
     }
+    for layer in host_obj.layers.iter().flatten() {
+        env.mem.free(layer.bitmap.data);
+    }
     let fonts:Vec<_>=host_obj.state_stack.iter().map(|state|state.2).collect();
     CGFontRelease(env, host_obj.font);
     for font in fonts { CGFontRelease(env,font); }
@@ -79,6 +79,7 @@ type ContextState = (
     bool,                                 // should antialias
     Option<cg_color::ImagePattern>,
     TextStyle,
+    cg_path::PaintState,
 );
 
 pub(super) struct CGContextHostObject {
@@ -96,6 +97,10 @@ pub(super) struct CGContextHostObject {
     /// Includes the text pen. Independent of the saved graphics state.
     pub(super) text_transform: CGAffineTransform,
     pub(super) state_stack: Vec<ContextState>,
+    pub(super) paint: cg_path::PaintState,
+    // Quartz does not save or restore the current path with graphics state.
+    pub(super) path: tiny_skia::PathBuilder,
+    pub(super) layers: Vec<Option<cg_bitmap_context::TransparencyLayer>>,
 }
 impl HostObject for CGContextHostObject {}
 
@@ -127,14 +132,92 @@ fn CGContextSetBlendMode(env: &mut Environment, context: CGContextRef, blend_mod
         .blend_mode = blend_mode;
 }
 
+fn CGContextSetAlpha(env: &mut Environment, context: CGContextRef, alpha: CGFloat) {
+    if !context.is_null() && alpha.is_finite() {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .paint
+            .alpha = alpha.clamp(0., 1.);
+    }
+}
+
 fn CGContextSetFillColorSpace(
     env: &mut Environment,
-    _context: CGContextRef,
+    context: CGContextRef,
     space: CGColorSpaceRef,
 ) {
-    let color_model = CGColorSpaceGetModel(env, space);
-    assert!(color_model == kCGColorSpaceModelMonochrome || color_model == kCGColorSpaceModelRGB);
-    // TODO
+    if context.is_null() || space.is_null() {
+        return;
+    }
+    let model = CGColorSpaceGetModel(env, space);
+    if matches!(model, kCGColorSpaceModelMonochrome | kCGColorSpaceModelRGB) {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .paint
+            .fill_gray = model == kCGColorSpaceModelMonochrome;
+    }
+}
+
+fn CGContextSetStrokeColorSpace(
+    env: &mut Environment,
+    context: CGContextRef,
+    space: CGColorSpaceRef,
+) {
+    if context.is_null() || space.is_null() {
+        return;
+    }
+    let model = CGColorSpaceGetModel(env, space);
+    if matches!(model, kCGColorSpaceModelMonochrome | kCGColorSpaceModelRGB) {
+        env.objc
+            .borrow_mut::<CGContextHostObject>(context)
+            .paint
+            .stroke_gray = model == kCGColorSpaceModelMonochrome;
+    }
+}
+
+fn components(env: &Environment, ptr: ConstPtr<CGFloat>, gray: bool) -> cg_path::Color {
+    let first = env.mem.read(ptr);
+    if gray {
+        (first, first, first, env.mem.read(ptr + 1))
+    } else {
+        (
+            first,
+            env.mem.read(ptr + 1),
+            env.mem.read(ptr + 2),
+            env.mem.read(ptr + 3),
+        )
+    }
+}
+
+fn CGContextSetFillColor(env: &mut Environment, context: CGContextRef, ptr: ConstPtr<CGFloat>) {
+    if context.is_null() || ptr.is_null() {
+        return;
+    }
+    let gray = env
+        .objc
+        .borrow::<CGContextHostObject>(context)
+        .paint
+        .fill_gray;
+    let rgba = components(env, ptr, gray);
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.fill_pattern = None;
+    state.rgb_fill_color = rgba;
+}
+
+fn CGContextSetStrokeColor(env: &mut Environment, context: CGContextRef, ptr: ConstPtr<CGFloat>) {
+    if context.is_null() || ptr.is_null() {
+        return;
+    }
+    let gray = env
+        .objc
+        .borrow::<CGContextHostObject>(context)
+        .paint
+        .stroke_gray;
+    let rgba = components(env, ptr, gray);
+    env.objc
+        .borrow_mut::<CGContextHostObject>(context)
+        .paint
+        .stroke_color = rgba;
 }
 
 pub fn CGContextSetFillColorWithColor(
@@ -164,6 +247,7 @@ pub fn CGContextSetRGBFillColor(
         return;
     }
     let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.paint.fill_gray = false;
     state.rgb_fill_color = (red, green, blue, alpha);
     state.fill_pattern = None;
 }
@@ -174,38 +258,44 @@ fn CGContextSetGrayFillColor(
     gray: CGFloat,
     alpha: CGFloat,
 ) {
+    if context.is_null() {
+        return;
+    }
     CGContextSetRGBFillColor(env, context, gray, gray, gray, alpha);
+    env.objc
+        .borrow_mut::<CGContextHostObject>(context)
+        .paint
+        .fill_gray = true;
 }
 
 fn CGContextSetGrayStrokeColor(
-    _env: &mut Environment,
+    env: &mut Environment,
     context: CGContextRef,
     gray: CGFloat,
     alpha: CGFloat,
 ) {
-    log!(
-        "TODO: CGContextSetGrayStrokeColor({:?}, {}, {})",
-        context,
-        gray,
-        alpha,
-    );
+    if context.is_null() {
+        return;
+    }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.paint.stroke_gray = true;
+    state.paint.stroke_color = (gray, gray, gray, alpha);
 }
+
 fn CGContextSetRGBStrokeColor(
-    _env: &mut Environment,
+    env: &mut Environment,
     context: CGContextRef,
     r: CGFloat,
     g: CGFloat,
     b: CGFloat,
     a: CGFloat,
 ) {
-    log!(
-        "TODO: CGContextSetRGBStrokeColor({:?}, {}, {}, {}, {})",
-        context,
-        r,
-        g,
-        b,
-        a
-    );
+    if context.is_null() {
+        return;
+    }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.paint.stroke_gray = false;
+    state.paint.stroke_color = (r, g, b, a);
 }
 
 fn CGContextSetShadowWithColor(
@@ -236,25 +326,6 @@ pub fn CGContextClearRect(env: &mut Environment, context: CGContextRef, rect: CG
         return;
     }
     cg_bitmap_context::fill_rect(env, context, rect, /* clear: */ true);
-}
-
-fn CGContextClipToRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
-    if context.is_null() {
-        return;
-    }
-    if rect.origin == CGPointZero
-        && rect.size.height == CGBitmapContextGetHeight(env, context) as f32
-        && rect.size.width == CGBitmapContextGetWidth(env, context) as f32
-    {
-        assert!(env
-            .objc
-            .borrow_mut::<CGContextHostObject>(context)
-            .transform
-            .is_identity());
-        // All good, clipping is not needed!
-        return;
-    }
-    todo!();
 }
 
 pub fn CGContextConcatCTM(
@@ -332,6 +403,7 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.should_antialias,
         host_obj.fill_pattern.clone(),
         host_obj.text_style,
+        host_obj.paint.clone(),
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
@@ -364,6 +436,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.should_antialias = state.5;
     host_obj.fill_pattern = state.6;
     host_obj.text_style = state.7;
+    host_obj.paint = state.8;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -604,7 +677,10 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetShadowWithColor(_, _, _, _)),
     export_c_func!(CGContextFillRect(_, _)),
     export_c_func!(CGContextClearRect(_, _)),
-    export_c_func!(CGContextClipToRect(_, _)),
+    export_c_func!(CGContextSetAlpha(_, _)),
+    export_c_func!(CGContextSetFillColor(_, _)),
+    export_c_func!(CGContextSetStrokeColor(_, _)),
+    export_c_func!(CGContextSetStrokeColorSpace(_, _)),
     export_c_func!(CGContextConcatCTM(_, _)),
     export_c_func!(CGContextGetCTM(_)),
     export_c_func!(CGContextRotateCTM(_, _)),

@@ -23,10 +23,12 @@ use super::cg_image::{
 };
 use super::{CGFloat, CGPoint, CGRect};
 use crate::dyld::{export_c_func, FunctionExports};
+use crate::frameworks::core_foundation::CFTypeRef;
 use crate::image::{gamma_decode, gamma_encode, Image};
 use crate::mem::{GuestUSize, Mem, MutVoidPtr, Ptr};
 use crate::objc::ObjC;
 use crate::Environment;
+use std::sync::Arc;
 
 #[derive(Copy, Clone)]
 pub(super) struct CGBitmapContextData {
@@ -39,6 +41,111 @@ pub(super) struct CGBitmapContextData {
     color_space: &'static str,
     alpha_info: CGImageAlphaInfo,
     little_endian: bool,
+}
+
+pub(super) struct TransparencyLayer {
+    pub(super) bitmap: CGBitmapContextData,
+    opacity: CGFloat,
+    blend_mode: CGBlendMode,
+}
+
+fn target(state: &CGContextHostObject) -> CGBitmapContextData {
+    let CGContextSubclass::CGBitmapContext(root) = state.subclass;
+    state
+        .layers
+        .iter()
+        .rev()
+        .flatten()
+        .next()
+        .map_or(root, |layer| layer.bitmap)
+}
+
+fn CGContextBeginTransparencyLayer(env: &mut Environment, c: CGContextRef, _options: CFTypeRef) {
+    if c.is_null() {
+        return;
+    }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(c);
+    let parent = target(state);
+    // Keep the destination visible to CGBitmapContextGetData. Only drawing
+    // should be redirected. Balance the end call even if allocation fails.
+    let bytes = parent
+        .width
+        .checked_mul(parent.height)
+        .and_then(|n| n.checked_mul(4));
+    let Some((data, len)) = bytes
+        .filter(|&n| n <= 64 * 1024 * 1024)
+        .and_then(|n| env.mem.try_alloc_in_heap(None, n).map(|p| (p, n)))
+    else {
+        state.layers.push(None);
+        return;
+    };
+    env.mem.bytes_at_mut(data.cast(), len).fill(0);
+    let bitmap = CGBitmapContextData {
+        data,
+        data_is_owned: true,
+        width: parent.width,
+        height: parent.height,
+        bits_per_component: 8,
+        bytes_per_row: parent.width * 4,
+        color_space: kCGColorSpaceGenericRGB,
+        alpha_info: kCGImageAlphaPremultipliedLast,
+        little_endian: false,
+    };
+    state.layers.push(Some(TransparencyLayer {
+        bitmap,
+        opacity: state.paint.alpha,
+        blend_mode: state.blend_mode,
+    }));
+    state.paint.alpha = 1.;
+    state.blend_mode = kCGBlendModeNormal;
+}
+
+fn CGContextEndTransparencyLayer(env: &mut Environment, c: CGContextRef) {
+    if c.is_null() {
+        return;
+    }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(c);
+    let Some(Some(layer)) = state.layers.pop() else {
+        return;
+    };
+    let src = layer.bitmap;
+    state.paint.alpha = layer.opacity;
+    state.blend_mode = layer.blend_mode;
+    let dst = target(state);
+    // Copy a scanline at a time, keeping the temporary cost independent
+    // of the number of rows. Both images already use device coordinates.
+    let mut row = vec![0u8; src.bytes_per_row as usize];
+    for y in 0..src.height {
+        let ptr = src.data.cast::<u8>() + y * src.bytes_per_row;
+        row.copy_from_slice(env.mem.bytes_at(ptr, src.bytes_per_row));
+        let pixels = get_pixels(&dst, &mut env.mem);
+        for (x, s) in row.chunks_exact(4).enumerate() {
+            if s[3] == 0 && layer.blend_mode != kCGBlendModeCopy {
+                continue;
+            }
+            let alpha = s[3] as f32 / 255.;
+            let scale = if matches!(dst.alpha_info, kCGImageAlphaFirst | kCGImageAlphaLast) {
+                if alpha == 0. {
+                    0.
+                } else {
+                    1. / alpha
+                }
+            } else {
+                layer.opacity
+            };
+            let rgb = |v: u8| gamma_decode((v as f32 / 255. * scale).min(1.));
+            let color = (rgb(s[0]), rgb(s[1]), rgb(s[2]), alpha * layer.opacity);
+            put_pixel(
+                &dst,
+                pixels,
+                (x as i32, (src.height - 1 - y) as i32),
+                color,
+                true,
+                layer.blend_mode,
+            );
+        }
+    }
+    env.mem.free(src.data);
 }
 
 pub fn CGBitmapContextCreate(
@@ -117,6 +224,9 @@ pub fn CGBitmapContextCreate(
         text_transform: CGAffineTransformIdentity,
         text_style: Default::default(),
         state_stack: Vec::new(),
+        paint: Default::default(),
+        path: Default::default(),
+        layers: Vec::new(),
     };
     let isa = env
         .objc
@@ -357,7 +467,15 @@ fn blend_straight(
     fg: (f32, f32, f32, f32),
     blend_mode: CGBlendMode,
 ) -> (f32, f32, f32, f32) {
-    assert_eq!(blend_mode, kCGBlendModeNormal); // TODO
+    if blend_mode != kCGBlendModeNormal {
+        let premultiply = |(r, g, b, a): (f32, f32, f32, f32)| (r * a, g * a, b * a, a);
+        let (r, g, b, a) = blend_premultiplied(premultiply(bg), premultiply(fg), blend_mode);
+        return if a > 0. {
+            (r / a, g / a, b / a, a)
+        } else {
+            (0., 0., 0., 0.)
+        };
+    }
     if fg.3 == 0.0 {
         // If fg.3 == 0.0 we attempt to blend fully transparent color.
         bg
@@ -549,6 +667,8 @@ fn put_pixel(
 /// context.
 pub struct CGBitmapContextDrawer<'a> {
     pub(crate) antialias: bool,
+    alpha: CGFloat,
+    clip: Option<Arc<tiny_skia::Mask>>,
     bitmap_info: CGBitmapContextData,
     rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
     blend_mode: CGBlendMode,
@@ -561,21 +681,24 @@ impl CGBitmapContextDrawer<'_> {
         mem: &'a mut Mem,
         context: CGContextRef,
     ) -> CGBitmapContextDrawer<'a> {
+        let context = objc.borrow::<CGContextHostObject>(context);
+        let bitmap_info = target(context);
         let &CGContextHostObject {
-            subclass: CGContextSubclass::CGBitmapContext(bitmap_info),
             allows_antialiasing,
             should_antialias,
             rgb_fill_color,
             transform,
             blend_mode,
             ..
-        } = objc.borrow(context);
+        } = context;
 
         let pixels = get_pixels(&bitmap_info, mem);
 
         CGBitmapContextDrawer {
             bitmap_info,
             antialias: allows_antialiasing && should_antialias,
+            clip: context.paint.clip.clone(),
+            alpha: context.paint.alpha,
             rgb_fill_color,
             blend_mode,
             transform,
@@ -592,18 +715,23 @@ impl CGBitmapContextDrawer<'_> {
     /// Get the current fill color. The returned color is linear RGB, not sRGB.
     /// It has premultiplied alpha if the context does.
     pub fn rgb_fill_color(&self) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+        self.color(self.rgb_fill_color)
+    }
+
+    pub(super) fn color(
+        &self,
+        rgba: super::cg_path::Color,
+    ) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
         let multiply_by = match self.bitmap_info.alpha_info {
-            kCGImageAlphaPremultipliedLast | kCGImageAlphaPremultipliedFirst => {
-                self.rgb_fill_color.3
-            }
+            kCGImageAlphaPremultipliedLast | kCGImageAlphaPremultipliedFirst => rgba.3,
             _ => 1.0,
         };
         // Multiplying before decoding matches the Simulator's output.
         (
-            gamma_decode(self.rgb_fill_color.0 * multiply_by),
-            gamma_decode(self.rgb_fill_color.1 * multiply_by),
-            gamma_decode(self.rgb_fill_color.2 * multiply_by),
-            self.rgb_fill_color.3, // alpha is always linear
+            gamma_decode(rgba.0 * multiply_by),
+            gamma_decode(rgba.1 * multiply_by),
+            gamma_decode(rgba.2 * multiply_by),
+            rgba.3, // alpha is always linear
         )
     }
     /// Set the pixel at `coords` to `color`. `color` must be linear RGB, not
@@ -615,6 +743,50 @@ impl CGBitmapContextDrawer<'_> {
         color: (CGFloat, CGFloat, CGFloat, CGFloat),
         blend: bool,
     ) {
+        self.composite(coords, color, blend, 1.);
+    }
+    pub(super) fn cover(
+        &mut self,
+        coords: (i32, i32),
+        color: super::cg_path::Color,
+        coverage: f32,
+    ) {
+        self.composite(coords, color, true, coverage);
+    }
+    fn composite(
+        &mut self,
+        coords: (i32, i32),
+        mut color: super::cg_path::Color,
+        blend: bool,
+        mut coverage: f32,
+    ) {
+        if let Some(clip) = &self.clip {
+            let (x, y) = (coords.0 as u32, coords.1 as u32);
+            if x >= clip.width() || y >= clip.height() {
+                return;
+            }
+            coverage *= clip.data()[(y * clip.width() + x) as usize] as f32 / 255.;
+            if coverage == 0. {
+                return;
+            }
+        }
+        if blend {
+            let alpha = coverage * self.alpha;
+            if alpha != 1. {
+                if !matches!(
+                    self.bitmap_info.alpha_info,
+                    kCGImageAlphaFirst | kCGImageAlphaLast
+                ) {
+                    // Premultiplied components are stored in the bitmap's
+                    // encoded color space, as in rgb_fill_color above.
+                    let fade = |v| gamma_decode(gamma_encode(v) * alpha);
+                    color.0 = fade(color.0);
+                    color.1 = fade(color.1);
+                    color.2 = fade(color.2);
+                }
+                color.3 *= alpha;
+            }
+        }
         put_pixel(
             &self.bitmap_info,
             self.pixels,
@@ -695,6 +867,8 @@ fn test_iter_transformed_pixels() {
             rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
             blend_mode: kCGBlendModeNormal,
             antialias: true,
+            clip: None,
+            alpha: 1.,
             transform,
             pixels: &mut [],
         }
@@ -879,6 +1053,8 @@ pub fn get_data(objc: &ObjC, context: CGContextRef) -> (GuestUSize, GuestUSize, 
 }
 
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CGContextBeginTransparencyLayer(_, _)),
+    export_c_func!(CGContextEndTransparencyLayer(_)),
     export_c_func!(CGBitmapContextCreate(_, _, _, _, _, _, _)),
     export_c_func!(CGBitmapContextCreateImage(_)),
     export_c_func!(CGBitmapContextGetData(_)),

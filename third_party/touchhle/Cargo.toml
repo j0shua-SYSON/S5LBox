@@ -46,6 +46,7 @@ mach_object = "0.1.17"
 plist = "1.8.0"
 zip = { version = "0.6.4", default-features = false, features = ["deflate"] }
 rusttype = "0.9.3"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std"] }
 # Needed so we can access underlying OwnedFace from rusttype
 # (bump version if rusttype is updated!)
 owned_ttf_parser = "0.15.2"

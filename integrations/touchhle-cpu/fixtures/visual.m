@@ -1223,6 +1223,7 @@ static unsigned redraw_smoke(void) {
 @end
 extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAlert;
 @interface UIFont : NSObject
+- (id)initWithCoder:(id)coder;
 + (UIFont *)systemFontOfSize:(float)size;
 - (float)pointSize;
 - (UIFont *)fontWithSize:(float)size;
@@ -2224,6 +2225,13 @@ static unsigned progress_view_smoke(void) {
     failures += [view progressViewStyle]!=1 || [view progress]!=0;
     [view release];
     ToolbarArchive *coder=[[ToolbarArchive alloc] init];
+    coder->values=[NSDictionary dictionaryWithObjectsAndKeys:@"Helvetica-Bold",@"UIFontName",
+        [NSNumber numberWithFloat:15.5f],@"UIFontPointSize",0];
+    UIFont *font=[[UIFont alloc] initWithCoder:coder];
+    UIFont *copy=[font copy];
+    [font release];
+    failures += !copy || [copy pointSize]!=15.5f || [[copy fontWithSize:12] pointSize]!=12;
+    [copy release];
     coder->values=[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithFloat:0.75f],@"UIProgress",
         [NSNumber numberWithInt:1],@"UIProgressViewStyle",[NSNumber numberWithBool:1],@"UIHidden",0];
     view=[[UIProgressView alloc] initWithCoder:coder];
@@ -3200,6 +3208,88 @@ static unsigned sized_text_smoke(void) {
     CGContextRelease(ctx);
     CGColorSpaceRelease(space);
     printf("S5LBOX-HLE-SIZED-TEXT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+extern void *CGPathCreateMutable(void);
+extern void CGPathMoveToPoint(void *,const void *,float,float);
+extern void CGPathAddLineToPoint(void *,const void *,float,float);
+extern void CGPathCloseSubpath(void *);
+extern void CGPathRelease(void *);
+extern void CGContextBeginPath(void *);
+extern void CGContextAddPath(void *,const void *);
+extern void CGContextMoveToPoint(void *,float,float);
+extern void CGContextAddArc(void *,float,float,float,float,float,int);
+extern void CGContextAddArcToPoint(void *,float,float,float,float,float);
+extern void CGContextAddLineToPoint(void *,float,float);
+extern void CGContextSetRGBStrokeColor(void *,float,float,float,float);
+extern void CGContextSetLineWidth(void *,float);
+extern void CGContextStrokePath(void *);
+extern void CGContextAddRect(void *,CGRect);
+extern void CGContextClip(void *);
+extern void CGContextFillPath(void *);
+extern void CGContextEOFillPath(void *);
+extern _Bool CGContextIsPathEmpty(void *);
+extern void CGContextSetAlpha(void *,float);
+extern void CGContextBeginTransparencyLayer(void *,void *);
+extern void CGContextEndTransparencyLayer(void *);
+static unsigned path_smoke(void) {
+    unsigned failures=0;
+    unsigned char px[16][16][4]={0};
+    void *space=CGColorSpaceCreateDeviceRGB();
+    void *c=CGBitmapContextCreate(px,16,16,8,64,space,1);
+    CGRect all={{0,0},{16,16}};
+    void *triangle=CGPathCreateMutable();
+    CGPathMoveToPoint(triangle,0,0,0);
+    CGPathAddLineToPoint(triangle,0,12,0);
+    CGPathAddLineToPoint(triangle,0,0,12);
+    CGPathCloseSubpath(triangle);
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c,2,1);
+    CGContextBeginPath(c);
+    CGContextAddPath(c,triangle);
+    CGPathRelease(triangle);
+    // The path survives restoring the graphics state and keeps its CTM.
+    CGContextRestoreGState(c);
+    failures += CGContextIsPathEmpty(c);
+    CGContextSaveGState(c);
+    CGContextClip(c);
+    failures += !CGContextIsPathEmpty(c);
+    CGContextSetRGBFillColor(c,1,0,0,1);
+    CGContextFillRect(c,all);
+    failures += px[13][3][0]<250 || px[13][1][3] || px[13][14][3] || px[1][3][3];
+    CGContextRestoreGState(c);
+    CGContextBeginPath(c);
+    CGContextAddRect(c,all);
+    CGContextAddRect(c,(CGRect){{2,2},{12,12}});
+    CGContextSetRGBFillColor(c,0,1,0,1);
+    CGContextEOFillPath(c);
+    failures += px[1][15][1]<250 || px[8][8][3] || px[13][3][0]<250;
+    CGContextSetRGBStrokeColor(c,0,0,1,1);
+    CGContextSetLineWidth(c,2);
+    CGContextMoveToPoint(c,2,8);
+    CGContextAddLineToPoint(c,8,8);
+    CGContextAddArcToPoint(c,12,8,12,12,2);
+    CGContextStrokePath(c);
+    failures += px[7][5][2]<250 || px[8][5][2]<250 || px[9][5][2]!=0;
+    memset(px,0,sizeof(px));
+    CGContextAddArc(c,8,8,5,0,6.2831855f,0);
+    CGContextFillPath(c);
+    failures += px[7][7][1]<250 || px[1][1][3];
+    memset(px,0,sizeof(px));
+    CGContextSetAlpha(c,0.5f);
+    CGContextBeginTransparencyLayer(c,0);
+    CGContextFillRect(c,(CGRect){{0,0},{12,16}});
+    CGContextSetRGBFillColor(c,0,0,1,1);
+    CGContextBeginTransparencyLayer(c,0);
+    CGContextFillRect(c,(CGRect){{4,0},{12,16}});
+    CGContextEndTransparencyLayer(c);
+    failures += px[8][1][3]!=0 || px[8][8][3]!=0;
+    CGContextEndTransparencyLayer(c);
+    failures += px[8][1][1]<120 || px[8][8][2]<120 || px[8][8][1]!=0;
+    for (int x=0;x<16;x++) failures += px[8][x][3]<126 || px[8][x][3]>128;
+    CGContextRelease(c);
+    CGColorSpaceRelease(space);
+    printf("S5LBOX-HLE-PATH %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
 static unsigned pattern_smoke(void) {
@@ -4653,7 +4743,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke();

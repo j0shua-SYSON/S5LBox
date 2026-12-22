@@ -9,9 +9,11 @@ use super::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::font::{Font, TextAlignment, WrapMode};
 use crate::frameworks::core_graphics::cg_bitmap_context::CGBitmapContextDrawer;
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::ns_string::to_rust_string;
+use crate::frameworks::foundation::ns_string::{get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
-use crate::objc::{autorelease, id, msg, objc_classes, ClassExports, HostObject};
+use crate::objc::{
+    autorelease, id, msg, nil, objc_classes, retain, ClassExports, HostObject, NSZonePtr,
+};
 use crate::Environment;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -94,6 +96,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 (env, this, _cmd);
 
 @implementation UIFont: NSObject
+
++ (id)allocWithZone:(NSZonePtr)_zone {
+    let font = UIFontHostObject { size: 14.0, kind: FontKind::SansRegular };
+    env.objc.alloc_object(this, Box::new(font), &mut env.mem)
+}
+
+- (id)initWithCoder:(id)coder {
+    let name_key = get_static_str(env, "UIFontName");
+    let name: id = msg![env; coder decodeObjectForKey:name_key];
+    let kind = if name == nil {
+        FontKind::SansRegular
+    } else {
+        get_equivalent_font(&to_rust_string(env, name)).unwrap_or(FontKind::SansRegular)
+    };
+    let size_key = get_static_str(env, "UIFontPointSize");
+    let size: CGFloat = msg![env; coder decodeFloatForKey:size_key];
+    let size = if size.is_finite() && size > 0.0 { size } else { 14.0 };
+    *env.objc.borrow_mut::<UIFontHostObject>(this) = UIFontHostObject { kind, size };
+    this
+}
+
+- (id)copyWithZone:(NSZonePtr)_zone {
+    retain(env, this);
+    this
+}
 
 // Values are checked against iPhone 3GS, iOS 4.0.1
 + (CGFloat)labelFontSize {
@@ -597,15 +624,15 @@ fn get_equivalent_font(system_font: &str) -> Option<FontKind> {
         "AmericanTypewriter" => Some(FontKind::MonoRegular),
         "AmericanTypewriter-Bold" => Some(FontKind::MonoBold),
         // Font Family: Helvetica
-        "Helvetica-Oblique" => None,
-        "Helvetica-BoldOblique" => None,
-        "Helvetica" => None,
-        "Helvetica-Bold" => None,
+        "Helvetica-Oblique" => Some(FontKind::SansItalic),
+        "Helvetica-BoldOblique" => Some(FontKind::SansBoldItalic),
+        "Helvetica" => Some(FontKind::SansRegular),
+        "Helvetica-Bold" => Some(FontKind::SansBold),
         // Font Family: Marker Felt
         "MarkerFelt-Thin" => None,
         // Font Family: Helvetica Neue
-        "HelveticaNeue" => None,
-        "HelveticaNeue-Bold" => None,
+        "HelveticaNeue" => Some(FontKind::SansRegular),
+        "HelveticaNeue-Bold" => Some(FontKind::SansBold),
         // Font Family: DB LCD Temp
         "DBLCDTempBlack" => None,
         // Font Family: Verdana
