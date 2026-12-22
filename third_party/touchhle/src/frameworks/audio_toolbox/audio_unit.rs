@@ -546,7 +546,7 @@ fn AudioOutputUnitStart(env: &mut Environment, handle: AudioUnit) -> OSStatus {
     let state = unit(env, handle).unwrap();
     state.started = true;
     state.al_source = Some(source);
-    state.last_render_time = Some(Instant::now());
+    state.last_render_time = None;
     0
 }
 
@@ -648,6 +648,41 @@ fn queue_pcm(
     }
 }
 
+// Nothing is queued when an output unit starts or restarts. Prime the
+// first slice on the next run-loop turn, even when no time has elapsed.
+// The callback may stop or dispose its own unit, so never call it from Start.
+fn slice_frames(elapsed: Option<std::time::Duration>, rate: f64, limit: u32) -> u32 {
+    let Some(elapsed) = elapsed else {
+        return ((rate / 60.0).ceil() as u32).clamp(1, limit);
+    };
+    let frames = ((elapsed.as_secs_f64() * rate) as u32).min(limit);
+    if frames < limit.min(64) {
+        return 0;
+    }
+    frames
+}
+
+#[test]
+fn first_slice_does_not_depend_on_wall_clock_progress() {
+    use std::time::Duration;
+    assert_eq!(slice_frames(None, 22050.0, 256), 256);
+    assert_eq!(slice_frames(None, 44100.0, 1024), 735);
+    assert_eq!(slice_frames(None, 44100.0, 32), 32);
+    assert_eq!(slice_frames(Some(Duration::ZERO), 44100.0, 1024), 0);
+    assert_eq!(
+        slice_frames(Some(Duration::from_millis(1)), 22050.0, 256),
+        0
+    );
+    assert_eq!(
+        slice_frames(Some(Duration::from_millis(4)), 22050.0, 256),
+        88
+    );
+    assert_eq!(
+        slice_frames(Some(Duration::from_secs(2)), 22050.0, 256),
+        256
+    );
+}
+
 pub fn render_audio_unit(env: &mut Environment, handle: AudioUnit) {
     if env.bundle.bundle_identifier().starts_with("com.ea.simcity") {
         // Preserve the earlier workaround for crashes inside this game's callback.
@@ -668,7 +703,7 @@ pub fn render_audio_unit(env: &mut Environment, handle: AudioUnit) {
     {
         return;
     }
-    let (Some(last), Some(source)) = (state.last_render_time, state.al_source) else {
+    let Some(source) = state.al_source else {
         return;
     };
     let format = render_format(state);
@@ -688,8 +723,12 @@ pub fn render_audio_unit(env: &mut Environment, handle: AudioUnit) {
     // Keep Ace Combat Xi within its 2048-frame limit and honor any smaller
     // slice size the application negotiated. Avoid spinning on tiny buffers.
     let limit = state.maximum_frames_per_slice.min(2048);
-    let frames = ((now.duration_since(last).as_secs_f64() * rate) as u32).min(limit);
-    if frames < limit.min(64) {
+    let frames = slice_frames(
+        state.last_render_time.map(|last| now.duration_since(last)),
+        rate,
+        limit,
+    );
+    if frames == 0 {
         return;
     }
     state.last_render_time = Some(now);

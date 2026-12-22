@@ -303,6 +303,11 @@ static void audio_unit_test(void) {
     test.fail=0;
     test.next=0;
     CHECK(AudioOutputUnitStart(unit)==0 && AudioOutputUnitStart(unit)==0);
+    CHECK(test.after==2 && test.rendered==2);
+    // A zero deadline processes exactly one turn with no sleep. The first
+    // slice must be supplied without waiting for a second timer tick.
+    pump(0);
+    CHECK(test.after==3 && test.rendered==3);
     pump(0.10);
     CHECK(AudioOutputUnitStop(unit)==0 && AudioOutputUnitStop(unit)==0);
     CHECK(test.after>2 && test.after==test.rendered);
@@ -310,6 +315,11 @@ static void audio_unit_test(void) {
     unsigned calls=test.after;
     test.dispose=1;
     CHECK(AudioOutputUnitStart(unit)==0);
+    CHECK(test.unit==unit && test.rendered==calls);
+    pump(0);
+    CHECK(!test.unit);
+    CHECK(test.rendered==calls+1);
+    CHECK(test.after==calls);
     pump(0.10);
     CHECK(!test.unit && test.rendered==calls+1 && test.after==calls);
     CHECK(AudioUnitUninitialize(unit)!=0 && AudioComponentInstanceDispose(unit)!=0);
