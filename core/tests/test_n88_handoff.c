@@ -587,6 +587,43 @@ static int test_sdhc(void) {
     return 0;
 }
 
+static int test_page_wait(void) {
+    s5l8920_t *m = &guest.board;
+    arm_bus_t *b = &guest.bus;
+    const uint32_t base = S5L8920_FMI_BASE;
+    for (unsigned wait = 0; wait < 2; ++wait) {
+        CHECK(n88_handoff_init(&guest, tree, used, NULL));
+        CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE, 15));
+        CHECK(s5l8920_clock_gate_configure(m, S5L8920_FMI_GATE + 1, 15));
+        CHECK(n88_fmi_attach(&guest, true));
+        guest.wait_page = wait != 0;
+        b->write32(b->ctx, base + 0x400, 1);
+        b->write32(b->ctx, base + 0x408, 0x11111);
+        b->write32(b->ctx, base + 0x40c, 1);
+        b->write32(b->ctx, base + 0x414, 0x3000);
+        b->write32(b->ctx, base + 0x418, 0xff800000);
+        b->write32(b->ctx, base + 0x41c, 15);
+        b->write32(b->ctx, base + 0x420, 4);
+        b->write32(b->ctx, base + 0x410, 11);
+        CHECK(!arm_bus_access_failed(b) && m->fmi[0]->pending);
+        CHECK(n88_handoff_tick(&guest) == (wait ? N88_TICK_OK : N88_TICK_FMI));
+        if (wait) {
+            for (unsigned t = 0; t < 256; ++t) CHECK(n88_handoff_tick(&guest) == N88_TICK_OK);
+            uint32_t other = base + S5L8920_FMI_STRIDE;
+            b->write32(b->ctx, other + 0x400, 1);
+            b->write32(b->ctx, other + 0x414, 0xff);
+            b->write32(b->ctx, other + 0x410, 1);
+            CHECK(!arm_bus_access_failed(b) && m->fmi[1]->pending);
+            CHECK(n88_handoff_tick(&guest) == N88_TICK_FMI && m->timebase_ticks == 258);
+        }
+        CHECK(guest.page_wait_since[0] == wait && !guest.page_wait_since[1]);
+        CHECK(m->fmi[0]->pending && !m->fmi[0]->page_issued && !m->fmi[0]->status);
+        CHECK(!m->fmi[0]->commands && !m->fmi[0]->stream_bytes && !m->cpu.irq_line);
+        n88_handoff_free(&guest);
+    }
+    return 0;
+}
+
 static int test_fmi_ecc(void) {
     s5l8920_t *m = &guest.board;
     arm_bus_t *b = &guest.bus;
@@ -928,6 +965,7 @@ int main(void) {
     CHECK(!test_sdhc());
     CHECK(!test_fmi());
     CHECK(!test_fmi_ecc());
+    CHECK(!test_page_wait());
     CHECK(!test_nand_guards());
     CHECK(!test_nor_banks());
 

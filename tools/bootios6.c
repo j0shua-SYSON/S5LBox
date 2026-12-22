@@ -25,7 +25,7 @@ typedef struct {
     const char *readback;
     const char *panel;
     const char *nand;
-    bool spi0, dsim, swi, iop, fmi, ecc;
+    bool spi0, dsim, swi, iop, fmi, ecc, wait_page;
     n88_sdhc_mode_t sdhc;
 } input_paths_t;
 
@@ -217,6 +217,8 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             paths->fmi = true;
         } else if (!strcmp(argv[i], "--fmi-ecc") && !paths->ecc) {
             paths->ecc = true;
+        } else if (!strcmp(argv[i], "--wait-page") && !paths->wait_page) {
+            paths->wait_page = true;
         } else if (!strcmp(argv[i], "--iop") && !paths->iop) {
             paths->iop = true;
         } else if (!strcmp(argv[i], "--swi-idle") && !paths->swi) {
@@ -245,6 +247,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            ((!paths->dsim && !paths->nand) || (paths->iboot && paths->llb)) &&
            (!options->nand_ordinary || paths->nand) &&
            (!paths->ecc || paths->fmi) &&
+           (!paths->wait_page || paths->ecc) &&
            (!options->pmu0.mode || options->sensors) &&
            (!paths->readback || paths->dsim) &&
            ((!paths->swi && !paths->iop && !paths->fmi && !paths->sdhc &&
@@ -262,7 +265,7 @@ int main(int argc, char **argv) {
         fputs("Usage: bootios6 --generic-a8-r3p2 --steps N [--seed N] [--empty-config] [--chip-b5] "
               "[--zero-backlight] [--iboot FILE [--gpio-levels FILE]] "
               "[--llb-clocks FILE [--llb-audio]] [--dart-inputs FILE] [--spi0-sst] [--swi-idle] "
-              "[--no-device-keys] [--iop] [--fmi [--fmi-ecc]] "
+              "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
               "[--i2c0-sensors [--pmu-reg0 N|pending]] [--nor-empty-banks] [--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
@@ -468,6 +471,8 @@ int main(int argc, char **argv) {
         puts("PMU 74/00 first byte read held pending");
     if (options.pmu0.mode == N88_PMU0_SAMPLE)
         printf("PMU 74/00 single external sample %02x\n", (unsigned)options.pmu0.sample);
+    guest.wait_page = paths.wait_page;
+    if (guest.wait_page) puts("Unbacked page requests held pending");
     int result = run(&guest, steps);
     if (options.pmu0.mode)
         printf("PMU 74/00 sequence=%" PRIu64 " delivered=%u\n", guest.pmu0_sequence,
@@ -486,6 +491,9 @@ int main(int argc, char **argv) {
                    i, (unsigned)f->enabled, (unsigned)f->reset_asserted,
                    (unsigned)f->programmed, (unsigned)f->selected, (unsigned)f->pending,
                    f->commands, (unsigned)f->sector_pending);
+            if (paths.wait_page)
+                printf("FMI%u first page tick=%" PRIu64 " fstatus=%08" PRIx32 "\n",
+                       i, guest.page_wait_since[i], f->status);
             if (paths.ecc) {
                 printf("FMI%u ECC cleared=%u results=%zu known=%02" PRIx32
                        " events=%02" PRIx32 " sector-config=%08" PRIx32 " control=%08" PRIx32 "\n",

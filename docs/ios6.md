@@ -3258,6 +3258,19 @@ selects chip 0 and row `0x0fff80`. With no page backing, service stops
 while the request is pending. No data, ready status, correction result
 or ECC interrupt is generated.
 
+## Outstanding NAND page requests
+
+`--wait-page` requires `--fmi-ecc`. With no page endpoint, a pending
+00/30 read can remain on the controller while the AP, IOP and clocks
+continue. The first wait tick for each bank is recorded. No backing
+bytes, status, counter or interrupt are supplied. Other operations that
+require an endpoint still stop the run. Omitting this option retains
+the immediate `fmi-stop`.
+
+With both this wait and the first PMU read left pending, the kernel
+next reads the unprepared `unique-chip-id` property. With PMU sample 4
+it requests a four-byte I2C write at register 9 before that point.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

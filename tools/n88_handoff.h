@@ -57,6 +57,8 @@ typedef struct {
     uint32_t ecc[S5L8920_FMI_COUNT][N88_FMI_ECC_WORDS];
     s5l8920_sdhc_t sdhc;
     n88_sdhc_mode_t sdhc_mode;
+    bool wait_page; /* Continue other work during an unbacked 00/30 request. */
+    uint64_t page_wait_since[S5L8920_FMI_COUNT];
     uint64_t sdhc_resets, sdhc_starts;
     sst25vf080b_t spi0_flash;
     uint8_t *spi0_storage; /* Owned by this handoff, if requested. */

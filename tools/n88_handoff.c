@@ -591,9 +591,15 @@ n88_tick_result_t n88_handoff_tick(n88_handoff_t *g) {
      * must remain pending if the owner has no such endpoint. */
     for (unsigned i = 0; i < S5L8920_FMI_COUNT; ++i) {
         if (!m->fmi[i]) continue;
-        if (m->fmi[i] != &g->fmi[i] ||
-            (m->fmi[i]->pending && !s5l8920_fmi_board_service(m, i, NULL, NULL)) ||
-            m->fmi[i]->sector_pending) return N88_TICK_FMI;
+        if (m->fmi[i] != &g->fmi[i] || m->fmi[i]->sector_pending) return N88_TICK_FMI;
+        const s5l8920_fmi_t *f = m->fmi[i];
+        /* The controller accepted a 00/30 read. An absent page owner
+         * cannot complete it. Other devices may still progress. */
+        if (g->wait_page && f->pending && f->command == 0x3000u && f->control == 0xbu) {
+            if (!g->page_wait_since[i]) g->page_wait_since[i] = m->timebase_ticks;
+            continue;
+        }
+        if (f->pending && !s5l8920_fmi_board_service(m, i, NULL, NULL)) return N88_TICK_FMI;
     }
     if (m->swi && (m->swi != &g->swi || !s5l8920_swi_board_source_clock(m, 1))) return N88_TICK_SWI;
     if (!m->dsim && !m->spi_flash[0] && !g->accelerometer.initialized) return N88_TICK_OK;
