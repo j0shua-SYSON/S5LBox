@@ -3376,6 +3376,16 @@ nor acknowledges any SWI command. Without the option the placeholder
 stays guarded. The caller supplies the die, independently of PMU input
 bytes and the CPU revision.
 
+## PMU register 0x26
+
+With PMU setup enabled, `--pmu-reg-0x26 BYTE` supplies an initial
+decimal byte for the N88 PMU configuration register at 0x26. Its one-byte
+readback tracks two separate read-modify-write operations used by
+AppleD1755PMU during startup. The matching 10B500 routine at 0x80ae6d74
+changes bits under mask 0x34 in one operation and bit 3 in another.
+A write changing other bits or both groups at once stays pending. No
+initial value is assumed and no electrical effect is inferred.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

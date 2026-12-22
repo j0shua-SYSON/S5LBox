@@ -636,6 +636,36 @@ static int test_pmu_control(void) {
     return 0;
 }
 
+static int test_pmu_reg26(void) {
+    n88_options_t o = {.sensors = true, .pmu0 = {.mode = N88_PMU0_SAMPLE}};
+    const uint8_t initial = 0xf5, masked = 0xc1, changed = 0xc9, bad = 0xc8;
+    o.pmu_inputs.reg26 = initial;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_inputs.has_reg26 = true;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_setup = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x26, &initial, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &masked, 1, true, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &masked, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &changed, 1, true, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &changed, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &bad, 1, true, N88_TICK_I2C0));
+    CHECK(guest.pmu_reg26 == changed && guest.pmu_inputs.reg26 == initial);
+    n88_handoff_free(&guest);
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x26, &initial, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x26, &changed, 1, true, N88_TICK_I2C0));
+    CHECK(guest.pmu_reg26 == initial);
+    n88_handoff_free(&guest);
+    o.pmu_inputs.has_reg26 = false;
+    o.pmu_inputs.reg26 = 0;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x26, &initial, 1, false, N88_TICK_I2C0));
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_pmu_rails(void) {
     n88_options_t o = {.sensors = true, .pmu0 = {.mode = N88_PMU0_SAMPLE}};
     n88_pmu_inputs_t *p = &o.pmu_inputs;
@@ -1254,6 +1284,7 @@ int main(void) {
     CHECK(!test_pmu_setup());
     CHECK(!test_pmu_inputs());
     CHECK(!test_pmu_control());
+    CHECK(!test_pmu_reg26());
     CHECK(!test_pmu_rails());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());

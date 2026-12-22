@@ -160,3 +160,7 @@ expect_failure("Usage" ${args} 1 ${status_args} --pmu-rail 276 25 "${unknown}" "
 expect_failure("Usage" ${args} 1 ${status_args} --pmu-rail 20 256 "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 ${status_args} --pmu-rail 20 25 --pmu-rail 20 26 "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 ${status_args} --pmu-rail 20 25 --pmu-rail 35 64 --pmu-rail 47 0 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${pmu_args} --pmu-reg-0x26 0 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${status_args} --pmu-reg-0x26 256 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${status_args} --pmu-reg-0x26 1 --pmu-reg-0x26 2 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 ${status_args} --pmu-reg-0x26 0 "${unknown}" "${unknown}")

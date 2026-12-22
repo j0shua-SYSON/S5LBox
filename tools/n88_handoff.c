@@ -472,6 +472,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
             (!pmu->has_status && (pmu->status || pmu->has_pins))) return false;
         if ((pmu->has_control && !options->pmu_setup) ||
             (!pmu->has_control && pmu->control)) return false;
+        if ((pmu->has_reg26 && !options->pmu_setup) ||
+            (!pmu->has_reg26 && pmu->reg26)) return false;
         if (pmu->rail_count > S5L8920_PMU_VOLTAGE_REGISTERS ||
             (pmu->rail_count && !options->pmu_setup)) return false;
         if (!pmu->has_pins)
@@ -493,6 +495,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
     if (options) {
         g->pmu0 = options->pmu0;
         g->pmu_inputs = options->pmu_inputs;
+        g->pmu_reg26 = options->pmu_inputs.reg26;
         g->pmu_setup = options->pmu_setup;
     }
     g->bus = (arm_bus_t){
@@ -656,6 +659,16 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
     } else if (i->address == 0x74 && g->pmu_inputs.has_control &&
                i->subaddress == S5L8920_PMU_CONTROL_REGISTER) {
         return s5l8920_pmu_control_service(m, i->sequence);
+    } else if (i->address == 0x74 && g->pmu_inputs.has_reg26 &&
+               i->subaddress == 0x26 && i->length == 1) {
+        if (!i->write)
+            return s5l8920_i2c_complete(m, 0, i->sequence, true, &g->pmu_reg26, 1);
+        /* N88 D1755 setup updates mask 0x34 and bit 3 in separate
+         * read-modify-write operations. Preserve all other fields. */
+        uint8_t value = i->tx[0], changed = value ^ g->pmu_reg26;
+        if ((changed & ~0x34u) && changed != 8) return false;
+        if (!s5l8920_i2c_complete(m, 0, i->sequence, true, NULL, 0)) return false;
+        g->pmu_reg26 = value;
     } else if (i->address == 0x74 && g->pmu_inputs.has_status && !i->write &&
                i->subaddress == 5 && i->length == 4) {
         return s5l8920_pmu_events_service(m, i->sequence);

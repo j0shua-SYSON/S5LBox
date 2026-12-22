@@ -39,8 +39,8 @@ typedef struct {
 
 /* External observations, independent of guest writes and PMU events. */
 typedef struct {
-    bool has_status, has_pins, has_control;
-    uint8_t control;
+    bool has_status, has_pins, has_control, has_reg26;
+    uint8_t control, reg26;
     uint32_t status;
     uint8_t pins[8];
     unsigned rail_count;
@@ -84,6 +84,7 @@ typedef struct {
     n88_pmu_inputs_t pmu_inputs;
     bool pmu_setup; /* Mask and suspend writes, no inferred events. */
     uint64_t pmu0_sequence;
+    uint8_t pmu_reg26; /* Current configuration byte, separate from the initial input. */
     uint64_t accel_transfers, compass_transfers, address_nacks;
     uint8_t unprepared[N88_TREE_CAPACITY];
     uint32_t blocked_address;
