@@ -146,3 +146,7 @@ expect_failure("Usage" ${args} 1 ${status_args} --pmu-status 0 --pmu-pins 1 "${u
 expect_failure("Usage" ${args} 1 ${status_args} --pmu-status 0 --pmu-pins 1 4294967296 "${unknown}" "${unknown}")
 expect_failure("Usage" ${args} 1 ${status_args} --pmu-status 0 --pmu-pins 1 2 --pmu-pins 3 4 "${unknown}" "${unknown}")
 expect_failure("10B500 kernel" ${args} 1 ${status_args} --pmu-status 0 --pmu-pins 0 4294967295 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${pmu_args} --pmu-control 0 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${status_args} --pmu-control 256 "${unknown}" "${unknown}")
+expect_failure("Usage" ${args} 1 ${status_args} --pmu-control 0 --pmu-control 1 "${unknown}" "${unknown}")
+expect_failure("10B500 kernel" ${args} 1 ${status_args} --pmu-control 0 "${unknown}" "${unknown}")

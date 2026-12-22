@@ -3336,6 +3336,15 @@ and requests register `0x0d` at 340,090,975 steps. With input bytes
 at the same stage. Only the initial byte `11` is corroborated by the
 earlier LLB fixture. A complete factory pin state remains unknown.
 
+### PMU control at register 0x0d
+
+With PMU setup enabled, `--pmu-control N` supplies a decimal byte
+to the control endpoint. This register is distinct from interrupt masks
+and voltage selection. The matching LLB fixture writes zero and reads it
+back. Using that input with the first pin image, the kernel reads the byte,
+sets bit 4 and reaches a read of `0x14` at 340,468,900 steps. Neighboring
+fields, analog effects and power transitions remain outside this model.
+
 ## Bounded I2C requests and explicit responses
 
 Three I2C apertures at `0x83200000`, `0x83300000` and `0x83400000` use

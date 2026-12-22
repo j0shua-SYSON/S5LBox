@@ -39,7 +39,8 @@ typedef struct {
 
 /* External observations, independent of guest writes and PMU events. */
 typedef struct {
-    bool has_status, has_pins;
+    bool has_status, has_pins, has_control;
+    uint8_t control;
     uint32_t status;
     uint8_t pins[8];
 } n88_pmu_inputs_t;

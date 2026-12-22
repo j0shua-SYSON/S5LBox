@@ -436,6 +436,8 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
         const n88_pmu_inputs_t *pmu = &options->pmu_inputs;
         if ((pmu->has_status && !options->pmu_setup) ||
             (!pmu->has_status && (pmu->status || pmu->has_pins))) return false;
+        if ((pmu->has_control && !options->pmu_setup) ||
+            (!pmu->has_control && pmu->control)) return false;
         if (!pmu->has_pins)
             for (unsigned i = 0; i < sizeof pmu->pins; ++i)
                 if (pmu->pins[i]) return false;
@@ -468,6 +470,7 @@ bool n88_handoff_init(n88_handoff_t *g, const uint8_t *tree, size_t length,
          !n88_llb_clock_init(&g->board, options->llb, &a8, &g->clocks)) ||
         !configure_tree(g, length, options) ||
         (g->pmu_inputs.has_status && !s5l8920_pmu_status_input(&g->board, g->pmu_inputs.status)) ||
+        (g->pmu_inputs.has_control && !s5l8920_pmu_control_configure(&g->board, g->pmu_inputs.control)) ||
         (options && options->no_device_keys &&
          !s5l8920_aes_key_disable_configure(&g->board, UINT16_MAX)) ||
         (options && options->audio_routes &&
@@ -614,6 +617,9 @@ static bool sensors_tick(n88_handoff_t *g, unsigned ns) {
         if (g->pmu0.mode != N88_PMU0_SAMPLE ||
             !s5l8920_i2c_complete(m, 0, sequence, true, &g->pmu0.sample, 1)) return false;
         g->pmu0_sequence = sequence;
+    } else if (i->address == 0x74 && g->pmu_inputs.has_control &&
+               i->subaddress == S5L8920_PMU_CONTROL_REGISTER) {
+        return s5l8920_pmu_control_service(m, i->sequence);
     } else if (i->address == 0x74 && g->pmu_inputs.has_status && !i->write &&
                i->subaddress == 5 && i->length == 4) {
         return s5l8920_pmu_events_service(m, i->sequence);

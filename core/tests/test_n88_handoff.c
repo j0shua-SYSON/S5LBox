@@ -617,6 +617,24 @@ static int test_pmu_inputs(void) {
     return 0;
 }
 
+static int test_pmu_control(void) {
+    n88_options_t o = {.sensors = true, .pmu0 = {.mode = N88_PMU0_SAMPLE}};
+    const uint8_t initial = 0x85, changed = 0x95, other = 0x96;
+    o.pmu_inputs.control = initial;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_inputs.has_control = true;
+    CHECK(!n88_handoff_init(&guest, tree, used, &o));
+    o.pmu_setup = true;
+    CHECK(n88_handoff_init(&guest, tree, used, &o));
+    CHECK(!pmu_bytes(0x0d, &initial, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x0d, &changed, 1, true, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x0d, &changed, 1, false, N88_TICK_OK));
+    CHECK(!pmu_bytes(0x0d, &other, 1, true, N88_TICK_I2C0));
+    CHECK(guest.board.pmu_control_initial == initial && guest.board.pmu_control_value == changed);
+    n88_handoff_free(&guest);
+    return 0;
+}
+
 static int test_pmu_first_read(void) {
     const uint32_t base = S5L8920_I2C_BASE;
     arm_bus_t *b = &guest.bus;
@@ -1167,6 +1185,7 @@ int main(void) {
     CHECK(!test_pmu_first_read());
     CHECK(!test_pmu_setup());
     CHECK(!test_pmu_inputs());
+    CHECK(!test_pmu_control());
     CHECK(!test_display_guards());
     CHECK(!test_dsim_inputs());
     CHECK(!test_swi());

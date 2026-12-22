@@ -208,6 +208,12 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
             options->nand_ordinary = true;
         } else if (!strcmp(argv[i], "--pmu-setup") && !options->pmu_setup) {
             options->pmu_setup = true;
+        } else if (!strcmp(argv[i], "--pmu-control") && !options->pmu_inputs.has_control &&
+                   i + 1 < argc - 2) {
+            uint64_t value;
+            if (!decimal(argv[++i], UINT8_MAX, &value)) return false;
+            options->pmu_inputs.has_control = true;
+            options->pmu_inputs.control = (uint8_t)value;
         } else if (!strcmp(argv[i], "--pmu-status") && !options->pmu_inputs.has_status &&
                    i + 1 < argc - 2) {
             uint64_t value;
@@ -284,6 +290,7 @@ static bool parse_options(int argc, char **argv, uint64_t *steps, n88_options_t 
            (!options->has_trim || options->sensors) &&
            (!options->pmu0.mode || options->sensors) &&
            (!options->pmu_setup || options->pmu0.mode == N88_PMU0_SAMPLE) &&
+           (!options->pmu_inputs.has_control || options->pmu_setup) &&
            (!options->pmu_inputs.has_status || options->pmu_setup) &&
            (!options->pmu_inputs.has_pins || options->pmu_inputs.has_status) &&
            (!paths->readback || paths->dsim) &&
@@ -306,7 +313,8 @@ int main(int argc, char **argv) {
               "[--no-device-keys] [--iop] [--fmi [--fmi-ecc [--wait-page]]] "
               "[--sdhc stopped|reset|clocked] "
               "[--nand-ids file [--nand-ordinary]] "
-              "[--i2c0-sensors [--compass-trim X Y Z] [--pmu-reg0 N|pending [--pmu-setup [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
+              "[--i2c0-sensors [--compass-trim X Y Z] [--pmu-reg0 N|pending [--pmu-setup "
+              "[--pmu-control N] [--pmu-status N [--pmu-pins LO HI]]]]] [--nor-empty-banks [--nor-erased-pair]] "
               "[--iboot-dsim [--dsim-readback FILE [--pinot-id FILE]]] "
               "kernel.macho devicetree.bin\n"
               "Only iPhone2,1 10B500 is supported. Steps and optional 16-bit test seed are decimal.\n",
@@ -520,6 +528,9 @@ int main(int argc, char **argv) {
     if (options.pmu0.mode)
         printf("PMU 74/00 sequence=%" PRIu64 " delivered=%u\n", guest.pmu0_sequence,
                (unsigned)(guest.pmu0_sequence && options.pmu0.mode == N88_PMU0_SAMPLE));
+    if (options.pmu_inputs.has_control)
+        printf("PMU control initial=%02x value=%02x\n",
+               (unsigned)guest.board.pmu_control_initial, (unsigned)guest.board.pmu_control_value);
     if (options.pmu_inputs.has_status)
         printf("PMU external status=%08" PRIx32 "\n", options.pmu_inputs.status);
     if (options.pmu_inputs.has_pins) {
