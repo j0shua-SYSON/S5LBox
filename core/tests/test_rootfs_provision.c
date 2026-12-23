@@ -7437,11 +7437,27 @@ static void test_offline_private_install_batch(void) {
         CHECK(hfs_offline_checkpoint_private(v)==0,"first bounded-memory checkpoint");
         CHECK(hfs_offline_create(v,FX_BETA,b,1,0100644,&second)==0 && hfs_offline_write(v,second,0,"second",6)==0,"second staged resource");
         CHECK(hfs_offline_remove_closed(v,first)==0,"drop closed staged executable without buffering contents");
-        CHECK(hfs_offline_checkpoint_private(v)==0,"second checkpoint on same private inode");
+        const uint16_t c[]={'c'}; char mapped[]="mapped";
+        CHECK(hfs_offline_create_mapped_private(v,FX_BETA,c,1,0040755,mapped,6)==EINVAL,"mapped content requires a regular file");
+        CHECK(hfs_offline_create_mapped_private(v,FX_BETA,c,1,0100755,mapped,6)==0,"mapped resource checkpoints other pending files");
+        memset(mapped,0,sizeof mapped);
+        CHECK(!hfs_offline_dirty(v) && !hfs_offline_buffered_bytes(v),"no owned bytes after mapped checkpoint");
+        CHECK(hfs_offline_create_mapped_private(v,FX_BETA,c,1,0100644,mapped,6)==EEXIST,"never replace an existing mapped entry");
         CHECK(hfs_offline_read(v,second,0,data,sizeof data,&count)==0 && count==6 && !memcmp(data,"second",6),"reads follow checkpointed private data");
         CHECK(hfs_offline_read(v,first,0,data,sizeof data,&count)==ENOENT,"closed deleted inode cannot be read");
         hfs_offline_close(v); v=NULL;
-        CHECK(hfs_offline_open(clone,&v)==0,"completed staged install passes allocation audit"); hfs_offline_close(v);
+        CHECK(hfs_offline_open(clone,&v)==0,"completed staged install passes allocation audit");
+        hfs_offline_info info;
+        CHECK(hfs_offline_lookup(v,FX_BETA,c,1,&info)==0 && info.size==6 && info.mode==0100755 &&
+              hfs_offline_read(v,info.id,0,data,sizeof data,&count)==0 && count==6 && !memcmp(data,"mapped",6),
+              "mapped file survives releasing the input and reopening the volume");
+        CHECK(hfs_offline_create_mapped_private(v,FX_BETA,a,1,0100644,mapped,6)==EINVAL &&
+              !hfs_offline_dirty(v),"ordinary volumes cannot accept mapped imports");
+        hfs_offline_close(v); v=NULL;
+        CHECK(hfs_offline_open_private(clone,&v)==0 &&
+              hfs_offline_create_mapped_private(v,FX_BETA,a,1,0100644,fx->image,FX_SIZE)==ENOSPC &&
+              hfs_offline_checkpoint_private(v)!=0,"failed mapped transfer invalidates the unpublished batch");
+        hfs_offline_close(v);
     }
     size_t length=0; uint8_t *original=read_file(source,&length);
     CHECK(original && length==FX_SIZE && !memcmp(original,fx->image,length),"intermediate install checkpoints never alter live disk");

@@ -829,15 +829,16 @@ static int update_values(hfs_offline *v,FILE *dest) {
     }
     return 0;
 }
-static int rebuild_catalog(hfs_offline *v,FILE *dest,uint8_t header[512]) {
+static int rebuild_catalog(hfs_offline *v,FILE *dest,uint8_t header[512],
+                           const record *mapped,const uint8_t *bytes) {
     int e=0; uint8_t *bitmap=NULL,*catalog=NULL,*attributes=NULL; size_t catalog_length=0,attributes_length=0;
     bool attributes_changed=false; run_hint hint={0};
     for (size_t i=0;i<v->attribute_count;i++) if (v->attributes[i]->removed) attributes_changed=true;
     size_t bitmap_length=(size_t)r64(v->header+112);
     bitmap=(uint8_t *)malloc(bitmap_length); if (!bitmap) { e=ENOMEM; goto done; }
     e=fork_io(v,v->source,v->header+112,6,0,0,bitmap,bitmap_length,false); if (e) goto done;
-    /* Free only old allocations in the private bitmap; the live image is
-     * never written. All data of changed/unlinked files is already buffered. */
+    /* Free only old allocations in the private bitmap. Changed contents are
+     * buffered or supplied by the installer's independent read-only mapping. */
     e=free_fork(v,bitmap,v->header+272); if (e) goto done;
     if (attributes_changed) { e=free_fork(v,bitmap,v->header+352); if (e) goto done; }
     for (size_t i=0;i<v->count;i++) {
@@ -852,7 +853,18 @@ static int rebuild_catalog(hfs_offline *v,FILE *dest,uint8_t header[512]) {
         record *r=v->records[i]; if (r16(r->value)!=2 || !r->dirty || r->removed) continue;
         uint8_t fork[80]; size_t length=(size_t)r64(r->value+88);
         e=allocate_fork(v,bitmap,&hint,length,fork); if (e) goto done;
-        e=fork_io(v,dest,fork,object_id(r),0,0,r->data,length,true); if (e) goto done;
+        if (r==mapped) {
+            /* Don't copy a large archive entry into the guest write cache. */
+            for (size_t offset=0;offset<length;) {
+                size_t chunk=length-offset;
+                if (chunk>1024u*1024u) chunk=1024u*1024u;
+                e=fork_io(v,dest,fork,object_id(r),0,offset,(void *)(bytes+offset),chunk,true);
+                if (e) goto done;
+                offset+=chunk;
+            }
+        } else {
+            e=fork_io(v,dest,fork,object_id(r),0,0,r->data,length,true); if (e) goto done;
+        }
         memcpy(r->value+88,fork,80);
     }
     uint32_t files=0,folders=0;
@@ -875,7 +887,7 @@ static int rebuild_catalog(hfs_offline *v,FILE *dest,uint8_t header[512]) {
 done:
     free(bitmap); free(catalog); free(attributes); return e;
 }
-int hfs_offline_commit(hfs_offline *v,const char *path) {
+static int commit(hfs_offline *v,const char *path,const record *mapped,const uint8_t *bytes) {
     if (!v || !path || v->failed) return EINVAL;
     if (!v->dirty) return 0;
     FILE *dest=fopen(path,"r+b"); if (!dest) return errno;
@@ -899,7 +911,7 @@ int hfs_offline_commit(hfs_offline *v,const char *path) {
     uint8_t check[512]; e=io_at(dest,v->image_size,1024,check,512,false); if (e) goto done;
     if (memcmp(check,v->header,512)) { e=EINVAL; goto done; }
     uint8_t header[512]; memcpy(header,v->header,512);
-    e=can_update_values(v)?update_values(v,dest):rebuild_catalog(v,dest,header);
+    e=(!mapped && can_update_values(v))?update_values(v,dest):rebuild_catalog(v,dest,header,mapped,bytes);
     if (e) goto done;
     w32(header+64,v->next_id); w32(header+20,now_mac()); w32(header+68,r32(header+68)+1);
     w32(header+4,(r32(header+4)|0x100u)&~0x800u); /* clean, no inconsistent bit */
@@ -921,5 +933,22 @@ int hfs_offline_commit(hfs_offline *v,const char *path) {
 done:
     if (dest) fclose(dest);
     if (e) v->failed=true; /* No retry after an incomplete unpublished write. */
+    return e;
+}
+int hfs_offline_commit(hfs_offline *v,const char *path) {
+    return commit(v,path,NULL,NULL);
+}
+int hfs_offline_create_mapped_private(hfs_offline *v,uint32_t parent,const uint16_t *name,
+                                      size_t length,uint32_t mode,const void *bytes,size_t size) {
+    if (!v || !v->private_path || v->failed || !bytes || !size || (mode&TYPE_MODE)!=FILE_MODE) return EINVAL;
+    if (size>v->image_size) return ENOSPC;
+    uint32_t id;
+    int e=hfs_offline_create(v,parent,name,length,mode,&id); if (e) return e;
+    record *r=by_id(v,id);
+    w64(r->value+88,size); r->dirty=true;
+    /* The new inode has no owned buffer. Even failure opening the destination
+     * must invalidate the batch before the caller releases the mapping. */
+    e=commit(v,v->private_path,r,bytes);
+    if (e) v->failed=true;
     return e;
 }

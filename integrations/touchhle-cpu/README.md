@@ -34,9 +34,9 @@ A new profile can prepare its disk from configured firmware without executing
 the guest. Offline installation validates the IPA, stages its bundle and the
 iPhone OS installation registry together, and publishes only the completed
 transaction. Updates preserve the existing app container and its Documents,
-Library and temporary directories. Large installations checkpoint internally
-inside the unpublished clone to bound memory; individual files currently have
-a 64 MiB limit. Booting iPhone OS subsequently uses that same disk and registry.
+Library and temporary directories. The installer checkpoints batches inside the
+unpublished clone. It writes large files directly from the mapped IPA contents
+in 1 MiB chunks. Booting iPhone OS subsequently uses that same disk and registry.
 
 Offline changes use an exclusive machine-storage lease and an unpublished
 filesystem clone. File sync, ordinary writable-file close, rename and deletion

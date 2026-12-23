@@ -25,6 +25,11 @@ int hfs_offline_open(const char *image, hfs_offline **out);
  * The caller publishes the clone only after the entire batch succeeds. */
 int hfs_offline_open_private(const char *unpublished_clone, hfs_offline **out);
 int hfs_offline_checkpoint_private(hfs_offline *);
+/* Create a regular file directly from a read-only mapping and checkpoint the
+ * unpublished install batch. The mapping need only outlive this call. Never
+ * overwrites an existing entry. Discard the stage on any I/O error. */
+int hfs_offline_create_mapped_private(hfs_offline *, uint32_t parent, const uint16_t *name,
+                                      size_t length, uint32_t mode, const void *bytes, size_t size);
 void hfs_offline_close(hfs_offline *volume);
 bool hfs_offline_dirty(const hfs_offline *volume);
 size_t hfs_offline_buffered_bytes(const hfs_offline *volume);

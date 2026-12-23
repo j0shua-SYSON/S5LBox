@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static const NSUInteger InstallBatchBytes = 32u*1024u*1024u;
+
 static NSError *OfflineError(int code,NSString *message) {
     return [NSError errorWithDomain:@"S5LBox.Offline" code:code
         userInfo:@{NSLocalizedDescriptionKey:message ?: @"The app's files could not be accessed."}];
@@ -297,6 +299,10 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     e=[self lookup:name parent:parent.id result:&entry];
     if (e==ENOENT) {
         unichar units[255]; [name getCharacters:units range:NSMakeRange(0,name.length)]; uint32_t id=0;
+        if (data.length>InstallBatchBytes) {
+            // The package owns the mapped bytes for the duration of this visit.
+            return hfs_offline_create_mapped_private(_volume,parent.id,units,name.length,mode,data.bytes,data.length);
+        }
         e=hfs_offline_create(_volume,parent.id,units,name.length,mode,&id);
         if (!e) e=hfs_offline_stat(_volume,id,&entry);
     }
@@ -395,12 +401,15 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
         __block int writeError=0; __block NSUInteger pending=0;
         BOOL copied=[package visitBundleFiles:^BOOL(NSString *relative,NSData *data,uint32_t mode) {
             NSString *path=[bundle stringByAppendingPathComponent:relative];
-            if (data.length>64u*1024u*1024u) { writeError=EFBIG; return NO; }
-            if (pending+data.length>32u*1024u*1024u) {
+            BOOL mapped=data.length>InstallBatchBytes;
+            if (!mapped && data.length>InstallBatchBytes-pending) {
                 writeError=hfs_offline_checkpoint_private(self->_volume); pending=0; if (writeError) return NO;
             }
             if ((mode&0170000)==0040000) { hfs_offline_info directoryInfo; writeError=[self ensureDirectory:path result:&directoryInfo]; }
-            else { writeError=[self writeFile:path data:data mode:mode]; pending+=data.length; }
+            else {
+                writeError=[self writeFile:path data:data mode:mode];
+                pending=mapped?0:pending+data.length;
+            }
             return !writeError;
         }];
         if (!copied) { failure=writeError?:EIO; goto failed; }
@@ -435,7 +444,7 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
         _identity=candidate; _batchActive=NO; return YES;
     }
 failed:
-    _error=OfflineError(failure,failure==EFBIG?@"An app file exceeds the offline installer's current 64 MB limit.":
+    _error=OfflineError(failure,failure==EFBIG?@"The installation exceeds a filesystem or registry size limit.":
         failure==ENOSPC?@"There is not enough free space to install this app safely.":@"Installation could not finish. The previous installation and saved data have been kept.");
     if (error) *error=_error;
     [self close]; return NO;
