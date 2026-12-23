@@ -5303,6 +5303,67 @@ static unsigned positional_format_smoke(void) {
     printf("S5LBOX-HLE-POSITIONAL-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+extern unsigned _dyld_image_count(void);
+extern const unsigned *_dyld_get_image_header(unsigned);
+extern const char *_dyld_get_image_name(unsigned);
+extern int _dyld_get_image_vmaddr_slide(unsigned);
+typedef void (*ImageObserver)(const unsigned *,int);
+extern void _dyld_register_func_for_add_image(ImageObserver);
+extern void _dyld_register_func_for_remove_image(ImageObserver);
+static unsigned imageIndex,imageErrors;
+static void added_image(const unsigned *header,int slide) {
+    unsigned index=imageIndex++;
+    const char *name=_dyld_get_image_name(index);
+    imageErrors += !header || *header!=0xfeedface || header!=_dyld_get_image_header(index);
+    imageErrors += !name || name[0]!='/' || name!=_dyld_get_image_name(index);
+    imageErrors += slide!=_dyld_get_image_vmaddr_slide(index) || (index==0 && slide!=0);
+}
+static void removed_image(const unsigned *header,int slide) {
+    (void)header; (void)slide;
+    imageErrors++;
+}
+
+extern int sigprocmask(int,const unsigned *,unsigned *);
+extern int sigsetjmp(int *,int) __attribute__((returns_twice));
+extern void siglongjmp(int *,int) __attribute__((noreturn));
+static __attribute__((noinline)) unsigned jump_smoke(int save) {
+    unsigned block=2, replacement=4, observed=0;
+    int context[30]={0};
+    context[29]=0x55667788;
+    sigprocmask(3,&block,0);
+    volatile unsigned calls=0;
+    int value=sigsetjmp(context,save);
+    if (!value && !calls) {
+        calls++;
+        sigprocmask(3,&replacement,0);
+        siglongjmp(context,save?0:7);
+    }
+    return calls!=1 || value!=(save?1:7) || context[29]!=0x55667788 ||
+        sigprocmask(0,0,&observed)!=0 || observed!=(save?block:replacement);
+}
+
+static unsigned loader_and_mask_smoke(void) {
+    unsigned failures=0, count=_dyld_image_count();
+    imageIndex=imageErrors=0;
+    _dyld_register_func_for_add_image(added_image);
+    _dyld_register_func_for_remove_image(removed_image);
+    failures += !count || imageIndex!=count || imageErrors;
+    failures += _dyld_get_image_header(count)!=0 || _dyld_get_image_name(count)!=0 ||
+        _dyld_get_image_vmaddr_slide(count)!=0;
+    unsigned old=0,observed=0,change=0x10102;
+    failures += sigprocmask(3,&change,&old)!=0;
+    failures += sigprocmask(0,0,&observed)!=0 || observed!=2;
+    failures += sigprocmask(9,&change,0)!=-1;
+    change=4;
+    failures += sigprocmask(1,&change,&observed)!=0 || observed!=2;
+    failures += sigprocmask(2,&change,&observed)!=0 || observed!=6;
+    failures += jump_smoke(1);
+    failures += jump_smoke(0);
+    failures += sigprocmask(3,&old,0)!=0;
+    printf("S5LBOX-HLE-LOADER-AND-MASK %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 typedef struct { void *base; unsigned size; int flags; } HLESignalStack;
 extern int sigaltstack(const HLESignalStack *,HLESignalStack *);
 static unsigned runtime_io_smoke(void) {
@@ -5358,7 +5419,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=loader_and_mask_smoke()+invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();

@@ -38,6 +38,10 @@ const VM_PROT_EXECUTE: vm_prot_t = 4;
 pub struct MachO {
     /// Name (for debugging purposes and sorting)
     pub name: String,
+    /// Guest-visible image path and mapped Mach header, for dyld queries.
+    pub path: String,
+    pub header_address: u32,
+    pub slide: u32,
     /// Paths of dynamic libraries referenced by the binary.
     pub dynamic_libraries: Vec<String>,
     /// Metadata related to sections.
@@ -707,6 +711,9 @@ impl MachO {
             .collect();
 
         Ok(MachO {
+            path: name.clone(),
+            header_address: text_segment_base.unwrap_or(0),
+            slide,
             name,
             dynamic_libraries,
             sections,
@@ -728,13 +735,15 @@ impl MachO {
         slide_to_address: u32,
     ) -> Result<MachO, &'static str> {
         let name = path.as_ref().file_name().unwrap().to_string();
-        Self::load_from_bytes(
+        let mut image = Self::load_from_bytes(
             &fs.read(path.as_ref())
                 .map_err(|_| "Could not read executable file")?,
             into_mem,
             name,
             slide_to_address,
-        )
+        )?;
+        image.path = path.as_ref().as_str().to_owned();
+        Ok(image)
     }
 
     /// Get a section by its name (`&str`) or type ([SectionType]).

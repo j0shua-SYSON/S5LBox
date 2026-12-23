@@ -27,7 +27,7 @@ const ALLOWED_FOR_LONGJMP_BYPASS: [&str; 5] = [
     "com.ea.fifa10wc.inc",
 ];
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Debug)]
 struct JmpBuf {
     r4: u32,
@@ -39,6 +39,9 @@ struct JmpBuf {
     r11: u32,
     sp: u32,
     lr: u32,
+    signal_mask: u32,
+    s16_to_s31: [u32; 16],
+    reserved: [u32; 2],
 }
 
 unsafe impl SafeRead for JmpBuf {}
@@ -56,13 +59,16 @@ fn setjmp(env: &mut Environment, jmp_buf: MutPtr<JmpBuf>) -> i32 {
         r10: regs[10],
         r11: regs[11],
         sp: regs[crate::cpu::Cpu::SP],
-        lr: regs[crate::cpu::Cpu::LR],
+        lr,
+        signal_mask: env.threads[env.current_thread].signal_mask,
+        s16_to_s31: env.cpu.saved_vfp_registers(),
+        reserved: [0; 2],
     };
     env.mem.write(jmp_buf, buf);
     0 // no longjmp() was performed
 }
 
-fn longjmp(env: &mut Environment, jmp_buf: MutPtr<JmpBuf>, status: u32) {
+fn resume(env: &mut Environment, jmp_buf: MutPtr<JmpBuf>, status: u32, restore_mask: bool) {
     let lr = env.cpu.regs()[crate::cpu::Cpu::LR];
     let fp = env.cpu.regs()[abi::FRAME_POINTER];
 
@@ -74,8 +80,12 @@ fn longjmp(env: &mut Environment, jmp_buf: MutPtr<JmpBuf>, status: u32) {
     {
         panic!("longjmp across host stack frames, current {cur_stack:?}, other {other_stack:?}");
     }
+    if restore_mask {
+        super::signal::restore_mask(env, buf.signal_mask);
+    }
+    env.cpu.restore_vfp_registers(buf.s16_to_s31);
     let regs = env.cpu.regs_mut();
-    regs[0] = status;
+    regs[0] = if status == 0 { 1 } else { status };
     regs[4] = buf.r4;
     regs[5] = buf.r5;
     regs[6] = buf.r6;
@@ -89,4 +99,40 @@ fn longjmp(env: &mut Environment, jmp_buf: MutPtr<JmpBuf>, status: u32) {
         .branch(GuestFunction::from_addr_with_thumb_bit(buf.lr));
 }
 
-pub const FUNCTIONS: FunctionExports = &[export_c_func!(setjmp(_)), export_c_func!(longjmp(_, _))];
+// In the guest ARM ABI, sigjmp_buf has one extra word after jmp_buf.
+// Keeping the flag in guest memory lets an app copy the entire context.
+fn sigsetjmp(env: &mut Environment, buffer: MutPtr<JmpBuf>, save_mask: i32) -> i32 {
+    env.mem.write(buffer.cast::<i32>() + 28, save_mask);
+    setjmp(env, buffer)
+}
+
+fn siglongjmp(env: &mut Environment, buffer: MutPtr<JmpBuf>, status: u32) {
+    let restore_mask = env.mem.read(buffer.cast::<i32>() + 28) != 0;
+    resume(env, buffer, status, restore_mask);
+}
+
+fn longjmp(env: &mut Environment, buffer: MutPtr<JmpBuf>, status: u32) {
+    resume(env, buffer, status, true)
+}
+
+fn _longjmp(env: &mut Environment, buffer: MutPtr<JmpBuf>, status: u32) {
+    resume(env, buffer, status, false)
+}
+
+fn _setjmp(env: &mut Environment, buffer: MutPtr<JmpBuf>) -> i32 {
+    setjmp(env, buffer)
+}
+
+#[test]
+fn guest_jump_buffer_has_the_expected_word_count() {
+    assert_eq!(std::mem::size_of::<JmpBuf>(), 28 * 4);
+}
+
+pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(setjmp(_)),
+    export_c_func!(longjmp(_, _)),
+    export_c_func!(_setjmp(_)),
+    export_c_func!(_longjmp(_, _)),
+    export_c_func!(sigsetjmp(_, _)),
+    export_c_func!(siglongjmp(_, _)),
+];

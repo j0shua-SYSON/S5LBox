@@ -145,6 +145,14 @@ impl Cpu {
     pub fn set_cpsr(&mut self, value: u32) {
         self.interpreter.set_cpsr(value)
     }
+    pub(crate) fn saved_vfp_registers(&self) -> [u32; 16] {
+        self.interpreter.context().vfp[16..].try_into().unwrap()
+    }
+    pub(crate) fn restore_vfp_registers(&mut self, saved: [u32; 16]) {
+        let mut context = self.interpreter.context();
+        context.vfp[16..].copy_from_slice(&saved);
+        self.interpreter.set_context(&context);
+    }
     pub fn swap_context(&mut self, context: &mut CpuContext) {
         self.interpreter.swap_context(context)
     }

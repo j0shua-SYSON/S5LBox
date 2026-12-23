@@ -76,12 +76,44 @@ fn signal(env: &mut Environment, signum: i32, handler: MutVoidPtr) -> MutVoidPtr
     Ptr::null()
 }
 
-fn sigprocmask(env: &mut Environment, how: i32, set: ConstVoidPtr, old_set: MutVoidPtr) -> i32 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
+// SIGKILL and SIGSTOP are never blocked. The mask is emulated state only.
+const UNMASKABLE: u32 = (1 << (9 - 1)) | (1 << (17 - 1));
 
-    log!("TODO: sigprocmask({}, {:?}, {:?})", how, set, old_set);
+fn updated_mask(old: u32, how: i32, requested: u32) -> Option<u32> {
+    let mask = match how {
+        1 => old | requested,  // SIG_BLOCK
+        2 => old & !requested, // SIG_UNBLOCK
+        3 => requested,        // SIG_SETMASK
+        _ => return None,
+    };
+    Some(mask & !UNMASKABLE)
+}
+
+pub(super) fn restore_mask(env: &mut Environment, mask: u32) {
+    env.threads[env.current_thread].signal_mask = mask & !UNMASKABLE;
+}
+
+fn sigprocmask(env: &mut Environment, how: i32, set: ConstPtr<u32>, old_set: MutPtr<u32>) -> i32 {
+    let previous = env.threads[env.current_thread].signal_mask;
+    if !set.is_null() {
+        let Some(next) = updated_mask(previous, how, env.mem.read(set)) else {
+            set_errno(env, EINVAL);
+            return -1;
+        };
+        restore_mask(env, next);
+    }
+    if !old_set.is_null() {
+        env.mem.write(old_set, previous);
+    }
     0
+}
+
+#[test]
+fn updating_the_signal_mask_preserves_unrelated_bits() {
+    assert_eq!(updated_mask(2, 1, 4 | UNMASKABLE), Some(6));
+    assert_eq!(updated_mask(6, 2, 4), Some(2));
+    assert_eq!(updated_mask(6, 3, 8), Some(8));
+    assert_eq!(updated_mask(6, 0, 8), None);
 }
 
 pub const FUNCTIONS: FunctionExports = &[

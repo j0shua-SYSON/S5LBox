@@ -48,6 +48,7 @@ pub struct Thread {
     pub blocked_by: ThreadBlock,
     /// Container for thread local state of various child modules
     pub framework_state: frameworks::ThreadLocalState,
+    pub(crate) signal_mask: u32,
     /// After a secondary thread finishes, this is set to the returned value.
     return_value: Option<MutVoidPtr>,
     /// Context object containing the CPU state for this thread.
@@ -677,6 +678,7 @@ impl Environment {
             env
         });
         let main_thread = Thread {
+            signal_mask: 0,
             state: ThreadState::Running,
             blocked_by: ThreadBlock::NotBlocked,
             return_value: None,
@@ -807,6 +809,7 @@ impl Environment {
         });
 
         let main_thread = Thread {
+            signal_mask: 0,
             state: ThreadState::Running,
             blocked_by: ThreadBlock::NotBlocked,
             return_value: None,
@@ -1138,6 +1141,7 @@ impl Environment {
         });
 
         self.threads.push(Thread {
+            signal_mask: self.threads[self.current_thread].signal_mask,
             state: ThreadState::Running,
             blocked_by: ThreadBlock::NotBlocked,
             return_value: None,

@@ -5,6 +5,7 @@
  */
 //! `dlfcn.h` (`dlopen()` and friends)
 
+use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::mem::{ConstPtr, MutPtr, MutVoidPtr, Ptr};
 use crate::{Environment, ThreadId};
@@ -12,6 +13,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct State {
+    image_names: HashMap<u32, ConstPtr<u8>>,
     errors: HashMap<ThreadId, (MutPtr<u8>, bool)>,
     handles: HashMap<MutVoidPtr, (&'static str, u32)>,
 }
@@ -109,7 +111,66 @@ fn dlclose(env: &mut Environment, handle: MutVoidPtr) -> i32 {
     0 // success
 }
 
+// Only Mach-O files mapped into this guest are dyld images. HLE frameworks
+// have no guest header or slide. No host mappings are visible to an app.
+fn _dyld_image_count(env: &mut Environment) -> u32 {
+    env.bins.len() as u32
+}
+
+fn _dyld_get_image_header(env: &mut Environment, index: u32) -> ConstPtr<u32> {
+    env.bins
+        .get(index as usize)
+        .map_or(Ptr::null(), |bin| Ptr::from_bits(bin.header_address))
+}
+
+fn _dyld_get_image_vmaddr_slide(env: &mut Environment, index: u32) -> i32 {
+    env.bins
+        .get(index as usize)
+        .map_or(0, |bin| bin.slide as i32)
+}
+
+fn _dyld_get_image_name(env: &mut Environment, index: u32) -> ConstPtr<u8> {
+    let Some(bin) = env.bins.get(index as usize) else {
+        return Ptr::null();
+    };
+    if let Some(&path) = env.libc_state.dlfcn.image_names.get(&index) {
+        return path;
+    }
+    let path = env
+        .mem
+        .alloc_and_write_cstr(bin.path.as_bytes())
+        .cast_const();
+    env.libc_state.dlfcn.image_names.insert(index, path);
+    path
+}
+
+fn _dyld_register_func_for_add_image(env: &mut Environment, callback: GuestFunction) {
+    if callback.addr_with_thumb_bit() == 0 {
+        return;
+    }
+    // dlopen returns handles to existing HLE libraries. All guest images are
+    // loaded at startup, so registration delivers the entire set.
+    for index in 0.._dyld_image_count(env) {
+        let header = _dyld_get_image_header(env, index);
+        let slide = _dyld_get_image_vmaddr_slide(env, index);
+        if !header.is_null() {
+            let (): () = callback.call_from_host(env, (header, slide));
+        }
+    }
+}
+
+fn _dyld_register_func_for_remove_image(_env: &mut Environment, _callback: GuestFunction) {
+    // Guest images stay mapped for the lifetime of this runtime. Releasing
+    // a host framework handle never unmaps an image or invokes a callback.
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(_dyld_image_count()),
+    export_c_func!(_dyld_get_image_header(_)),
+    export_c_func!(_dyld_get_image_vmaddr_slide(_)),
+    export_c_func!(_dyld_get_image_name(_)),
+    export_c_func!(_dyld_register_func_for_add_image(_)),
+    export_c_func!(_dyld_register_func_for_remove_image(_)),
     export_c_func!(dlopen(_, _)),
     export_c_func!(dlsym(_, _)),
     export_c_func!(dlclose(_)),
