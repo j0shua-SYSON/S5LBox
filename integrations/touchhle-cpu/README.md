@@ -92,9 +92,9 @@ executable-memory allocation is introduced by the interpreter.
 
 Turn the phone to change orientation. UIKit apps can accept or decline the
 change. For a fixed-orientation app, open **Controls** (the sliders icon) and
-choose **Rotate Screen** to turn the picture clockwise by 90°. Repeat to turn
-it again or choose **Reset Rotation**. The controls stay upright. S5LBox remembers the
-manual rotation for this app on this machine until you reset it.
+use the left or right arrow to turn the picture by 90°. **Reset** restores the
+original angle. The controls stay upright. S5LBox remembers the manual rotation
+for this app on this machine until you reset it.
 
 The **Home** and **Controls** buttons share a dock beside or below the app.
 The dock adapts to the window size and tilt pad. While typing, the app

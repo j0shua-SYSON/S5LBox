@@ -234,6 +234,99 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 @end
 
+// A compact native popover keeps all three rotation actions together even in
+// landscape. A scroll view handles unusually small windows and large text.
+typedef NS_ENUM(NSInteger, HLEControlAction) {
+    HLETurnLeft, HLEResetTurn, HLETurnRight, HLEMotion, HLEAngle, HLEPause
+};
+@interface HLEControlsPanel : UIViewController <UIPopoverPresentationControllerDelegate>
+@property(nonatomic) BOOL paused,hasMotion,hasPad;
+@property(nonatomic) NSInteger angle;
+@property(nonatomic) NSUInteger turns;
+@property(nonatomic,copy) void (^selection)(HLEControlAction);
+@end
+@implementation HLEControlsPanel
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller {
+    (void)controller; return UIModalPresentationNone;
+}
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller
+    traitCollection:(UITraitCollection *)traits {
+    (void)controller; (void)traits; return UIModalPresentationNone;
+}
+- (void)choose:(UIButton *)button {
+    HLEControlAction action=(HLEControlAction)button.tag;
+    void (^selection)(HLEControlAction)=self.selection;
+    self.selection=nil;
+    [self dismissViewControllerAnimated:YES completion:^{ if (selection) selection(action); }];
+}
+- (UIButton *)button:(HLEControlAction)action title:(NSString *)title symbol:(NSString *)symbol {
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    button.tag=action;
+    button.tintColor=UIColor.whiteColor;
+    button.backgroundColor=action==HLEPause?UIColor.systemBlueColor:UIColor.tertiarySystemFillColor;
+    button.layer.cornerRadius=12; button.layer.cornerCurve=kCACornerCurveContinuous;
+    button.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    button.titleLabel.adjustsFontForContentSizeCategory=YES;
+    button.titleLabel.adjustsFontSizeToFitWidth=YES;
+    button.titleLabel.minimumScaleFactor=0.65;
+    button.accessibilityLabel=title;
+    UIImage *icon=symbol?[UIImage systemImageNamed:symbol]:nil;
+    BOOL arrow=action==HLETurnLeft || action==HLETurnRight;
+    if (arrow && !icon) icon=[UIImage systemImageNamed:action==HLETurnLeft?@"arrow.counterclockwise":@"arrow.clockwise"];
+    if (icon) [button setImage:icon forState:UIControlStateNormal];
+    if (!arrow || !icon) [button setTitle:icon?[@"  " stringByAppendingString:title]:title forState:UIControlStateNormal];
+    [button addTarget:self action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    self.view.backgroundColor=UIColor.secondarySystemBackgroundColor;
+    UIScrollView *scroll=[UIScrollView new];
+    scroll.frame=self.view.bounds;
+    scroll.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:scroll];
+    UIStackView *rows=[UIStackView new];
+    rows.axis=UILayoutConstraintAxisVertical; rows.spacing=8;
+    rows.translatesAutoresizingMaskIntoConstraints=NO;
+    [scroll addSubview:rows];
+    UIButton *left=[self button:HLETurnLeft title:@"Rotate Left" symbol:@"rotate.left"];
+    UIButton *right=[self button:HLETurnRight title:@"Rotate Right" symbol:@"rotate.right"];
+    UIButton *reset=[self button:HLEResetTurn title:@"Reset" symbol:nil];
+    reset.accessibilityLabel=@"Reset Rotation";
+    reset.accessibilityValue=[NSString stringWithFormat:@"%lu°",(unsigned long)(_turns*90)];
+    reset.enabled=_turns!=0;
+    UIStackView *rotation=[[UIStackView alloc] initWithArrangedSubviews:@[left,reset,right]];
+    rotation.distribution=UIStackViewDistributionFillEqually; rotation.spacing=6;
+    rotation.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;
+    [rows addArrangedSubview:rotation];
+    if (_hasMotion || _hasPad) {
+        [rows addArrangedSubview:[self button:HLEMotion title:_hasPad?@"Use Device Motion":@"Show Tilt Pad"
+            symbol:_hasPad?@"iphone":@"scope"]];
+    }
+    if (_hasPad) {
+        NSString *title=[NSString stringWithFormat:@"Resting Angle · %ld°",(long)_angle];
+        [rows addArrangedSubview:[self button:HLEAngle title:title symbol:nil]];
+    }
+    [rows addArrangedSubview:[self button:HLEPause title:_paused?@"Resume":@"Pause" symbol:_paused?@"play.fill":@"pause.fill"]];
+    CGFloat height=MAX(46,ceil([UIFont preferredFontForTextStyle:UIFontTextStyleHeadline].lineHeight)+18);
+    for (UIView *row in rows.arrangedSubviews) [row.heightAnchor constraintEqualToConstant:height].active=YES;
+    UILayoutGuide *content=scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [rows.leftAnchor constraintEqualToAnchor:content.leftAnchor constant:12],
+        [rows.rightAnchor constraintEqualToAnchor:content.rightAnchor constant:-12],
+        [rows.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
+        [rows.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-12],
+        [rows.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-24]
+    ]];
+    self.preferredContentSize=CGSizeMake(274,16+rows.arrangedSubviews.count*(height+8));
+}
+- (BOOL)accessibilityPerformEscape {
+    [self dismissViewControllerAnimated:YES completion:nil]; return YES;
+}
+@end
+
 @interface HLERunViewController : UIViewController
 @property(nonatomic,strong) VMUSBTransport *transport;
 @property(nonatomic,copy) NSString *instanceID;
@@ -485,6 +578,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
                 [self->_link invalidate]; self->_link=nil; [self->_spinner stopAnimating];
                 [self updateInputState];
                 [self updateMotionState];
+                [self.presentedViewController dismissViewControllerAnimated:NO completion:nil];
                 if (!error && (self->_closing || result==S5LBOX_HLE_OK)) [self dismissViewControllerAnimated:YES completion:nil];
                 else {
                     [self showFailure:message result:result error:error];
@@ -707,31 +801,36 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentControlsSheet:sheet];
 }
-- (void)controls {
+- (void)applyControl:(HLEControlAction)action {
     if (_closing || _finished) return;
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:self.title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Rotate Screen" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) { [self rotateDisplay:self->_displayTurns+1]; }]];
-    if (_displayTurns) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Reset Rotation" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) { [self rotateDisplay:0]; }]];
+    switch (action) {
+        case HLETurnLeft: [self rotateDisplay:_displayTurns+3]; break;
+        case HLETurnRight: [self rotateDisplay:_displayTurns+1]; break;
+        case HLEResetTurn: [self rotateDisplay:0]; break;
+        case HLEMotion: [self toggleTiltPad]; break;
+        case HLEAngle: [self chooseRestingAngle]; break;
+        case HLEPause:
+            _paused=!_paused; [self updateInputState];
+            if (_control) s5lbox_hle_control_set_activity(_control,_paused,_inactive);
+            [_surface setGraphicsSuspended:_paused||_inactive];
+            break;
     }
-    if (_motion || _tiltPad) {
-        [sheet addAction:[UIAlertAction actionWithTitle:_tiltPad?@"Use Device Motion":@"Show Tilt Pad"
-            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [self toggleTiltPad]; }]];
-    }
-    if (_tiltPad) {
-        NSString *title=[NSString stringWithFormat:@"Resting Angle · %ld°",(long)_tiltPad.restingDegrees];
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) { [self chooseRestingAngle]; }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:_paused?@"Resume":@"Pause" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        self->_paused=!self->_paused; [self updateInputState];
-        if (self->_control) s5lbox_hle_control_set_activity(self->_control,self->_paused,self->_inactive);
-        [self->_surface setGraphicsSuspended:self->_paused||self->_inactive];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentControlsSheet:sheet];
+}
+- (void)controls {
+    if (_closing || _finished || self.presentedViewController) return;
+    HLEControlsPanel *panel=[HLEControlsPanel new];
+    panel.modalPresentationStyle=UIModalPresentationPopover;
+    panel.turns=_displayTurns; panel.paused=_paused;
+    panel.hasMotion=_motion!=nil; panel.hasPad=_tiltPad!=nil;
+    panel.angle=_tiltPad.restingDegrees;
+    __weak HLERunViewController *runner=self;
+    panel.selection=^(HLEControlAction action) { [runner applyControl:action]; };
+    UIPopoverPresentationController *popover=panel.popoverPresentationController;
+    popover.delegate=panel;
+    popover.sourceView=_controls; popover.sourceRect=_controls.bounds;
+    popover.permittedArrowDirections=UIPopoverArrowDirectionDown|UIPopoverArrowDirectionRight;
+    [panel loadViewIfNeeded];
+    [self presentViewController:panel animated:YES completion:nil];
 }
 - (void)dealloc {
     if (_holdsIdleTimer) UIApplication.sharedApplication.idleTimerDisabled=_previousIdleTimerDisabled;
