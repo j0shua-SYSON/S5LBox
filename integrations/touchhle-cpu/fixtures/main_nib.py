@@ -24,11 +24,22 @@ def archive(path, main):
         delegate = instance("MainNibDelegate")
         window = instance("MainNibWindow", UIBounds=add("{{0, 0}, {320, 480}}"),
                           UICenter=add("{160, 240}"), UIOpaque=True)
+        controller = instance("UIClassSwapper", UIClassName=add("MainNibController"),
+                              UIOriginalClassName=add("UIViewController"))
+        control = instance("UIView", UIBounds=add("{{0, 0}, {40, 28}}"),
+                           UICenter=add("{30, 30}"))
+        root = instance("UIView", UIBounds=add("{{0, 0}, {320, 480}}"),
+                        UICenter=add("{160, 240}"), UISubviews=array([control]))
         conns = [instance("UIRuntimeOutletConnection", UISource=owner,
                           UIDestination=delegate, UILabel=add("delegate")),
                  instance("UIRuntimeOutletConnection", UISource=delegate,
-                          UIDestination=window, UILabel=add("window"))]
-        all_objects, top, visible = [owner, delegate, window], [delegate, window], [window]
+                          UIDestination=window, UILabel=add("window")),
+                 instance("UIRuntimeOutletConnection", UISource=controller,
+                          UIDestination=root, UILabel=add("view")),
+                 instance("UIRuntimeOutletConnection", UISource=controller,
+                          UIDestination=control, UILabel=add("control"))]
+        all_objects = [owner, delegate, window, controller, root, control]
+        top, visible = [delegate, window, controller], [window]
     else:
         token = instance("SecondaryNibToken")
         all_objects, top, visible, conns = [token], [token], [], []

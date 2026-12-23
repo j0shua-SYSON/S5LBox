@@ -13,6 +13,28 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSArray : NSObject
 - (unsigned)count;
 @end
+@interface UIView : NSObject
+- (void)setHidden:(signed char)hidden;
+- (signed char)isHidden;
+@end
+@interface UIViewController : NSObject
+- (UIView *)view;
+- (void)viewDidLoad;
+@end
+static unsigned loadCount,awakeCount,loadErrors;
+@interface MainNibController : UIViewController { UIView *_control; }
+- (void)setControl:(UIView *)value;
+@end
+@implementation MainNibController
+- (void)setControl:(UIView *)value { _control=value; }
+- (void)awakeFromNib { awakeCount++; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    loadCount++;
+    loadErrors += awakeCount!=1 || !_control || ![self view] || [_control isHidden];
+    [_control setHidden:1];
+}
+@end
 @interface UIWindow : NSObject
 - (void)setTag:(int)tag;
 - (int)tag;
@@ -44,6 +66,7 @@ static unsigned releasedTokens;
 - (void)setWindow:(UIWindow *)window { _window=window; }
 - (void)applicationDidFinishLaunching:(id)application {
     (void)application;
+    loadErrors += loadCount!=1;
     [_window setTag:123];
     id pool=[[NSAutoreleasePool alloc] init];
     id nib=[UINib nibWithNibName:@"Secondary" bundle:0];
@@ -54,7 +77,7 @@ static unsigned releasedTokens;
     [self performSelector:@selector(finish) withObject:0 afterDelay:0.01];
 }
 - (void)finish {
-    unsigned failures= !_window || [_window tag]!=123 ||
+    unsigned failures= loadErrors || loadCount!=1 || !_window || [_window tag]!=123 ||
         [[[UIApplication sharedApplication] windows] count]!=1;
     printf("S5LBOX-HLE-MAIN-NIB %s failures=%u\n",failures?"FAIL":"PASS",failures);
     exit(failures?1:0);

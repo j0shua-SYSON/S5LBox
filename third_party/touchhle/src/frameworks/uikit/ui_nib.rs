@@ -390,6 +390,8 @@ fn load_nib_file(env: &mut Environment, ui_nib: id, path: GuestPathBuf) -> Resul
         () = msg![env; conn connect];
     }
 
+    let controller_class: Class = msg_class![env; UIViewController class];
+    let mut controllers = Vec::new();
     // Sending awakeFromNib for all objects
     let enumerator: id = msg![env; objects objectEnumerator];
     loop {
@@ -398,6 +400,13 @@ fn load_nib_file(env: &mut Environment, ui_nib: id, path: GuestPathBuf) -> Resul
             break;
         }
         () = msg![env; next awakeFromNib];
+        let class: Class = msg![env; next class];
+        if env.objc.class_is_subclass_of(class, controller_class) {
+            controllers.push(next);
+        }
+    }
+    for controller in controllers {
+        super::ui_view_controller::finish_view_load(env, controller);
     }
 
     // Make visible windows visible

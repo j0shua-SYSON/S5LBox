@@ -31,6 +31,8 @@ struct UIViewControllerHostObject {
     /// The root view.
     /// `UIView*`
     view: id,
+    loading_view: bool,
+    did_load_view: bool,
     /// Nib name to be used at the load
     /// of the root view, may be nil.
     /// `NSString*`
@@ -56,6 +58,18 @@ struct UIViewControllerHostObject {
     full_screen: bool,
 }
 impl HostObject for UIViewControllerHostObject {}
+
+/// A main nib can supply the root view via a connection, without calling
+/// loadView. Deliver the callback only once all outlets are in place. During
+/// lazy loading, the outer view getter owns this step after loadView returns.
+pub(super) fn finish_view_load(env: &mut Environment, controller: id) {
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(controller);
+    if state.view == nil || state.loading_view || state.did_load_view {
+        return;
+    }
+    state.did_load_view = true;
+    () = msg![env; controller viewDidLoad];
+}
 
 type UIModalTransitionStyle = NSInteger;
 
@@ -242,6 +256,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setView:(id)new_view { // UIView*
     let host_obj = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
     let old_view = std::mem::replace(&mut host_obj.view, new_view);
+    if old_view != new_view { host_obj.did_load_view = false; }
     if old_view != nil {
         set_view_controller(env, old_view, nil);
     }
@@ -252,15 +267,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, old_view);
 }
 - (id)view {
-    let view = env.objc.borrow_mut::<UIViewControllerHostObject>(this).view;
-    if view == nil {
+    let state = env.objc.borrow_mut::<UIViewControllerHostObject>(this);
+    if state.view == nil && !state.loading_view {
+        state.loading_view = true;
         () = msg![env; this loadView];
-        let view = env.objc.borrow_mut::<UIViewControllerHostObject>(this).view;
-        () = msg![env; this viewDidLoad];
-        view
-    } else {
-        view
+        env.objc.borrow_mut::<UIViewControllerHostObject>(this).loading_view = false;
+        finish_view_load(env, this);
     }
+    env.objc.borrow::<UIViewControllerHostObject>(this).view
 }
 
 // Usually overridden by the application
