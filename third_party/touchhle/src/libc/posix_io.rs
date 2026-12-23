@@ -710,9 +710,6 @@ pub fn close(env: &mut Environment, fd: FileDescriptor) -> i32 {
 
     let result = match env.libc_state.posix_io.files[fd_to_file_idx(fd)].take() {
         Some(file) => {
-            // The actual closing of the file happens implicitly when `file`
-            // falls out of scope. The return value is about whether actions
-            // performed before closing succeed or not.
             match file.file {
                 // Closing directories requires no other actions
                 GuestFile::Directory => 0,
@@ -721,7 +718,16 @@ pub fn close(env: &mut Environment, fd: FileDescriptor) -> i32 {
                     close_socket(env, fd);
                     0
                 }
-                // Files must be synced if they require flushing
+                // The provider commits saves at close. Forcing a preceding fsync
+                // also checkpoints disposable cache writes and hides close errors.
+                GuestFile::Live(live) => match live.close() {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        set_errno(env, io_errno(error));
+                        -1
+                    }
+                },
+                // Keep the host file flush policy.
                 _ => {
                     if !file.needs_flush {
                         0

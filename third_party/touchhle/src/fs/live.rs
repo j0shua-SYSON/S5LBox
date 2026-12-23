@@ -1,7 +1,7 @@
 // Copyright (c) 2026 j0shua-SYSON. MIT licensed.
 //! Bounded client for guest-kernel-owned file descriptors. Transport failure is
 //! sticky: a lost response must never cause a write or rename to be replayed.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
@@ -55,6 +55,7 @@ fn add_path(bytes: &mut Vec<u8>, path: &str) -> io::Result<()> {
 
 struct Connection {
     exchange: RefCell<Box<dyn Exchange>>,
+    response: RefCell<Vec<u8>>,
     failed: Cell<bool>,
 }
 impl Connection {
@@ -62,7 +63,9 @@ impl Connection {
         self.failed.set(true);
         Err(malformed())
     }
-    fn call(&self, op: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
+    // A synchronous connection only has one in-flight reply. Decode it in place
+    // so even byte-at-a-time stdio avoids allocating a full frame per read.
+    fn call(&self, op: u8, payload: &[u8]) -> io::Result<RefMut<'_, [u8]>> {
         if self.failed.get() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -79,7 +82,10 @@ impl Connection {
         request.extend_from_slice(&((payload.len() + 1) as u32).to_be_bytes());
         request.push(op);
         request.extend_from_slice(payload);
-        let mut response = vec![0; LIMIT + 8];
+        let mut response = self
+            .response
+            .try_borrow_mut()
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Guest reply still in use"))?;
         let count = match self.exchange.borrow_mut().exchange(&request, &mut response) {
             Ok(count) => count,
             Err(error) => {
@@ -90,7 +96,6 @@ impl Connection {
         if count < 8 || count > response.len() || u32_at(&response, 0)? as usize != count - 4 {
             return self.invalid();
         }
-        response.truncate(count);
         let error = u32_at(&response, 4)?;
         if error != 0 {
             if count != 8 || error > 255 {
@@ -107,7 +112,7 @@ impl Connection {
             };
             return Err(io::Error::new(kind, GuestError(error as i32)));
         }
-        Ok(response[8..].to_vec())
+        Ok(RefMut::map(response, |bytes| &mut bytes[8..count]))
     }
     fn empty(&self, op: u8, payload: &[u8]) -> io::Result<()> {
         if !self.call(op, payload)?.is_empty() {
@@ -149,6 +154,7 @@ impl LiveFs {
     pub fn new(exchange: Box<dyn Exchange>) -> Self {
         Self(Rc::new(Connection {
             exchange: RefCell::new(exchange),
+            response: RefCell::new(vec![0; LIMIT + 8]),
             failed: Cell::new(false),
         }))
     }
@@ -275,7 +281,7 @@ impl Drop for LiveFile {
 impl LiveFile {
     /// The offline provider may commit a save at close. Surface the result
     /// and disarm Drop even on error, since the handle was already consumed.
-    pub(super) fn close(mut self) -> io::Result<()> {
+    pub(crate) fn close(mut self) -> io::Result<()> {
         let handle = std::mem::take(&mut self.handle);
         self.fs.0.empty(3, &handle.to_be_bytes())
     }
@@ -499,6 +505,45 @@ mod tests {
         assert_eq!(dirs["/Library"], 0o755);
         assert_eq!(dirs["/Library/Caches"], 0o700);
         assert_eq!(dirs["/Library/Caches/Crash"], 0o700);
+    }
+
+    #[test]
+    fn shorter_replies_do_not_include_previous_frame_bytes() {
+        let fs = scripted(vec![
+            (2, reply(0, &7u32.to_be_bytes())),
+            (4, reply(0, b"abcd")),
+            (4, reply(0, b"z")),
+            (4, reply(0, b"")),
+            (3, reply(0, &[])),
+        ]);
+        let mut file = fs.open("/asset", 1).unwrap();
+        let mut buf = [0; 4];
+        assert_eq!(file.read(&mut buf).unwrap(), 4);
+        buf.fill(0);
+        assert_eq!(file.read(&mut buf).unwrap(), 1);
+        assert_eq!(&buf, b"z\0\0\0");
+        assert_eq!(file.read(&mut buf).unwrap(), 0);
+        file.close().unwrap();
+    }
+
+    #[test]
+    fn explicit_sync_and_close_are_distinct_operations() {
+        let fs = scripted(vec![
+            (2, reply(0, &7u32.to_be_bytes())),
+            (3, reply(0, &[])),
+            (2, reply(0, &8u32.to_be_bytes())),
+            (7, reply(0, &[])),
+            (3, reply(0, &[])),
+            (9, reply(0, &[])),
+        ]);
+        fs.open("/Library/Caches/entry", 2)
+            .unwrap()
+            .close()
+            .unwrap();
+        let save = fs.open("/Documents/save", 2).unwrap();
+        save.sync_all().unwrap();
+        save.close().unwrap();
+        fs.mkdir("/new").unwrap();
     }
 
     #[test]
