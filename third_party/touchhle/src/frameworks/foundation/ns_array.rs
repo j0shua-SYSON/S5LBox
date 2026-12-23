@@ -69,6 +69,45 @@ fn release_element(env: &mut Environment, array: id, value: id) {
     () = callback.call_from_host(env, (allocator, value));
 }
 
+fn copy_callback_array(env: &mut Environment, source: id, mutable: bool) -> id {
+    let result: id = if mutable {
+        msg_class![env; _touchHLE_NSMutableArray_non_retaining alloc]
+    } else {
+        msg_class![env; _touchHLE_NSArray_non_retaining alloc]
+    };
+    // Snapshot before invoking guest callbacks. They can reenter Foundation.
+    let original = env.objc.borrow::<CallbackArray>(source);
+    let values = original.superclass.array.clone();
+    let (allocator, callbacks) = (original.allocator, original.callbacks);
+    let copy = env.objc.borrow_mut::<CallbackArray>(result);
+    copy.allocator = allocator;
+    copy.callbacks = callbacks;
+    for value in values {
+        let retained = retain_element(env, result, value);
+        env.objc.borrow_mut::<ArrayHostObject>(result).array.push(retained);
+    }
+    result
+}
+
+fn release_callback_array(env: &mut Environment, array: id) {
+    let values = std::mem::take(&mut env.objc.borrow_mut::<ArrayHostObject>(array).array);
+    for item in values { release_element(env, array, item); }
+    env.objc.dealloc_object(array, &mut env.mem)
+}
+
+fn callback_index(env: &mut Environment, array: id, value: id) -> NSUInteger {
+    let state = env.objc.borrow::<CallbackArray>(array);
+    let equal = state.callbacks.as_ref().map(|c| c.equal).filter(|f| !f.to_ptr().is_null());
+    let len = state.superclass.array.len();
+    for index in 0..len {
+        let Some(&item) = env.objc.borrow::<ArrayHostObject>(array).array.get(index) else { break; };
+        if item == value || equal.is_some_and(|f| f.call_from_host(env, (item, value))) {
+            return index as NSUInteger;
+        }
+    }
+    NSNotFound as NSUInteger
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -508,12 +547,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @end
 
-// Special variant for use by CFArray with NULL callbacks: objects aren't
-// necessarily Objective-C objects and won't be retained/released.
+// Raw values must never be sent Objective-C ownership messages.
 @implementation _touchHLE_NSArray_non_retaining: _touchHLE_NSArray
 
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this, Box::<CallbackArray>::default(), &mut env.mem)
+}
+- (id)mutableCopyWithZone:(NSZonePtr)_zone {
+    copy_callback_array(env, this, true)
+}
+- (NSUInteger)indexOfObject:(id)value {
+    callback_index(env, this, value)
+}
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    release_callback_array(env, this);
 }
 
 @end
@@ -811,9 +858,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 - (())dealloc {
-    let values = std::mem::take(&mut env.objc.borrow_mut::<ArrayHostObject>(this).array);
-    for item in values { release_element(env, this, item); }
-    env.objc.dealloc_object(this, &mut env.mem)
+    release_callback_array(env, this);
 }
 
 - (())addObject:(id)object {
@@ -830,17 +875,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let old = std::mem::replace(&mut values[index as usize], object);
     release_element(env, this, old);
 }
+- (id)copyWithZone:(NSZonePtr)_zone {
+    copy_callback_array(env, this, false)
+}
+- (id)mutableCopyWithZone:(NSZonePtr)_zone {
+    copy_callback_array(env, this, true)
+}
 - (NSUInteger)indexOfObject:(id)value {
-    let state = env.objc.borrow::<CallbackArray>(this);
-    let equal = state.callbacks.as_ref().map(|c| c.equal).filter(|f| !f.to_ptr().is_null());
-    let len = state.superclass.array.len();
-    for index in 0..len {
-        let Some(&item) = env.objc.borrow::<ArrayHostObject>(this).array.get(index) else { break; };
-        if item == value || equal.is_some_and(|f| f.call_from_host(env, (item, value))) {
-            return index as NSUInteger;
-        }
-    }
-    NSNotFound as NSUInteger
+    callback_index(env, this, value)
 }
 
 - (())removeObjectAtIndex:(NSUInteger)index {

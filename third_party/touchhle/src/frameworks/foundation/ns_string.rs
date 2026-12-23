@@ -99,6 +99,8 @@ enum StringHostObject {
     Utf8(Cow<'static, str>),
     /// Not necessarily well-formed UTF-16: might contain unpaired surrogates.
     Utf16(Utf16String),
+    // CFMutableString with a nonzero maximum, measured in UTF-16 units.
+    Bounded(Utf16String, usize),
 }
 impl HostObject for StringHostObject {}
 
@@ -202,7 +204,9 @@ impl StringHostObject {
     fn to_utf8(&self) -> Result<Cow<'static, str>, FromUtf16Error> {
         match self {
             StringHostObject::Utf8(utf8) => Ok(utf8.clone()),
-            StringHostObject::Utf16(utf16) => Ok(Cow::Owned(String::from_utf16(utf16)?)),
+            Self::Utf16(utf16) | Self::Bounded(utf16, _) => {
+                Ok(Cow::Owned(String::from_utf16(utf16)?))
+            }
         }
     }
     /// Mutate the object, converting to UTF-16 if the string was not already
@@ -214,20 +218,51 @@ impl StringHostObject {
                 *self = Self::Utf16(self.iter_code_units().collect());
                 true
             }
-            Self::Utf16(_) => false,
+            Self::Utf16(_) | Self::Bounded(..) => false,
         };
-        let Self::Utf16(utf16) = self else {
+        let (Self::Utf16(utf16) | Self::Bounded(utf16, _)) = self else {
             unreachable!();
         };
         (utf16, converted)
     }
+    fn replace_contents(&mut self, value: Self) {
+        if let Self::Bounded(units, max) = self {
+            let next: Vec<_> = value.iter_code_units().take(*max + 1).collect();
+            // Never store a partial replacement or split a surrogate pair.
+            if next.len() <= *max {
+                *units = next;
+            }
+        } else {
+            *self = value;
+        }
+    }
+
     /// Iterate over the string as UTF-16 code units.
     fn iter_code_units(&self) -> CodeUnitIterator<'_> {
         match self {
             StringHostObject::Utf8(utf8) => CodeUnitIterator::Utf8(utf8.encode_utf16()),
-            StringHostObject::Utf16(utf16) => CodeUnitIterator::Utf16(utf16.iter()),
+            Self::Utf16(utf16) | Self::Bounded(utf16, _) => CodeUnitIterator::Utf16(utf16.iter()),
         }
     }
+}
+
+/// Allocate only the initial contents, even for a very large declared limit.
+pub(crate) fn bounded_mutable(env: &mut Environment, source: id, max: usize) -> id {
+    let units = if source == nil {
+        Vec::new()
+    } else {
+        env.objc
+            .borrow::<StringHostObject>(source)
+            .iter_code_units()
+            .take(max + 1)
+            .collect()
+    };
+    if units.len() > max {
+        return nil;
+    }
+    let string: id = msg_class![env; NSMutableString new];
+    *env.objc.borrow_mut(string) = StringHostObject::Bounded(units, max);
+    string
 }
 
 enum CodeUnitIterator<'a> {
@@ -1723,14 +1758,17 @@ pub const CLASSES: ClassExports = objc_classes! {
                    ...args {
     assert_ne!(format, nil);
     let res = with_format(env, format, args.start());
-    *env.objc.borrow_mut(this) = StringHostObject::Utf8(format!("{}{}", to_rust_string(env, this), res).into());
+    let updated = StringHostObject::Utf8(format!("{}{}", to_rust_string(env, this), res).into());
+    env.objc.borrow_mut::<StringHostObject>(this).replace_contents(updated);
 }
 
 - (())setString:(id)a_string { // NSString*
     assert_ne!(a_string, nil);
-    let str = to_rust_string(env, a_string);
-    let host_object = StringHostObject::Utf8(str);
-    *env.objc.borrow_mut(this) = host_object;
+    let value = match env.objc.borrow::<StringHostObject>(a_string) {
+        StringHostObject::Utf8(s) => StringHostObject::Utf8(s.clone()),
+        StringHostObject::Utf16(s) | StringHostObject::Bounded(s, _) => StringHostObject::Utf16(s.clone()),
+    };
+    env.objc.borrow_mut::<StringHostObject>(this).replace_contents(value);
 }
 
 - (id)substringWithRange:(NSRange)range {

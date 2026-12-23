@@ -17,7 +17,7 @@ use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::foundation::{ns_string, unichar, NSNotFound, NSRange, NSUInteger};
 use crate::libc::string::strlen;
 use crate::mem::{ConstPtr, GuestUSize, MutPtr};
-use crate::objc::{id, msg, msg_class};
+use crate::objc::{id, msg, msg_class, nil};
 use crate::Environment;
 
 pub type CFStringRef = super::CFTypeRef;
@@ -118,8 +118,11 @@ fn CFStringCreateMutable(
     max_length: CFIndex,
 ) -> CFMutableStringRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(max_length, 0);
-    msg_class![env; NSMutableString new]
+    match max_length {
+        ..0 => nil,
+        0 => msg_class![env; NSMutableString new],
+        _ => ns_string::bounded_mutable(env, nil, max_length as usize),
+    }
 }
 
 fn CFStringCreateMutableCopy(
@@ -129,8 +132,13 @@ fn CFStringCreateMutableCopy(
     the_string: CFStringRef,
 ) -> CFMutableStringRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(max_length, 0);
-    msg![env; the_string mutableCopy]
+    if the_string == nil || max_length < 0 {
+        return nil;
+    }
+    if max_length == 0 {
+        return msg![env; the_string mutableCopy];
+    }
+    ns_string::bounded_mutable(env, the_string, max_length as usize)
 }
 
 fn CFStringCreateWithBytes(
@@ -403,13 +411,7 @@ fn CFStringCreateWithPascalString(
     encoding: CFStringEncoding,
 ) -> CFStringRef {
     let len: CFIndex = env.mem.read(p_str).into();
-    let res = CFStringCreateWithBytes(env, allocator, p_str + 1, len, encoding, false);
-    assert_eq!(len, CFStringGetLength(env, res));
-    log_dbg!(
-        "CFStringCreateWithPascalString('{}')",
-        ns_string::to_rust_string(env, res)
-    );
-    res
+    CFStringCreateWithBytes(env, allocator, p_str + 1, len, encoding, false)
 }
 
 fn CFStringGetPascalString(
@@ -419,24 +421,34 @@ fn CFStringGetPascalString(
     buffer_size: CFIndex,
     encoding: CFStringEncoding,
 ) -> bool {
-    log_dbg!(
-        "CFStringGetPascalString('{}')",
-        ns_string::to_rust_string(env, the_string)
-    );
-    let len = CFStringGetLength(env, the_string);
-    // first byte of Pascal string is length
-    assert!((len + 1) <= buffer_size);
-    let len_char: u8 = len.try_into().unwrap();
-    env.mem.write(buffer, len_char);
+    if buffer_size < 1 || buffer.is_null() {
+        return false;
+    }
+    // Pascal strings prefix the encoded byte count, not the UTF-16 length.
+    let length = CFStringGetLength(env, the_string) as NSUInteger;
     let encoding = CFStringConvertEncodingToNSStringEncoding(env, encoding);
-    ns_string::get_bytes_buffer_inner(
+    let (bytes, converted) = ns_string::encode_range(
         env,
         the_string,
-        buffer + 1,
-        len_char.into(),
+        NSRange {
+            location: 0,
+            length,
+        },
         encoding,
+        0,
         false,
-    )
+        (buffer_size - 1).min(255) as NSUInteger,
+    );
+    if converted != length || bytes.len() > 255 || bytes.len() >= buffer_size as usize {
+        return false;
+    }
+    env.mem.write(buffer, bytes.len() as u8);
+    if !bytes.is_empty() {
+        env.mem
+            .bytes_at_mut(buffer + 1, bytes.len() as NSUInteger)
+            .copy_from_slice(&bytes);
+    }
+    true
 }
 
 type CFStringNormalizationForm = CFIndex;

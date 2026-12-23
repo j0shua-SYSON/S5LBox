@@ -4281,6 +4281,11 @@ static unsigned gradient_smoke(void) {
 - (unsigned)lengthOfBytesUsingEncoding:(unsigned)encoding;
 - (NSData *)dataUsingEncoding:(unsigned)encoding;
 @end
+extern id CFStringCreateMutable(void *,int);
+extern id CFStringCreateMutableCopy(void *,int,id);
+extern void CFStringAppend(id,id);
+extern id CFStringCreateWithPascalString(void *,const unsigned char *,unsigned);
+extern BOOL CFStringGetPascalString(id,unsigned char *,int,unsigned);
 extern int CFStringGetBytes(id,NSRange,unsigned,unsigned char,BOOL,void *,int,int *);
 
 @interface NSMutableString (Replacement)
@@ -4289,6 +4294,7 @@ extern int CFStringGetBytes(id,NSRange,unsigned,unsigned char,BOOL,void *,int,in
 @interface NSString (RangeSearch)
 - (NSRange)rangeOfString:(id)target options:(unsigned)options range:(NSRange)range;
 @end
+extern id CFURLCopyLastPathComponent(id);
 extern id CFURLCreateWithBytes(void *,const char *,int,unsigned,id);
 extern id CFURLCreateWithString(void *,id,id);
 extern id CFURLGetString(id),CFURLGetBaseURL(id),CFURLCopyAbsoluteURL(id),CFURLCopyScheme(id);
@@ -4301,6 +4307,9 @@ typedef struct {
     BOOL (*equal)(const void *,const void *);
 } ArrayCallbacks;
 extern const ArrayCallbacks kCFTypeArrayCallBacks;
+extern id CFArrayCreateCopy(void *,id);
+extern id CFArrayCreateMutableCopy(void *,int,id);
+extern void CFArrayGetValues(id,NSRange,const void **);
 extern id CFArrayCreateMutable(void *,int,const ArrayCallbacks *);
 extern int CFArrayGetCount(id);
 extern const void *CFArrayGetValueAtIndex(id,int);
@@ -4380,6 +4389,9 @@ static unsigned bridge_smoke(void) {
     failures += !CFURLGetFileSystemRepresentation(relative,0,filePath,sizeof(filePath)) || strcmp(filePath,"folder/note#.txt");
     failures += CFURLGetFileSystemRepresentation(relative,1,filePath,1);
     failures += CFURLGetFileSystemRepresentation(relative,1,filePath,-1);
+    id component=CFURLCopyLastPathComponent(relative);
+    failures += ![component isEqualToString:@"note#.txt"];
+    CFRelease(component);
     NSURL *absolute=CFURLCopyAbsoluteURL(relative);
     CFRelease(relative);
     failures += CFURLGetBaseURL(absolute)!=0 || ![[absolute path] isEqualToString:@"/tmp/folder/note#.txt"];
@@ -4414,7 +4426,17 @@ static unsigned bridge_smoke(void) {
     CFArrayAppendValue(array,&arrayRetains); CFArraySetValueAtIndex(array,0,&arrayReleases);
     failures += arrayRetains!=2 || arrayReleases!=1 || CFArrayGetValueAtIndex(array,0)!=&arrayReleases;
     CFArrayRemoveAllValues(array); CFArrayAppendValue(array,&arrayRetains);
-    CFRelease(array); failures += arrayRetains!=3 || arrayReleases!=3;
+    CFArrayAppendValue(array,&arrayReleases);
+    id snapshot=CFArrayCreateCopy(NULL,array);
+    CFRelease(array); failures += arrayRetains!=6 || arrayReleases!=4;
+    id mutable=CFArrayCreateMutableCopy(NULL,0,snapshot);
+    CFArrayRemoveAllValues(mutable);
+    const void *values[2]={0,&arrayRetains};
+    CFArrayGetValues(snapshot,(NSRange){1,1},values);
+    failures += values[0]!=&arrayReleases || values[1]!=&arrayRetains;
+    failures += CFArrayGetCount(snapshot)!=2 || CFArrayGetCount(mutable)!=0;
+    CFRelease(snapshot); CFRelease(mutable);
+    failures += arrayRetains!=8 || arrayReleases!=8;
     reachEvents=reachRetains=reachReleases=0;
     id reach=SCNetworkReachabilityCreateWithName(0,"fixture.invalid");
     ReachContext context={0,&reachEvents,retain_reach,release_reach,0};
@@ -4454,6 +4476,25 @@ static unsigned byte_conversion_smoke(void) {
     failures += ![@"abc" getBytes:buf maxLength:3 usedLength:NULL encoding:4 options:0
                             range:((NSRange){0,3}) remainingRange:NULL];
     failures += memcmp(buf,"abc",3)!=0 || buf[3]!=0x55;
+    id slot=CFStringCreateMutableCopy(NULL,50,@"Empty");
+    CFStringAppend(slot,@" 1");
+    failures += ![slot isEqualToString:@"Empty 1"];
+    id slotCopy=CFStringCreateMutableCopy(NULL,0,slot);
+    [slot appendString:@"!"];
+    failures += ![slotCopy isEqualToString:@"Empty 1"] || ![slot isEqualToString:@"Empty 1!"];
+    CFRelease(slot); CFRelease(slotCopy);
+    id fixed=CFStringCreateMutable(NULL,3);
+    CFStringAppend(fixed,@"a");
+    [fixed appendString:@"\U0001f680"];
+    failures += [fixed length]!=3;
+    CFRelease(fixed);
+    unsigned char pascal[]={0xff,0xff,0xff,0xff,0xff};
+    failures += CFStringGetPascalString(@"a\u00e9",pascal,3,0x08000100);
+    failures += !CFStringGetPascalString(@"a\u00e9",pascal,4,0x08000100);
+    failures += memcmp(pascal,"\003a\xc3\xa9\xff",5)!=0;
+    id decodedPascal=CFStringCreateWithPascalString(NULL,pascal,0x08000100);
+    failures += ![decodedPascal isEqualToString:@"a\u00e9"];
+    CFRelease(decodedPascal);
     int cfUsed=0;
     failures += CFStringGetBytes(s,all,0x08000100,0,0,buf,6,&cfUsed)!=3 || cfUsed!=6;
     failures += memcmp(buf,"\xc3\xa9\xf0\x9f\x9a\x80",6)!=0 || buf[6]!=0x55;

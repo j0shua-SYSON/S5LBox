@@ -151,6 +151,11 @@ fn CFURLCopyScheme(env: &mut Environment, url: CFURLRef) -> CFStringRef {
     let scheme: id = msg![env; url scheme];
     msg![env; scheme copy]
 }
+fn CFURLCopyLastPathComponent(env: &mut Environment, url: CFURLRef) -> CFStringRef {
+    let component: id = msg![env; url lastPathComponent];
+    msg![env; component copy]
+}
+
 pub fn CFURLCopyPathExtension(env: &mut Environment, url: CFURLRef) -> CFStringRef {
     let path = msg![env; url path];
     let ext = msg![env; path pathExtension];
@@ -220,6 +225,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFURLGetBaseURL(_)),
     export_c_func!(CFURLCopyAbsoluteURL(_)),
     export_c_func!(CFURLCopyScheme(_)),
+    export_c_func!(CFURLCopyLastPathComponent(_)),
     export_c_func!(CFURLCopyPathExtension(_)),
     export_c_func!(CFURLCopyFileSystemPath(_, _)),
     export_c_func!(CFURLCreateCopyAppendingPathComponent(_, _, _, _)),

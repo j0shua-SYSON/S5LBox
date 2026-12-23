@@ -136,6 +136,7 @@ pub struct CFDictionaryKeyCallBacks {
 unsafe impl SafeRead for CFDictionaryKeyCallBacks {}
 
 #[repr(C, packed)]
+#[derive(Clone, Copy)]
 pub struct CFDictionaryValueCallBacks {
     pub version: CFIndex,         // version
     pub retain: GuestFunction,    // const void *(*retain)(CFAllocatorRef, const void *value)

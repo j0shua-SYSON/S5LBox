@@ -9,11 +9,11 @@
 //! implementation. Here they are the same types.
 
 use super::cf_allocator::{kCFAllocatorDefault, CFAllocatorRef};
-use super::CFIndex;
+use super::{CFIndex, CFRange};
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::foundation::ns_dictionary::CFDictionaryValueCallBacks as CFArrayCallBacks;
 use crate::frameworks::foundation::NSUInteger;
-use crate::mem::{ConstPtr, ConstVoidPtr};
+use crate::mem::{ConstPtr, ConstVoidPtr, MutPtr};
 use crate::objc::{id, msg, msg_class, nil};
 use crate::Environment;
 
@@ -54,6 +54,51 @@ fn CFArrayCreate(
         CFArrayAppendValue(env, array, item);
     }
     array
+}
+
+fn CFArrayCreateCopy(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    array: CFArrayRef,
+) -> CFArrayRef {
+    if allocator != kCFAllocatorDefault && !env.mem.read(allocator).is_system_default() {
+        return nil;
+    }
+    msg![env; array copy]
+}
+
+fn CFArrayCreateMutableCopy(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    capacity: CFIndex,
+    array: CFArrayRef,
+) -> CFMutableArrayRef {
+    if capacity < 0
+        || (capacity != 0 && capacity < CFArrayGetCount(env, array))
+        || (allocator != kCFAllocatorDefault && !env.mem.read(allocator).is_system_default())
+    {
+        return nil;
+    }
+    msg![env; array mutableCopy]
+}
+
+fn CFArrayGetValues(
+    env: &mut Environment,
+    array: CFArrayRef,
+    range: CFRange,
+    values: MutPtr<ConstVoidPtr>,
+) {
+    if values.is_null()
+        || range.location < 0
+        || range.length <= 0
+        || range.length > CFArrayGetCount(env, array) - range.location
+    {
+        return;
+    }
+    for i in 0..range.length {
+        let value = CFArrayGetValueAtIndex(env, array, range.location + i);
+        env.mem.write(values + i as u32, value);
+    }
 }
 
 fn CFArrayGetCount(env: &mut Environment, array: CFArrayRef) -> CFIndex {
@@ -112,6 +157,9 @@ pub const CONSTANTS: ConstantExports = &[(
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFArrayCreate(_, _, _, _)),
+    export_c_func!(CFArrayCreateCopy(_, _)),
+    export_c_func!(CFArrayCreateMutableCopy(_, _, _)),
+    export_c_func!(CFArrayGetValues(_, _, _)),
     export_c_func!(CFArrayInsertValueAtIndex(_, _, _)),
     export_c_func!(CFArraySetValueAtIndex(_, _, _)),
     export_c_func!(CFArrayRemoveAllValues(_)),
