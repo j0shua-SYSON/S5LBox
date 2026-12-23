@@ -15,11 +15,11 @@ use crate::frameworks::core_foundation::cf_string::{
     CFStringConvertEncodingToNSStringEncoding, CFStringEncoding, CFStringRef,
 };
 use crate::frameworks::foundation::ns_string::{
-    get_static_str, to_rust_string, NSUTF8StringEncoding,
+    get_static_str, percent, to_rust_string, NSUTF8StringEncoding,
 };
 use crate::frameworks::foundation::NSUInteger;
 use crate::mem::{ConstPtr, MutPtr, Ptr};
-use crate::objc::{id, msg, msg_class, release};
+use crate::objc::{id, msg, msg_class, nil, release};
 use crate::Environment;
 
 pub type CFURLRef = super::CFTypeRef;
@@ -134,6 +134,54 @@ fn CFURLCreateWithString(
     msg![env; url initWithString:url_string relativeToURL:base_url]
 }
 
+fn CFURLCreateStringByAddingPercentEscapes(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    original: CFStringRef,
+    leave: CFStringRef,
+    force: CFStringRef,
+    encoding: CFStringEncoding,
+) -> CFStringRef {
+    if allocator != kCFAllocatorDefault && !env.mem.read(allocator).is_system_default() {
+        return nil;
+    }
+    let codec = CFStringConvertEncodingToNSStringEncoding(env, encoding);
+    percent::add(env, original, leave, force, codec)
+}
+
+fn CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    original: CFStringRef,
+    leave: CFStringRef,
+    encoding: CFStringEncoding,
+) -> CFStringRef {
+    if allocator != kCFAllocatorDefault && !env.mem.read(allocator).is_system_default() {
+        return nil;
+    }
+    // CFURL distinguishes NULL (replace none) from an empty string (replace all).
+    if leave == nil {
+        return msg![env; original copy];
+    }
+    let codec = CFStringConvertEncodingToNSStringEncoding(env, encoding);
+    percent::replace(env, original, leave, codec)
+}
+
+fn CFURLCreateStringByReplacingPercentEscapes(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    original: CFStringRef,
+    leave: CFStringRef,
+) -> CFStringRef {
+    CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
+        env,
+        allocator,
+        original,
+        leave,
+        super::cf_string::kCFStringEncodingUTF8,
+    )
+}
+
 fn CFURLGetString(env: &mut Environment, url: CFURLRef) -> CFStringRef {
     msg![env; url relativeString]
 }
@@ -221,6 +269,14 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFURLCreateWithBytes(_, _, _, _, _)),
     export_c_func!(CFURLCreateWithFileSystemPath(_, _, _, _)),
     export_c_func!(CFURLCreateWithString(_, _, _)),
+    export_c_func!(CFURLCreateStringByAddingPercentEscapes(_, _, _, _, _)),
+    export_c_func!(CFURLCreateStringByReplacingPercentEscapes(_, _, _)),
+    export_c_func!(CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
+        _,
+        _,
+        _,
+        _
+    )),
     export_c_func!(CFURLGetString(_)),
     export_c_func!(CFURLGetBaseURL(_)),
     export_c_func!(CFURLCopyAbsoluteURL(_)),

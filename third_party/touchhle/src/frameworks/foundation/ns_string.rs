@@ -10,6 +10,7 @@
 
 mod encoding;
 mod path_algorithms;
+pub(crate) mod percent;
 
 use super::ns_decimal_number::NSDecimal;
 use super::ns_keyed_archiver::{
@@ -1118,16 +1119,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
-    assert!(encoding == NSASCIIStringEncoding || encoding == NSUTF8StringEncoding); // TODO: other encodings
-    // TODO: implement escaping as per RFC 2396
-    let str = to_rust_string(env, this);
-    // FIXME: figure out why '[' and ']' are escaped on iOS simulator
-    assert!(str.as_bytes().iter().all(|byte| {
-        (byte.is_ascii_alphanumeric() || b"-_.~".contains(byte)) // unreserved
-        || b"!*'();:@&=+$,/?%#".contains(byte) // reserved
-    }));
-    let new: id = msg![env; this copy];
-    autorelease(env, new)
+    let result = percent::add(env, this, nil, nil, encoding);
+    autorelease(env, result)
+}
+
+- (id)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+    let result = percent::replace(env, this, nil, encoding);
+    autorelease(env, result)
 }
 
 - (id)stringByAppendingPathComponent:(id)component { // NSString*

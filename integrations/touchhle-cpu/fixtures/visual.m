@@ -4273,6 +4273,8 @@ static unsigned gradient_smoke(void) {
 }
 
 @interface NSString (ByteConversion)
+- (id)stringByAddingPercentEscapesUsingEncoding:(unsigned)code;
+- (id)stringByReplacingPercentEscapesUsingEncoding:(unsigned)code;
 - (id)initWithBytesNoCopy:(void *)bytes length:(unsigned)size encoding:(unsigned)encoding freeWhenDone:(BOOL)freeBytes;
 - (id)initWithCharactersNoCopy:(unsigned short *)chars length:(unsigned)count freeWhenDone:(BOOL)freeChars;
 - (BOOL)getBytes:(void *)buf maxLength:(unsigned)maxLength usedLength:(unsigned *)used
@@ -4294,6 +4296,9 @@ extern int CFStringGetBytes(id,NSRange,unsigned,unsigned char,BOOL,void *,int,in
 @interface NSString (RangeSearch)
 - (NSRange)rangeOfString:(id)target options:(unsigned)options range:(NSRange)range;
 @end
+extern id CFURLCreateStringByAddingPercentEscapes(void *,id,id,id,unsigned);
+extern id CFURLCreateStringByReplacingPercentEscapes(void *,id,id);
+extern id CFURLCreateStringByReplacingPercentEscapesUsingEncoding(void *,id,id,unsigned);
 extern id CFURLCopyLastPathComponent(id);
 extern id CFURLCreateWithBytes(void *,const char *,int,unsigned,id);
 extern id CFURLCreateWithString(void *,id,id);
@@ -4379,6 +4384,18 @@ static unsigned bridge_smoke(void) {
     failures += [[main pathsForResourcesOfType:@"plist" inDirectory:@".."] count]!=0;
     if (ownedBundle) CFRelease(ownedBundle);
     failures += CFBundleCreate(NULL,[NSURL URLWithString:@"https://example.invalid/Bundle"])!=0;
+    id escaped=CFURLCreateStringByAddingPercentEscapes(0,@"x y/#?\u00e9",@"#",@"?",0x08000100);
+    failures += ![escaped isEqualToString:@"x%20y/#%3F%C3%A9"];
+    id untouched=CFURLCreateStringByReplacingPercentEscapes(0,escaped,0);
+    failures += ![untouched isEqualToString:escaped];
+    id partial=CFURLCreateStringByReplacingPercentEscapes(0,escaped,@"?");
+    failures += ![partial isEqualToString:@"x y/#%3F\u00e9"];
+    id decoded=CFURLCreateStringByReplacingPercentEscapesUsingEncoding(0,@"%E9", @"",0x0201);
+    failures += ![decoded isEqualToString:@"\u00e9"];
+    failures += ![[@"a b" stringByAddingPercentEscapesUsingEncoding:4] isEqualToString:@"a%20b"];
+    failures += ![[@"x%20y+" stringByReplacingPercentEscapesUsingEncoding:4] isEqualToString:@"x y+"];
+    failures += [@"%zz" stringByReplacingPercentEscapesUsingEncoding:4]!=0;
+    CFRelease(escaped); CFRelease(untouched); CFRelease(partial); CFRelease(decoded);
     const char path[]="file://localhost/tmp/hello%20file";
     NSURL *url=CFURLCreateWithBytes(0,path,sizeof(path)-1,0x08000100,0);
     failures += ![url isFileURL] || ![[url path] isEqualToString:@"/tmp/hello file"];
