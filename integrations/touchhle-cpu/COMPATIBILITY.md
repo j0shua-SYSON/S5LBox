@@ -46,43 +46,43 @@ not establish functionality. Device results below identify their tested build.
 
 | App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
-| Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | Device build b065e116: menus respond and the first level renders; gameplay is slow. Tilt control, stage completion and persistence remain unverified. |
+| Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | On `a9fdf85a`, Continue opened stage 2. The tilt pad at 25° let the ball accelerate and turn. Continue worked after falling off. Finishing a stage remains unverified. |
 | Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | On `a182cfec`, Quick Race responded to left and right steering with the optional tilt pad. Pause and Resume worked. Race completion and persistence remain unverified. |
-| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | Desktop startup passes address parsing and number-type queries. It now stops at the mutable URL request timeout setter. |
-| Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | Desktop startup: missing UINavigationController setNavigationBarHidden:animated:. |
-| Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | Device build 1f8d4c8e: race renders; pause labels are upright and the paused frame remains visible. Resume works after the delegate lifetime fix; a second pause and End Game return to the main menu. Tilt steering, race completion, sustained play and persistence remain unverified. |
-| R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | Desktop startup: unsupported compressed texture format 0x8c92 in the desktop OpenGL backend. Device behavior remains unverified. |
-| Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | NIB progress views now decode and draw; ARMv6 state and pixel checks pass. Desktop startup advances to missing UIPickerView dataSource support. Functionality remains unverified. |
-| Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | Desktop startup: no crash during 25 seconds; functionality unverified. |
-| Edge | 1.62 | Complete a level, precise controls and saved progress | On `a182cfec`, New Game opened level 1, but only a diagonal line appeared for over 90 seconds. Gameplay is blocked. |
+| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | On `a9fdf85a`, loading stopped at the time zone description request. |
+| Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | On `a9fdf85a`, the initial tilt instructions remained on screen for several minutes. Home required Force Close. |
+| Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | On `a9fdf85a`, rotating the phone during course selection preserved the menu. Jungle loaded, acceleration moved the car past the start line, and the game resumed after a collision and after pausing. Race completion and settings persistence remain unverified. |
+| R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | On `a9fdf85a`, a compressed texture format probe (`0x8c92`) stopped the renderer. |
+| Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | On `a9fdf85a`, opening the main interface stopped at mutable string decoding. The desktop build also encountered missing picker controls. |
+| Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | On `a9fdf85a`, the menu wheel responded. Starting Competition with the Noob board stopped at `strcasestr`. |
+| Edge | 1.62 | Complete a level, precise controls and saved progress | On `a9fdf85a`, the menus worked, but level 1 showed only a diagonal line on a white screen. |
 | Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | On `54e9c8ae`, a jump cleared the first gap and the run reached 180 m. Retry, pause, Resume and Exit worked. Local Scores retained the run and earlier 104 m scores, and Back worked. |
 | Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On `e7db5a0a`, four towers were placed in Grasslands. Pause, fast-forward and Save & Quit worked. Reopening and resuming restored all four towers. Loading took about 45–55 seconds. See the older cache notes below. |
-| Minigore | 7.0 | Movement and firing through sustained combat; restart | Desktop startup: CFURL string conversion rejects the requested character encoding. Gameplay remains unverified. |
+| Minigore | 7.0 | Movement and firing through sustained combat; restart | On `a9fdf85a`, the move and fire controls worked in Dark Forest. The character screen still showed 10 kills after Home and relaunch. |
 | iCopter | 1.4 | Sustained flight, restart and saved high score | Device build cf7c00bf: transitions now complete; short flights render and touch holds/releases work. Collisions return to the title normally. Score 122 survives Home and relaunch. Longer play and frame pacing remain unverified. |
-| Flight Control | 1.9.2 | Draw landing paths through a session; saved score | Desktop startup: missing glRenderbufferStorageMultisampleAPPLE. |
-| Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | Desktop startup: missing NSNetServiceBrowser. |
-| Trism | 1.4 | Complete a puzzle session and retain progress | On `a182cfec`, Infinism opened and Start Game displayed the board. Dragging a tile stopped execution at `CGContextBeginPath`. |
+| Flight Control | 1.9.2 | Draw landing paths through a session; saved score | On `a9fdf85a`, startup stopped while reading the file owner name. |
+| Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | On `a9fdf85a`, opening the app stopped at `NSNetServiceBrowser`. |
+| Trism | 1.4 | Complete a puzzle session and retain progress | On `a9fdf85a`, Infinism resumed at 90 points. A swipe reached 100. After relaunch, another swipe at 90° reached 140. Home and Continue restored the board and score. |
 | Aqua Forest | 1.1.3 | Draw and interact with a physics scene; complete a level | Device build b6082ad3: category and level menus work; touch-tutorial scenes respond to swipes, and a drawing tutorial displays water drawn with a sustained stroke. The material picker opens but clips some labels. Level completion, saved progress, sustained frame pacing and audio remain unverified. |
 | Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | On `ffc80772`, a saved mission resumed. The tilt pad lifted the helicopter, moved it right and turned it left. The fire button highlighted and pause opened. A complete mission remains unverified. |
-| SPACE DEADBEEF | 1.01 | Sustained gameplay, firing, pause/resume and restart | Desktop startup: no crash during 25 seconds; functionality unverified. |
+| SPACE DEADBEEF | 1.01 | Sustained gameplay, firing, pause/resume and restart | On `a9fdf85a`, Game Start opened the first stage at 90°. A memory error stopped play within nine seconds, including a run with no further input. |
 | Trace | 1.3 | Draw paths, complete a stage and retain progress | On `e7db5a0a`, drawing, moving and jumping completed World 1 level 3 and opened level 4. On `23a5d292`, the level 1 time survived relaunch and reinstall. |
 
 ## Additional iPhone tests
 
 | App | Version | Observed result |
 | --- | --- | --- |
-| Angry Birds | 1.0 | On build b0714bec, the offline profile retained a score of 29,870 through an in-place update. A drag and release completed level 1 with 31,080. The new high score, two stars and unlocked level 3 survived Home and relaunch. Initial loading still takes tens of seconds. |
+| Angry Birds | 1.0 | On `b0714bec`, level 1 reached 31,080. On `e6e719ea` the high score, two stars and unlocked level 3 remained. Two shots at 90° completed the level again with 19,160. Initial loading still takes tens of seconds. |
 | Super Monkey Ball Lite | 1.0 | On `a182cfec`, the optional tilt pad at 25° held the calibration target for five seconds. Forward movement advanced the tutorial to the right-turn instruction. Completing a stage and physical tilt remain unverified. |
 | Beer Pong U | 1.2 | On `ffc80772`, menu taps worked at all four screen angles. In Time Attack the rotated tilt pad charged and released a Lob. Reset Rotation worked during pause, but the game clock advanced on resume. Scoring remains unverified. |
-| Doodle Jump | 1.0 | On `a182cfec`, steering with the tilt pad reached 1,266 points. Pause and Resume worked. |
+| Doodle Jump | 1.0 | On `a182cfec`, tilt steering reached 1,266. On `e6e719ea`, a rotated run reached 511, then resumed after Reset Rotation and reached 912. |
 | Fruit Ninja | 1.0 | On `e7db5a0a`, swipe input cut fruit and improved the best score from 36 to 40. Retry and pause worked. |
 | Pocket God | 1.0 | On `e7db5a0a`, the add button created two characters and dragging moved a character. |
-| Tetris | 1.0.55 | On `e7db5a0a`, Marathon level 1 responded to swipes, scored 74 points and resumed after pause. Startup took about 100 seconds. |
+| Tetris | 1.0.55 | On `e6e719ea`, Marathon reopened at 74 points. Moving and dropping pieces at 90° reached 111. Pause, Reset Rotation and Resume worked. Startup took about 100 seconds. |
 | Geekbench | 2.2.8 | On `54e9c8ae`, the offline benchmark completed in about 15 minutes. Results scrolled and Back returned to the start. Nothing was uploaded. |
 | Battleship | 1.0.6 | On `ffc80772`, the keyboard accepted a name and Classic opened. A ship dragged to the selected squares after a quarter turn. After Reset Rotation, a shot at E5 landed on E5, the opponent took its turn and the menu reopened. Loading to name entry took about 105 seconds. |
 | Bowmaster | 1.0 | On `ffc80772`, Play opened the first stage. Targets moved and pause and resume worked. Several effects and counters rendered as colored blocks. Scoring remains unverified. |
-| MONOPOLY | 1.1.13 | On `ffc80772`, startup progressed past the segmented control and stopped at `setEnabled:` on a label. |
-| Plants vs. Zombies | 1.0 | On `ffc80772`, startup advanced past audio notifications and stopped at `OSSpinLockTry`. |
+| MONOPOLY | 1.1.13 | On `a9fdf85a`, the title animation ran, but no playable menu appeared within three minutes. |
+| Plants vs. Zombies | 1.0 | On `a9fdf85a`, the spin lock error was gone. The screen stayed black for more than two minutes. Home worked. |
 
 ## Earlier runtime investigations
 

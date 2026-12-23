@@ -368,6 +368,16 @@ fn startup_orientation(
         .unwrap_or(Portrait)
 }
 
+// Some early games rely on the timing of small allocation clearing in
+// the original runtime. Keep this choice local to one guest environment.
+fn clear_small_blocks_on_allocation(identifier: &str, name: Option<&str>, display: &str) -> bool {
+    identifier.starts_with("com.ea.spore")
+        || identifier.starts_with("com.capybaragames.CritterCrunch")
+        || identifier.starts_with("com.go.starwave.CritterCrunch")
+        // This is a template identifier shared by unrelated apps.
+        || (identifier == "MyFirstBundleIdentifier" && name == Some("psh") && display == "S.deadbeef")
+}
+
 impl Environment {
     /// Loads the binary and sets up the emulator.
     pub fn new(
@@ -464,23 +474,11 @@ impl Environment {
 
         let mut mem = mem::Mem::new();
 
-        let is_spore = bundle.bundle_identifier().starts_with("com.ea.spore");
-        let is_critter_crunch = bundle
-            .bundle_identifier()
-            .starts_with("com.capybaragames.CritterCrunch")
-            || bundle
-                .bundle_identifier()
-                .starts_with("com.go.starwave.CritterCrunch");
-        // We always reset this flag depending on which game is launched.
-        mem.zero_memory_on_free = !is_spore && !is_critter_crunch;
-        if is_spore {
-            log!("Applying game-specific hack for Spore Origins: zeroing memory on alloc instead of free.");
-        }
-        if is_critter_crunch {
-            // Without this hack, every time a critter 'explodes',
-            // the game crashes with a null page access error.
-            log!("Applying game-specific hack for Critter Crunch: zeroing memory on alloc instead of free.");
-        }
+        mem.zero_memory_on_free = !clear_small_blocks_on_allocation(
+            bundle.bundle_identifier(),
+            bundle.canonical_bundle_name(),
+            bundle.display_name(),
+        );
         let executable = mach_o::MachO::load_from_file(
             bundle.executable_path(),
             &fs,
@@ -2043,6 +2041,19 @@ impl Drop for Environment {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::{exit_guest, EnvironmentInstance, GuestExit};
+
+    #[test]
+    fn heap_compatibility_does_not_match_other_template_apps() {
+        use super::clear_small_blocks_on_allocation as matches;
+        assert!(matches("com.ea.spore.ios", None, "Spore"));
+        assert!(matches("com.capybaragames.CritterCrunch", None, ""));
+        assert!(matches("com.go.starwave.CritterCrunch", None, ""));
+        let generic = "MyFirstBundleIdentifier";
+        assert!(matches(generic, Some("psh"), "S.deadbeef"));
+        assert!(!matches(generic, Some("psh"), "Other"));
+        assert!(!matches(generic, None, "S.deadbeef"));
+        assert!(!matches("test.game", Some("psh"), "S.deadbeef"));
+    }
 
     #[test]
     fn instance_claim_is_exclusive_and_released_on_unwind() {

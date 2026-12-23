@@ -93,8 +93,9 @@ choose **Rotate Screen** to turn the picture clockwise by 90°. Repeat to turn
 it again or choose **Reset Rotation**. The controls stay upright. The adjustment
 lasts until you close the app.
 
-While typing, the guest fits above the docked keyboard. **Home** and the
-sliders move to the navigation bar so you can rotate with a text field open.
+The **Home** and **Controls** buttons share a dock beside or below the app.
+The dock adapts to the window size and tilt pad. While typing, the app
+and controls fit above a docked keyboard.
 
 Games that request the accelerometer use device motion by default. For a
 touch alternative, choose **Show Tilt Pad**. Drag to steer, then release to
