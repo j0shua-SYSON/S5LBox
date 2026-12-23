@@ -7,7 +7,7 @@
 //! The editable More controller and animated rearrangement are not emulated.
 use super::{ui_navigation_controller, UIViewControllerHostObject};
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::{ns_array, ns_string::get_static_str, NSUInteger};
+use crate::frameworks::foundation::{ns_array, ns_string::get_static_str, NSInteger, NSUInteger};
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes, release,
     retain, Class, ClassExports, NSZonePtr,
@@ -222,8 +222,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         list = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIChildViewControllers"))];
     }
     () = msg![env; this setViewControllers:list];
-    let index: NSUInteger = msg![env; coder decodeIntegerForKey:(get_static_str(env, "UISelectedIndex"))];
-    () = msg![env; this setSelectedIndex:index];
+    let index: NSInteger = msg![env; coder decodeIntegerForKey:(get_static_str(env, "UISelectedIndex"))];
+    if let Ok(index) = NSUInteger::try_from(index) {
+        () = msg![env; this setSelectedIndex:index];
+    }
     this
 }
 - (())loadView {

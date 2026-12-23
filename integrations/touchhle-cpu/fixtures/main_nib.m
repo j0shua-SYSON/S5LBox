@@ -58,15 +58,20 @@ static unsigned releasedTokens;
 - (id)initWithCoder:(id)coder { (void)coder; return [super init]; }
 - (void)dealloc { releasedTokens++; [super dealloc]; }
 @end
-@interface MainNibDelegate : NSObject { UIWindow *_window; }
+@interface UITabBarController : UIViewController
+- (unsigned)selectedIndex;
+@end
+@interface MainNibDelegate : NSObject { UIWindow *_window; UITabBarController *_tabs; }
 - (void)setWindow:(UIWindow *)window;
+- (void)setTabs:(UITabBarController *)tabs;
 @end
 @implementation MainNibDelegate
 - (id)initWithCoder:(id)coder { (void)coder; return [super init]; }
 - (void)setWindow:(UIWindow *)window { _window=window; }
+- (void)setTabs:(UITabBarController *)tabs { _tabs=tabs; }
 - (void)applicationDidFinishLaunching:(id)application {
     (void)application;
-    loadErrors += loadCount!=1;
+    loadErrors += loadCount!=1 || [_tabs selectedIndex]!=1;
     [_window setTag:123];
     id pool=[[NSAutoreleasePool alloc] init];
     id nib=[UINib nibWithNibName:@"Secondary" bundle:0];
