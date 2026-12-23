@@ -244,7 +244,10 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 @implementation HLERunViewController {
     HLEDisplayView *_display;
     UILabel *_status;
-    UIButton *_home,*_controls,*_tryNative;
+    UIButton *_home,*_controls;
+    UIScrollView *_failureView;
+    UIStackView *_failureStack;
+    NSString *_failureDetails;
     UIView *_dock,*_divider;
     UIActivityIndicatorView *_spinner;
     CADisplayLink *_link;
@@ -260,6 +263,15 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     const s5lbox_hle_control *_control;
     BOOL _paused,_closing,_forceAvailable,_finished,_inactive,_wantsTextInput;
     BOOL _wantsIdleTimerDisabled,_holdsIdleTimer,_previousIdleTimerDisabled;
+}
+- (void)configureHomeButton {
+    _home.tintColor=nil;
+    _home.accessibilityLabel=@"Home";
+    _home.accessibilityHint=@"Close the app and return to the launcher.";
+    [_home setImage:[UIImage systemImageNamed:@"house.fill"] forState:UIControlStateNormal];
+}
+- (NSString *)rotationKey {
+    return [NSString stringWithFormat:@"TouchHLERotation-%@/%@",self.instanceID,self.appIdentifier];
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
@@ -285,9 +297,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _dock.tintColor=UIColor.whiteColor;
     _divider=[UIView new]; _divider.backgroundColor=[UIColor colorWithWhite:1 alpha:0.18];
     _home=[UIButton buttonWithType:UIButtonTypeSystem];
-    _home.accessibilityLabel=@"Home";
-    _home.accessibilityHint=@"Close the app and return to the launcher.";
-    [_home setImage:[UIImage systemImageNamed:@"house.fill"] forState:UIControlStateNormal];
+    [self configureHomeButton];
     [_home addTarget:self action:@selector(home) forControlEvents:UIControlEventTouchUpInside];
     _controls=[UIButton buttonWithType:UIButtonTypeSystem];
     [_controls setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
@@ -299,15 +309,13 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         [_dock addSubview:button];
     }
     [_dock addSubview:_divider];
-    _tryNative=[UIButton buttonWithType:UIButtonTypeSystem];
-    [_tryNative setTitle:@"Try iPhone OS" forState:UIControlStateNormal];
-    _tryNative.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-    _tryNative.titleLabel.adjustsFontForContentSizeCategory=YES; _tryNative.hidden=YES;
-    [_tryNative addTarget:self action:@selector(tryNative) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *view in @[_display,_status,_spinner,_dock,_tryNative]) [self.view addSubview:view];
+    for (UIView *view in @[_display,_status,_spinner,_dock]) [self.view addSubview:view];
     // Keep one framebuffer large enough for either orientation. Only the
     // active 320 x 480 or 480 x 320 viewport is read back on each frame.
     _surface=[[VMTouchHLESurface alloc] initWithWidth:480 height:480]; _display.surface=_surface;
+    NSInteger saved=[NSUserDefaults.standardUserDefaults integerForKey:self.rotationKey];
+    _displayTurns=(saved>0 && saved<4)?(NSUInteger)saved:0;
+    [_surface setDisplayQuarterTurns:_displayTurns];
     __weak HLERunViewController *weakSelf=self;
     _surface.textInputChanged=^(BOOL enabled) {
         HLERunViewController *owner=weakSelf;
@@ -397,11 +405,16 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _status.clipsToBounds=YES;
     _status.frame=labelRect;
     _spinner.center=CGPointMake(CGRectGetMidX(displayRect),CGRectGetMidY(displayRect)-38);
-    if (_finished) {
-        CGRect content=CGRectInset(layout.content,16,12);
-        _tryNative.frame=CGRectMake(content.origin.x,CGRectGetMaxY(content)-48,content.size.width,48);
-        if (!_tryNative.hidden) content.size.height=MAX(0,content.size.height-52);
-        _status.frame=content;
+    if (_failureView) {
+        CGRect content=layout.content;
+        _failureView.frame=content;
+        CGFloat w=MIN(380,MAX(1,content.size.width-40));
+        CGSize fit=[_failureStack systemLayoutSizeFittingSize:CGSizeMake(w,0)
+            withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        CGFloat h=ceil(fit.height);
+        CGFloat y=MAX(12,(content.size.height-h)/2);
+        _failureStack.frame=CGRectMake((content.size.width-w)/2,y,w,h);
+        _failureView.contentSize=CGSizeMake(content.size.width,h+2*y);
     }
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
@@ -420,6 +433,8 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _display.inputEnabled=NO;
     [_tiltPad centerTilt];
     _displayTurns=turns%4;
+    if (_displayTurns) [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)_displayTurns forKey:self.rotationKey];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:self.rotationKey];
     [_surface setDisplayQuarterTurns:_displayTurns];
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
@@ -472,11 +487,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
                 [self updateMotionState];
                 if (!error && (self->_closing || result==S5LBOX_HLE_OK)) [self dismissViewControllerAnimated:YES completion:nil];
                 else {
-                    self->_status.text=[@"Could not open with touchHLE.\n\n" stringByAppendingString:
-                        message.length>350?[message substringToIndex:350]:message];
-                    self->_status.hidden=NO; self->_status.textColor=UIColor.labelColor; self->_display.hidden=YES;
-                    self->_tryNative.hidden=self.offline; self->_controls.hidden=YES;
-                    [self.view setNeedsLayout];
+                    [self showFailure:message result:result error:error];
                 }
             });
         }
@@ -589,6 +600,65 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
         owner->_status.text=@"Still closing…\nTap × to force close. Unsaved changes may be lost.";
         [owner.view setNeedsLayout];
     });
+}
+- (void)showFailure:(NSString *)details result:(int)result error:(NSError *)error {
+    _failureDetails=details.length?[details copy]:@"No additional details are available.";
+    _display.hidden=_status.hidden=YES;
+    _forceAvailable=NO;
+    [self configureHomeButton];
+
+    NSString *name=self.title.length?self.title:@"The app";
+    UILabel *heading=[UILabel new], *reason=[UILabel new];
+    heading.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    heading.accessibilityTraits|=UIAccessibilityTraitHeader;
+    heading.text=_frameAspect>0?[name stringByAppendingString:@" stopped"]:
+        [@"Couldn’t open " stringByAppendingString:name];
+    reason.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    reason.textColor=UIColor.secondaryLabelColor;
+    if (error && details.length && details.length<=160) {
+        reason.text=details;
+    } else if (result==S5LBOX_HLE_BUSY) {
+        reason.text=@"Another app is running. Close it and try again.";
+    } else if ([_failureDetails localizedCaseInsensitiveContainsString:@"unimplemented"] ||
+               [_failureDetails localizedCaseInsensitiveContainsString:@"not yet implemented"]) {
+        reason.text=@"This app uses a feature touchHLE doesn’t support yet.";
+    } else if (error) {
+        reason.text=@"There was a problem accessing the app’s files.";
+    } else {
+        reason.text=@"touchHLE encountered an unexpected error.";
+    }
+    for (UILabel *label in @[heading,reason]) {
+        label.adjustsFontForContentSizeCategory=YES;
+        label.textAlignment=NSTextAlignmentCenter;
+        label.numberOfLines=0;
+    }
+    _failureStack=[[UIStackView alloc] initWithArrangedSubviews:@[heading,reason]];
+    _failureStack.axis=UILayoutConstraintAxisVertical;
+    _failureStack.spacing=10;
+    [_failureStack setCustomSpacing:16 afterView:reason];
+    if (!self.offline) [self addFailureAction:@"Try iPhone OS" selector:@selector(tryNative) style:UIFontTextStyleHeadline];
+    [self addFailureAction:@"Show Details" selector:@selector(showDetails) style:UIFontTextStyleBody];
+    _failureView=[UIScrollView new];
+    _failureView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+    [_failureView addSubview:_failureStack];
+    [self.view addSubview:_failureView];
+    [self.view setNeedsLayout];
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,heading);
+}
+- (void)addFailureAction:(NSString *)title selector:(SEL)selector style:(UIFontTextStyle)style {
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font=[UIFont preferredFontForTextStyle:style];
+    button.titleLabel.adjustsFontForContentSizeCategory=YES;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+    [button addTarget:self action:selector forControlEvents:UIControlEventTouchUpInside];
+    [_failureStack addArrangedSubview:button];
+}
+- (void)showDetails {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Details"
+        message:_failureDetails preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)tryNative {
     if (!_finished) return;

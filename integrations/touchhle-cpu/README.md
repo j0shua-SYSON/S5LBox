@@ -78,7 +78,8 @@ continue to open in iPhone OS. **Use iPhone OS** restores the native choice.
 If support is missing when an app is selected, setup waits for the guest to
 reconnect and applies that choice automatically.
 Home closes the interpreted app and returns to the guest; a failed launch
-offers **Try iPhone OS** without restarting the host app.
+offers **Try iPhone OS** when the guest is running. On failure, choose
+**Show Details** for the underlying error.
 
 In the live-guest path, app binaries, resources, documents and preferences use
 the running guest's file service. Installation and
@@ -90,8 +91,8 @@ executable-memory allocation is introduced by the interpreter.
 Turn the phone to change orientation. UIKit apps can accept or decline the
 change. For a fixed-orientation app, open **Controls** (the sliders icon) and
 choose **Rotate Screen** to turn the picture clockwise by 90°. Repeat to turn
-it again or choose **Reset Rotation**. The controls stay upright. The adjustment
-lasts until you close the app.
+it again or choose **Reset Rotation**. The controls stay upright. S5LBox remembers the
+manual rotation for this app on this machine until you reset it.
 
 The **Home** and **Controls** buttons share a dock beside or below the app.
 The dock adapts to the window size and tilt pad. While typing, the app
