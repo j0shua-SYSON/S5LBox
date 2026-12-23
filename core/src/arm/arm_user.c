@@ -160,8 +160,9 @@ int32_t arm_user_run(arm_user_cpu_t *u, const arm_user_memory_t *memory,
         else if (status != ARM_OK || (u->cpu.cpsr & ARM_CPSR_MODE_MASK) != ARM_MODE_USR)
             result = ARM_USER_UNDEFINED;
         if (result != ARM_USER_BUDGET) {
-            /* No guest exception handler exists. Preserve the fault address
-             * rather than allowing an exception vector to become app code. */
+            /* A data abort or undefined instruction can switch register banks.
+             * Restore the user SP and LR before exposing the stopped context. */
+            arm_set_mode(&u->cpu, ARM_MODE_USR);
             u->cpu.r[15] = pc;
             arm_user_set_cpsr(u, cpsr);
             break;

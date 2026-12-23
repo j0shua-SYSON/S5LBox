@@ -102,9 +102,18 @@ static void faults_and_memory(arm_user_cpu_t *cpu) {
     CHECK(arm_user_regs(cpu)[2] == 0x12345678 && ram[8193] == 0x78);
     reset(cpu, false);
     word(4096, 0xe5910000); arm_user_regs(cpu)[1] = 4;
+    arm_user_regs(cpu)[13] = 0x3200; arm_user_regs(cpu)[14] = 0x1701;
     CHECK(arm_user_run(cpu, &memory, NULL, NULL) == ARM_USER_MEMORY_FAULT);
     CHECK(arm_user_regs(cpu)[15] == 4096 && (arm_user_cpsr(cpu) & 0x1f) == 0x10);
+    CHECK(arm_user_regs(cpu)[13] == 0x3200 && arm_user_regs(cpu)[14] == 0x1701);
     CHECK(arm_user_run(cpu, &memory, NULL, NULL) == ARM_USER_MEMORY_FAULT);
+    reset(cpu, true);
+    half(4096, 0x685a); /* ldr r2, [r3, #4] */
+    arm_user_regs(cpu)[13] = 0x3400; arm_user_regs(cpu)[14] = 0x1801;
+    CHECK(arm_user_run(cpu, &memory, NULL, NULL) == ARM_USER_MEMORY_FAULT);
+    arm_user_context_t fault; arm_user_get_context(cpu, &fault);
+    CHECK(fault.r[13] == 0x3400 && fault.r[14] == 0x1801);
+    CHECK(fault.r[15] == 4096 && (fault.cpsr & 0x3f) == 0x30);
     reset(cpu, false); arm_user_regs(cpu)[15] = 0xfffffffcu;
     CHECK(arm_user_run(cpu, &memory, NULL, NULL) == ARM_USER_MEMORY_FAULT);
     reset(cpu, false); arm_user_regs(cpu)[15] = 4097;

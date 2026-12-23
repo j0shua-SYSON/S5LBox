@@ -371,12 +371,10 @@ fn startup_orientation(
 
 // Some early games rely on the timing of small allocation clearing in
 // the original runtime. Keep this choice local to one guest environment.
-fn clear_small_blocks_on_allocation(identifier: &str, name: Option<&str>, display: &str) -> bool {
+fn clear_small_blocks_on_allocation(identifier: &str) -> bool {
     identifier.starts_with("com.ea.spore")
         || identifier.starts_with("com.capybaragames.CritterCrunch")
         || identifier.starts_with("com.go.starwave.CritterCrunch")
-        // This is a template identifier shared by unrelated apps.
-        || (identifier == "MyFirstBundleIdentifier" && name == Some("psh") && display == "S.deadbeef")
 }
 
 impl Environment {
@@ -475,11 +473,7 @@ impl Environment {
 
         let mut mem = mem::Mem::new();
 
-        mem.zero_memory_on_free = !clear_small_blocks_on_allocation(
-            bundle.bundle_identifier(),
-            bundle.canonical_bundle_name(),
-            bundle.display_name(),
-        );
+        mem.zero_memory_on_free = !clear_small_blocks_on_allocation(bundle.bundle_identifier());
         let executable = mach_o::MachO::load_from_file(
             bundle.executable_path(),
             &fs,
@@ -2047,16 +2041,13 @@ mod lifecycle_tests {
     use super::{exit_guest, EnvironmentInstance, GuestExit};
 
     #[test]
-    fn heap_compatibility_does_not_match_other_template_apps() {
+    fn heap_compatibility_is_limited_to_known_identifiers() {
         use super::clear_small_blocks_on_allocation as matches;
-        assert!(matches("com.ea.spore.ios", None, "Spore"));
-        assert!(matches("com.capybaragames.CritterCrunch", None, ""));
-        assert!(matches("com.go.starwave.CritterCrunch", None, ""));
-        let generic = "MyFirstBundleIdentifier";
-        assert!(matches(generic, Some("psh"), "S.deadbeef"));
-        assert!(!matches(generic, Some("psh"), "Other"));
-        assert!(!matches(generic, None, "S.deadbeef"));
-        assert!(!matches("test.game", Some("psh"), "S.deadbeef"));
+        assert!(matches("com.ea.spore.ios"));
+        assert!(matches("com.capybaragames.CritterCrunch"));
+        assert!(matches("com.go.starwave.CritterCrunch"));
+        assert!(!matches("MyFirstBundleIdentifier"));
+        assert!(!matches("test.game"));
     }
 
     #[test]
