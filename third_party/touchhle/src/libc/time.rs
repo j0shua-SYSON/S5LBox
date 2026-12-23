@@ -12,7 +12,7 @@ use crate::libc::stdio::printf::{isspace, isspace_inner};
 use crate::mem::{guest_size_of, ConstPtr, GuestUSize, MutPtr, Ptr, SafeRead};
 use crate::Environment;
 use std::ops::Range;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 #[derive(Default)]
 pub struct State {
@@ -29,22 +29,20 @@ pub struct State {
 pub type time_t = i32;
 
 #[allow(non_camel_case_types)]
-type clock_t = u64;
-
-const CLOCKS_PER_SEC: clock_t = 1000000;
+type clock_t = u32;
 
 fn clock(env: &mut Environment) -> clock_t {
-    Instant::now()
+    // armv6 clock_t is an unsigned long with 1,000,000 ticks per second.
+    crate::host::guest_now()
         .duration_since(env.startup_time)
-        .as_secs()
-        .wrapping_mul(CLOCKS_PER_SEC)
+        .as_micros() as clock_t
 }
 
 fn time(env: &mut Environment, out: MutPtr<time_t>) -> time_t {
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    let time64 = SystemTime::now()
+    let time64 = crate::host::guest_wall_time()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_secs();
@@ -647,7 +645,7 @@ fn gettimeofday(
         return 0; // success
     }
 
-    let time = SystemTime::now()
+    let time = crate::host::guest_wall_time()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap();
 

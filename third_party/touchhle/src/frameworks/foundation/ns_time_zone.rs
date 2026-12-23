@@ -10,7 +10,7 @@ use crate::objc::{
     autorelease, id, msg, nil, objc_classes, release, retain, ClassExports, HostObject, NSZonePtr,
 };
 use crate::Environment;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 #[cfg(target_vendor = "apple")]
 mod apple;
@@ -38,7 +38,7 @@ struct NSTimeZoneHostObject {
 impl HostObject for NSTimeZoneHostObject {}
 
 fn now() -> i64 {
-    SystemTime::now()
+    crate::host::guest_wall_time()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64

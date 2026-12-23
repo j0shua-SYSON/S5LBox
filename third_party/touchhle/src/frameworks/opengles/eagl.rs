@@ -444,11 +444,11 @@ fn limit_framerate(next_frame_due: &mut Option<Instant>, options: &Options) -> O
 
     let &mut Some(current_frame_due) = next_frame_due else {
         // First frame presented: no delay yet.
-        *next_frame_due = Some(Instant::now() + interval_rust);
+        *next_frame_due = Some(crate::host::guest_now() + interval_rust);
         return None;
     };
 
-    let now = Instant::now();
+    let now = crate::host::guest_now();
     *next_frame_due = if now > current_frame_due + interval_rust {
         // Too much slop has accumulated. Make the next frame wait for the next
         // interval.

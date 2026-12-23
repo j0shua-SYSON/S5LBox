@@ -10,7 +10,6 @@ use crate::frameworks::foundation::ns_string;
 use crate::libc::mach::host::PHYSICAL_MEMORY;
 use crate::objc::{id, msg, msg_class, objc_classes, ClassExports};
 use crate::Environment;
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct State {
@@ -47,7 +46,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (NSTimeInterval)systemUptime {
     assert_process_info_singleton(env, this); // TODO
-    Instant::now().duration_since(env.startup_time).as_secs_f64()
+    crate::host::guest_now().duration_since(env.startup_time).as_secs_f64()
 }
 
 - (u64)physicalMemory {

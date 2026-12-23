@@ -8,14 +8,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
+
+mod clock;
+use clock::GuestClock;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct ControlState {
     keyboard: KeyboardTraits,
-    paused: bool,
+    clock: GuestClock,
     stopped: bool,
     // Guarded by the same mutex as pause/stop. Removal precedes destruction,
     // so a concurrent host pause can never use a freed OpenAL device.
@@ -24,7 +27,10 @@ struct ControlState {
 impl ControlState {
     fn update_audio(&self) {
         for &device in &self.audio_devices {
-            crate::audio::openal::set_device_paused(device as *mut _, self.paused || self.stopped);
+            crate::audio::openal::set_device_paused(
+                device as *mut _,
+                self.clock.paused() || self.stopped,
+            );
         }
     }
 }
@@ -46,7 +52,11 @@ pub struct KeyboardTraits {
 
 pub(crate) fn set_keyboard_traits(traits: KeyboardTraits) {
     if let Some(control) = control() {
-        control.state.lock().unwrap_or_else(|e| e.into_inner()).keyboard = traits;
+        control
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keyboard = traits;
     }
 }
 
@@ -86,13 +96,39 @@ fn control() -> Option<Arc<Control>> {
     SESSION.with(|session| session.borrow().as_ref().map(|s| Arc::clone(&s.control)))
 }
 
+// Sample under the same lock as the host's pause/resume transition so a
+// racing read cannot observe a later time and then go backwards.
+fn read_clock<T>(read: impl FnOnce(&GuestClock) -> T) -> T {
+    SESSION.with(|slot| {
+        let session = slot.borrow();
+        if let Some(session) = session.as_ref() {
+            let state = session
+                .control
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            read(&state.clock)
+        } else {
+            read(&GuestClock::default())
+        }
+    })
+}
+
+pub(crate) fn guest_now() -> Instant {
+    read_clock(|clock| clock.monotonic(Instant::now()))
+}
+
+pub(crate) fn guest_wall_time() -> SystemTime {
+    read_clock(|clock| clock.wall(SystemTime::now()))
+}
+
 pub(crate) fn register_audio_device(device: *mut std::ffi::c_void) {
     if let Some(control) = control() {
         let mut state = control.state.lock().unwrap_or_else(|e| e.into_inner());
         state.audio_devices.insert(device as usize);
         // A device opened while paused must not start when its first context
         // or source is created later.
-        if state.paused || state.stopped {
+        if state.clock.paused() || state.stopped {
             crate::audio::openal::set_device_paused(device, true);
         }
     }
@@ -108,7 +144,7 @@ pub(crate) fn unregister_audio_device(device: *mut std::ffi::c_void) -> bool {
 pub(crate) fn poll_control() {
     if let Some(control) = control() {
         let mut state = control.state.lock().unwrap();
-        while state.paused && !state.stopped {
+        while state.clock.paused() && !state.stopped {
             state = control.wake.wait(state).unwrap();
         }
         if state.stopped {
@@ -125,7 +161,7 @@ pub(crate) fn sleep(duration: Duration) {
         drop(
             control
                 .wake
-                .wait_timeout_while(state, duration, |s| !s.stopped && !s.paused)
+                .wait_timeout_while(state, duration, |s| !s.stopped && !s.clock.paused())
                 .unwrap(),
         );
         poll_control();
@@ -466,7 +502,11 @@ pub unsafe extern "C" fn s5lbox_hle_control_keyboard(control: *const Control) ->
     let Some(control) = (unsafe { control.as_ref() }) else {
         return KeyboardTraits::default();
     };
-    control.state.lock().unwrap_or_else(|e| e.into_inner()).keyboard
+    control
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keyboard
 }
 
 #[no_mangle]
@@ -488,10 +528,22 @@ pub unsafe extern "C" fn s5lbox_hle_control_stop(control: *const Control) {
 
 #[no_mangle]
 pub unsafe extern "C" fn s5lbox_hle_control_pause(control: *const Control, paused: bool) {
+    unsafe { s5lbox_hle_control_set_activity(control, paused, false) };
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s5lbox_hle_control_set_activity(
+    control: *const Control,
+    paused: bool,
+    inactive: bool,
+) {
     if let Some(control) = unsafe { control.as_ref() } {
         let mut state = control.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.paused != paused {
-            state.paused = paused;
+        let was_paused = state.clock.paused();
+        state
+            .clock
+            .set_activity(paused, inactive, Instant::now(), SystemTime::now());
+        if state.clock.paused() != was_paused {
             state.update_audio();
         }
         control.wake.notify_all();
@@ -623,8 +675,10 @@ mod resource_tests {
                 .unwrap();
             }
             let paused = offset(source);
+            let frozen = (guest_now(), guest_wall_time());
             std::thread::sleep(Duration::from_millis(60));
             assert_eq!(offset(source), paused, "Paused playback advanced");
+            assert_eq!((guest_now(), guest_wall_time()), frozen);
             if iteration == 1 {
                 assert_eq!(paused, 0, "A new device bypassed pause");
             }
@@ -632,6 +686,7 @@ mod resource_tests {
                 s5lbox_hle_control_pause(Arc::as_ptr(&control), false);
             }
             wait_for_audio(source, paused);
+            assert!(guest_now() > frozen.0 && guest_wall_time() > frozen.1);
             if iteration == 0 {
                 unsafe {
                     s5lbox_hle_control_pause(Arc::as_ptr(&control), true);

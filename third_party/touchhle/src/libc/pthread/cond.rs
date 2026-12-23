@@ -26,8 +26,10 @@ pub enum CondDeadline {
 impl CondDeadline {
     pub fn remaining(self) -> Duration {
         match self {
-            Self::Absolute(time) => time.duration_since(SystemTime::now()).unwrap_or_default(),
-            Self::Relative(time) => time.saturating_duration_since(Instant::now()),
+            Self::Absolute(time) => time
+                .duration_since(crate::host::guest_wall_time())
+                .unwrap_or_default(),
+            Self::Relative(time) => time.saturating_duration_since(crate::host::guest_now()),
         }
     }
 }
@@ -167,7 +169,7 @@ fn pthread_cond_timedwait_relative_np(
 ) -> i32 {
     let deadline = match read_timeout(env, relative_time)
         .ok()
-        .and_then(|time| Instant::now().checked_add(time))
+        .and_then(|time| crate::host::guest_now().checked_add(time))
     {
         Some(time) => CondDeadline::Relative(time),
         None => return EINVAL,

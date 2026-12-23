@@ -361,8 +361,19 @@ static unsigned formatterZonesReleased;
 - (id)abbreviation { return @"Fixture"; }
 - (void)dealloc { formatterZonesReleased++; [super dealloc]; }
 @end
+extern unsigned long long mach_absolute_time(void);
+extern double CACurrentMediaTime(void);
 static unsigned calendar_smoke(void) {
     unsigned failures=0;
+    // The interpreter exposes nanosecond Mach ticks, microsecond clock_t
+    // ticks and media time in seconds on the same monotonic timeline.
+    unsigned long long machBefore=mach_absolute_time();
+    clock_t ticks=clock();
+    double media=CACurrentMediaTime();
+    unsigned long long machAfter=mach_absolute_time();
+    failures += sizeof(ticks)!=4 || CLOCKS_PER_SEC!=1000000;
+    failures += ticks<machBefore/1000 || ticks>machAfter/1000;
+    failures += media<(double)machBefore/1.0e9 || media>(double)machAfter/1.0e9;
     id pool=[[NSAutoreleasePool alloc] init];
     id reference=[NSDate dateWithTimeIntervalSinceReferenceDate:0];
     id system=CFTimeZoneCopySystem();

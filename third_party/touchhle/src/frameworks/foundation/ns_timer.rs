@@ -60,7 +60,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         selector,
         user_info,
         repeats,
-        due_by: Some(Instant::now().checked_add(rust_interval).unwrap()),
+        due_by: Some(crate::host::guest_now().checked_add(rust_interval).unwrap()),
         run_loop: nil,
         is_running_callback: false
     });
@@ -201,7 +201,7 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
     // run loop it might still be run.
     let due_by = due_by?;
 
-    let now = Instant::now();
+    let now = crate::host::guest_now();
 
     if due_by > now {
         return Some(due_by);

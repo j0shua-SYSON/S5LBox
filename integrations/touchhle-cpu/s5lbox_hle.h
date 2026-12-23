@@ -99,7 +99,11 @@ typedef struct {
 s5lbox_hle_keyboard_traits s5lbox_hle_control_keyboard(const s5lbox_hle_control *);
 void s5lbox_hle_control_release(const s5lbox_hle_control *);
 void s5lbox_hle_control_stop(const s5lbox_hle_control *);
+/* Explicit pause freezes app time. When inactive alone, calendar time keeps
+ * advancing. Both suspend the interpreter and audio. The two-argument API is
+ * shorthand for set_activity(control, paused, false). */
 void s5lbox_hle_control_pause(const s5lbox_hle_control *, bool);
+void s5lbox_hle_control_set_activity(const s5lbox_hle_control *, bool paused, bool inactive);
 #ifdef __cplusplus
 }
 #endif

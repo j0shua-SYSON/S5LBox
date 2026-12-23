@@ -170,7 +170,7 @@ impl std::fmt::Display for ThreadBlock {
         match self {
             ThreadBlock::NotBlocked => write!(f, "Running"),
             ThreadBlock::Sleeping(wake_time) => {
-                let remaining = wake_time.checked_duration_since(Instant::now());
+                let remaining = wake_time.checked_duration_since(crate::host::guest_now());
                 match remaining {
                     Some(dur) => write!(f, "Sleeping for {:.3}s", dur.as_secs_f32()),
                     None => write!(f, "Waking"),
@@ -376,7 +376,7 @@ impl Environment {
         mut options: options::Options,
         app_args: Vec<String>,
     ) -> Result<Environment, String> {
-        let startup_time = Instant::now();
+        let startup_time = crate::host::guest_now();
 
         // Enforces the one (real) Environment limit. See `with_yielder` for
         // why this is needed.
@@ -773,7 +773,7 @@ impl Environment {
         let bundle = bundle::Bundle::new_fake_bundle();
         let fs = fs::Fs::new_fake_fs();
 
-        let startup_time = Instant::now();
+        let startup_time = crate::host::guest_now();
 
         let launch_image = None;
 
@@ -879,7 +879,7 @@ impl Environment {
     /// any real problems, just a null pointer deref.
     unsafe fn new_fake() -> Self {
         Self {
-            startup_time: Instant::now(),
+            startup_time: crate::host::guest_now(),
             bundle: NullableBox::null(),
             fs: NullableBox::null(),
             window: None,
@@ -1171,7 +1171,7 @@ impl Environment {
             self.current_thread,
             duration
         );
-        let until = Instant::now().checked_add(duration).unwrap();
+        let until = crate::host::guest_now().checked_add(duration).unwrap();
         self.yield_thread(ThreadBlock::Sleeping(until));
     }
 
@@ -1360,7 +1360,7 @@ impl Environment {
             match self.threads[0].blocked_by {
                 ThreadBlock::NotBlocked => {}
                 ThreadBlock::Sleeping(until) => {
-                    let duration = until.duration_since(Instant::now());
+                    let duration = until.duration_since(crate::host::guest_now());
                     std::thread::sleep(duration);
                 }
                 _ => {
@@ -1791,7 +1791,7 @@ impl Environment {
                 }
                 match candidate.blocked_by {
                     ThreadBlock::Sleeping(sleeping_until) => {
-                        if sleeping_until <= Instant::now() {
+                        if sleeping_until <= crate::host::guest_now() {
                             log_dbg!("Thread {} finished sleeping.", thread_id);
                             candidate.blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;
@@ -1854,8 +1854,8 @@ impl Environment {
                                 } else {
                                     // Recheck wall-clock deadlines periodically;
                                     // relative waits use the monotonic clock.
-                                    let awakening =
-                                        Instant::now() + remaining.min(Duration::from_millis(50));
+                                    let awakening = crate::host::guest_now()
+                                        + remaining.min(Duration::from_millis(50));
                                     next_awakening = Some(
                                         next_awakening
                                             .map_or(awakening, |other| other.min(awakening)),
@@ -1918,7 +1918,7 @@ impl Environment {
             // All suitable threads are blocked and at least one is asleep.
             // Sleep until one of them wakes up.
             if let Some(next_awakening) = next_awakening {
-                let duration = next_awakening.duration_since(Instant::now());
+                let duration = next_awakening.duration_since(crate::host::guest_now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
                 crate::host::sleep(duration);
                 // Try again, there should be some thread awake now (or

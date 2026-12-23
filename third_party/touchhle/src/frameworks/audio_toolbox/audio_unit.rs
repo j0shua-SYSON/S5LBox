@@ -24,7 +24,6 @@ use crate::frameworks::core_audio_types::{AudioStreamBasicDescription, AudioTime
 use crate::frameworks::core_foundation::cf_run_loop::CFRunLoopGetMain;
 use crate::frameworks::foundation::ns_run_loop;
 use crate::mem::{guest_size_of, ConstPtr, ConstVoidPtr, Mem, MutPtr, MutVoidPtr, SafeRead};
-use std::time::Instant;
 
 mod pcm;
 use pcm::Layout;
@@ -719,7 +718,7 @@ pub fn render_audio_unit(env: &mut Environment, handle: AudioUnit) {
     } else {
         format.sample_rate
     };
-    let now = Instant::now();
+    let now = crate::host::guest_now();
     // Keep Ace Combat Xi within its 2048-frame limit and honor any smaller
     // slice size the application negotiated. Avoid spinning on tiny buffers.
     let limit = state.maximum_frames_per_slice.min(2048);
