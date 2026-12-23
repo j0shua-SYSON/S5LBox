@@ -274,6 +274,7 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (void)appendString:(id)text;
 @end
 @interface NSDictionary : NSObject
+- (unsigned)count;
 + (id)dictionary;
 + (id)dictionaryWithObject:(id)value forKey:(id)key;
 + (id)dictionaryWithObjectsAndKeys:(id)first,...;
@@ -1067,6 +1068,8 @@ extern id const kCAAnimationLinear,kCAAnimationDiscrete;
 + (id)functionWithControlPoints:(float)x1 :(float)y1 :(float)x2 :(float)y2;
 @end
 @interface NSArray : NSObject
+- (void)makeObjectsPerformSelector:(SEL)selector;
+- (void)makeObjectsPerformSelector:(SEL)selector withObject:(id)argument;
 + (id)array;
 + (id)arrayWithObject:(id)object;
 + (id)arrayWithObjects:(const id *)objects count:(unsigned)count;
@@ -1833,6 +1836,8 @@ static unsigned passive_view_smoke(void) {
     return failures;
 }
 @interface NSSet : NSObject
+- (void)makeObjectsPerformSelector:(SEL)selector;
+- (void)makeObjectsPerformSelector:(SEL)selector withObject:(id)argument;
 + (id)setWithObject:(id)object;
 + (id)setWithObjects:(id)first,...;
 + (id)setWithSet:(id)objects;
@@ -4350,6 +4355,20 @@ static void on_reach(id reach,unsigned flags,void *info) {
 }
 static unsigned bridge_smoke(void) {
     unsigned failures=0;
+    // A nil first variadic object must not consume a key or invent a nil entry.
+    NSDictionary *empty=[NSDictionary dictionaryWithObjectsAndKeys:0];
+    failures += [empty count]!=0 || [[NSDictionary dictionaryWithObjectsAndKeys:0,@"ignored",0] count]!=0;
+    NSMutableArray *nested=[[NSArray arrayWithObject:@"initial"] mutableCopy];
+    NSArray *batch=[NSArray arrayWithObject:nested];
+    [batch makeObjectsPerformSelector:@selector(removeAllObjects)];
+    failures += [nested count]!=0;
+    [batch makeObjectsPerformSelector:@selector(addObject:) withObject:@"next"];
+    failures += [nested count]!=1 || ![[nested objectAtIndex:0] isEqualToString:@"next"];
+    NSSet *group=[NSSet setWithObject:nested];
+    [group makeObjectsPerformSelector:@selector(removeAllObjects)];
+    [group makeObjectsPerformSelector:@selector(addObject:) withObject:@"final"];
+    failures += [nested count]!=1 || ![[nested objectAtIndex:0] isEqualToString:@"final"];
+    [nested release];
     NSMutableString *text=[@"AaABa" mutableCopy];
     CALayer *layer=[[CALayer alloc] init];
     failures += [layer contentsCenter].size.width!=1 || [layer contentsRect].size.height!=1;

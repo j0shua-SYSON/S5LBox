@@ -12,7 +12,7 @@ use super::NSUInteger;
 use crate::environment::Environment;
 use crate::mem::{ConstPtr, MutPtr};
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, retain, ClassExports, HostObject, NSZonePtr,
+    autorelease, id, msg, msg_class, nil, objc_classes, retain, ClassExports, HostObject, NSZonePtr, SEL,
 };
 
 // All three concrete sets use the same dictionary. Values are NSNull for
@@ -69,6 +69,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 (env, this, _cmd);
 
 @implementation NSSet: NSObject
+
+- (())makeObjectsPerformSelector:(SEL)sel {
+    let objects: id = msg![env; this allObjects];
+    () = msg![env; objects makeObjectsPerformSelector:sel];
+}
+- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
+    let objects: id = msg![env; this allObjects];
+    () = msg![env; objects makeObjectsPerformSelector:sel withObject:arg];
+}
 
 + (id)allocWithZone:(NSZonePtr)zone {
     msg_class![env; _touchHLE_NSSet allocWithZone:zone]

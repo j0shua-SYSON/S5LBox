@@ -108,6 +108,21 @@ fn callback_index(env: &mut Environment, array: id, value: id) -> NSUInteger {
     NSNotFound as NSUInteger
 }
 
+fn perform_on_objects(env: &mut Environment, array: id, sel: SEL, argument: Option<id>) {
+    // A selector can mutate the receiver or release its last reference.
+    let snapshot: id = msg![env; array copy];
+    let count: NSUInteger = msg![env; snapshot count];
+    for index in 0..count {
+        let object: id = msg![env; snapshot objectAtIndex:index];
+        let _: id = if let Some(arg) = argument {
+            msg![env; object performSelector:sel withObject:arg]
+        } else {
+            msg![env; object performSelector:sel]
+        };
+    }
+    release(env, snapshot);
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -118,6 +133,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 // We can pick whichever subclass we want for the various alloc methods.
 // For the time being, that will always be _touchHLE_NSArray.
 @implementation NSArray: NSObject
+
+- (())makeObjectsPerformSelector:(SEL)sel {
+    perform_on_objects(env, this, sel, None);
+}
+- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
+    perform_on_objects(env, this, sel, Some(arg));
+}
 
 + (id)allocWithZone:(NSZonePtr)zone {
     // NSArray might be subclassed by something which needs allocWithZone:
@@ -649,14 +671,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     env.objc.dealloc_object(this, &mut env.mem)
-}
-
-- (())makeObjectsPerformSelector:(SEL)sel {
-    let count: NSUInteger = msg![env; this count];
-    for idx in 0..count {
-        let obj: id = msg![env; this objectAtIndex:idx];
-        let _: id = msg![env; obj performSelector:sel];
-    }
 }
 
 - (id)objectEnumerator { // NSEnumerator*
