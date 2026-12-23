@@ -12,7 +12,6 @@ use super::cg_affine_transform::{CGAffineTransform, CGAffineTransformIdentity};
 use super::cg_bitmap_context::{
     CGBitmapContextDrawer, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
 };
-use super::cg_color::{self, CGColorRef};
 use super::cg_context::{CGContextHostObject, CGContextRef};
 use super::{CGPoint, CGRect};
 use crate::dyld::{export_c_func, FunctionExports};
@@ -386,15 +385,6 @@ fn CGContextSetLineJoin(env: &mut Environment, c: CGContextRef, join: i32) {
         };
     }
 }
-fn CGContextSetStrokeColorWithColor(env: &mut Environment, c: CGContextRef, color: CGColorRef) {
-    if !c.is_null() && !color.is_null() {
-        let rgba = cg_color::to_rgba(&env.objc, color);
-        env.objc
-            .borrow_mut::<CGContextHostObject>(c)
-            .paint
-            .stroke_color = rgba;
-    }
-}
 
 // A mask has one byte per device pixel. Keep the saved clip immutable so
 // restoring a graphics state also restores the exact earlier intersection.
@@ -639,7 +629,6 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetLineDash(_, _, _, _)),
     export_c_func!(CGContextSetLineCap(_, _)),
     export_c_func!(CGContextSetLineJoin(_, _)),
-    export_c_func!(CGContextSetStrokeColorWithColor(_, _)),
     export_c_func!(CGContextDrawPath(_, _)),
     export_c_func!(CGContextFillPath(_)),
     export_c_func!(CGContextEOFillPath(_)),

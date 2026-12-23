@@ -197,7 +197,10 @@ pub fn CGBitmapContextCreate(
     }
     let data_is_owned = data.is_null();
     let data = if data_is_owned {
-        env.mem.alloc(total_size)
+        let Some(buffer) = env.mem.try_alloc_in_heap(None, total_size) else {
+            return Ptr::null();
+        };
+        buffer
     } else {
         data
     };
@@ -311,7 +314,7 @@ pub(super) fn image_from_bitmap(
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(nbytes).ok()?;
     let straight = matches!(layout.alpha_info, kCGImageAlphaFirst | kCGImageAlphaLast);
-    let copy_row = (ri, gi, bi) == (0, 1, 2) && bpp == 4 && !straight;
+    let copy_row = (ri, gi, bi, ai) == (0, 1, 2, Some(3)) && bpp == 4 && !straight;
     for row in pixels[..required as usize].chunks(stride as usize) {
         let row = &row[..row_bytes as usize];
         if copy_row {
@@ -359,6 +362,9 @@ fn bitmap_snapshots_normalize_padding_channel_order_and_alpha() {
     let skip = rgba(kCGImageAlphaNoneSkipFirst, &[0, 10, 20, 30]);
     assert_eq!(skip.pixels(), [10, 20, 30, 255]);
     assert!(!skip.has_alpha());
+    let skip_last = rgba(kCGImageAlphaNoneSkipLast, &[10, 20, 30, 0]);
+    assert_eq!(skip_last.pixels(), [10, 20, 30, 255]);
+    assert!(!skip_last.has_alpha());
     let padded = image_from_bitmap(1, 2, 4, kCGColorSpaceGenericGray, 0, &[8, 7, 6, 5, 4]).unwrap();
     assert_eq!(padded.pixels(), [8, 8, 8, 255, 4, 4, 4, 255]);
     assert!(image_from_bitmap(2, 1, 4, kCGColorSpaceGenericRGB, bgra, &[0; 8]).is_none());

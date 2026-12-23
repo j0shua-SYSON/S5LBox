@@ -7,9 +7,7 @@
 
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_graphics::cg_context::CGContextDrawImage;
-use crate::frameworks::core_graphics::cg_image::{
-    self, CGImageGetHeight, CGImageGetWidth, CGImageRef, CGImageRelease, CGImageRetain,
-};
+use crate::frameworks::core_graphics::cg_image::{self, CGImageRef, CGImageRelease, CGImageRetain};
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::get_static_str;
 use crate::frameworks::foundation::{ns_data, ns_string, NSInteger};
@@ -42,7 +40,9 @@ fn UIImagePNGRepresentation(env: &mut Environment, image: id) -> id {
         return nil;
     };
     let storage = env.mem.alloc(length);
-    env.mem.bytes_at_mut(storage.cast(), length).copy_from_slice(&bytes);
+    env.mem
+        .bytes_at_mut(storage.cast(), length)
+        .copy_from_slice(&bytes);
     msg_class![env; NSData dataWithBytesNoCopy:storage length:length]
 }
 
@@ -67,8 +67,27 @@ impl State {
 
 struct UIImageHostObject {
     cg_image: CGImageRef,
+    scale: CGFloat,
 }
 impl HostObject for UIImageHostObject {}
+
+pub(super) fn from_scaled_image(env: &mut Environment, image: CGImageRef, scale: CGFloat) -> id {
+    let result: id = msg_class![env; UIImage imageWithCGImage:image];
+    if !result.is_null() {
+        env.objc.borrow_mut::<UIImageHostObject>(result).scale = scale;
+    }
+    result
+}
+
+fn draw(env: &mut Environment, image: id, mut rect: CGRect) {
+    let context = UIGraphicsGetCurrentContext(env);
+    let cg_image = env.objc.borrow::<UIImageHostObject>(image).cg_image;
+    // UIImage uses top-to-bottom rows in UIKit coordinates. Reverse the
+    // sampling direction of CGContextDrawImage without changing the caller's CTM.
+    rect.origin.y += rect.size.height;
+    rect.size.height = -rect.size.height;
+    CGContextDrawImage(env, context, rect, cg_image);
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -77,7 +96,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation UIImage: NSObject
 
 + (id)allocWithZone:(NSZonePtr)_zone {
-    let host_object = Box::new(UIImageHostObject { cg_image: nil });
+    let host_object = Box::new(UIImageHostObject { cg_image: nil, scale: 1.0 });
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
 
@@ -125,7 +144,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let &UIImageHostObject { cg_image } = env.objc.borrow(this);
+    let &UIImageHostObject { cg_image, .. } = env.objc.borrow(this);
     CGImageRelease(env, cg_image);
 
     env.objc.dealloc_object(this, &mut env.mem)
@@ -185,40 +204,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (CGSize)size {
-    let image = env.objc.borrow::<UIImageHostObject>(this).cg_image;
-    let (width, height) = cg_image::borrow_image(&env.objc, image).dimensions();
+    let image = env.objc.borrow::<UIImageHostObject>(this);
+    let (width, height) = cg_image::borrow_image(&env.objc, image.cg_image).dimensions();
     CGSize {
-        width: width as _,
-        height: height as _,
+        width: width as CGFloat / image.scale,
+        height: height as CGFloat / image.scale,
     }
 }
 
 - (CGFloat)scale {
-    // TODO: support other scales, such as @2x
-    1.0
+    env.objc.borrow::<UIImageHostObject>(this).scale
 }
 
 - (())drawInRect:(CGRect)rect {
-    let context = UIGraphicsGetCurrentContext(env);
-    let image = env.objc.borrow::<UIImageHostObject>(this).cg_image;
-    CGContextDrawImage(env, context, rect, image);
+    draw(env, this, rect);
 }
 
 - (())drawAtPoint:(CGPoint)point {
-    let context = UIGraphicsGetCurrentContext(env);
-    if context == nil {
-        log!("Warning: [(UIImage*){:?} drawAtPoint:{:?}] is called with nil context, ignoring.", this, point);
-        return;
-    }
-    let image = env.objc.borrow::<UIImageHostObject>(this).cg_image;
-    let rect = CGRect {
-        origin: point,
-        size: CGSize {
-            width: CGImageGetWidth(env, image) as CGFloat,
-            height: CGImageGetHeight(env, image) as CGFloat,
-        }
-    };
-    CGContextDrawImage(env, context, rect, image);
+    let size: CGSize = msg![env; this size];
+    draw(env, this, CGRect { origin: point, size });
 }
 
 @end

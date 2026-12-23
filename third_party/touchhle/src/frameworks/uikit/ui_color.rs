@@ -7,7 +7,9 @@
 
 use super::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::frameworks::core_graphics::cg_color::{CGColorRef, CGColorRelease, CGColorRetain};
-use crate::frameworks::core_graphics::cg_context::CGContextSetFillColorWithColor;
+use crate::frameworks::core_graphics::cg_context::{
+    CGContextSetFillColorWithColor, CGContextSetStrokeColorWithColor,
+};
 use crate::frameworks::core_graphics::cg_image;
 use crate::frameworks::core_graphics::{cg_color, CGFloat};
 use crate::image::Image;
@@ -239,8 +241,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())set {
-    msg![env; this setFill]
-    // TODO: set stroke color as well
+    () = msg![env; this setFill];
+    msg![env; this setStroke]
+}
+
+- (())setStroke {
+    let context = UIGraphicsGetCurrentContext(env);
+    let color = env.objc.borrow::<UIColorHostObject>(this).cg_color;
+    CGContextSetStrokeColorWithColor(env, context, color);
 }
 
 - (())setFill {

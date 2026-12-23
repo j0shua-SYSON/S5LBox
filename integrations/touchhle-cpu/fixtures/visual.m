@@ -911,6 +911,8 @@ static unsigned permissions_smoke(BOOL unavailable) {
 + (id)colorWithPatternImage:(id)image;
 - (id)colorWithAlphaComponent:(float)alpha;
 - (void)setFill;
+- (void)setStroke;
+- (void)set;
 + (id)colorWithRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha;
 + (id)whiteColor;
 - (id)CGColor;
@@ -1786,6 +1788,9 @@ static unsigned text_shadow_smoke(void) {
 + (id)imageWithCGImage:(void *)image;
 + (id)imageWithData:(id)data;
 - (void *)CGImage;
+- (CGSize)size;
+- (float)scale;
+- (void)drawAtPoint:(CGPoint)point;
 @end
 extern NSData *UIImagePNGRepresentation(id image);
 @interface UIImageView : UIView
@@ -4597,6 +4602,87 @@ static unsigned number_formatter_smoke(void) {
     return failures;
 }
 
+extern void UIGraphicsBeginImageContext(CGSize);
+extern void UIGraphicsBeginImageContextWithOptions(CGSize,BOOL,float);
+extern void *UIGraphicsGetCurrentContext(void);
+extern UIImage *UIGraphicsGetImageFromCurrentImageContext(void);
+extern void UIGraphicsEndImageContext(void);
+
+static unsigned image_context_smoke(void) {
+    unsigned failures=0;
+    void *initial=UIGraphicsGetCurrentContext();
+    UIGraphicsBeginImageContext((CGSize){1,2});
+    void *outer=UIGraphicsGetCurrentContext();
+    if (!outer) { UIGraphicsEndImageContext(); return 1; }
+    CGRect top={{0,0},{1,1}}, bottom={{0,1},{1,1}};
+    UIColor *red=[UIColor colorWithRed:1 green:0 blue:0 alpha:1];
+    UIColor *blue=[UIColor colorWithRed:0 green:0 blue:1 alpha:1];
+    [red set];
+    CGContextFillRect(outer,top);
+    UIImage *first=UIGraphicsGetImageFromCurrentImageContext();
+    [blue setFill];
+    CGContextFillRect(outer,bottom);
+    UIImage *pair=UIGraphicsGetImageFromCurrentImageContext();
+    failures += !pair || !first || [pair scale]!=1;
+    if (first) {
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider([first CGImage]));
+        unsigned char expected[]={255,0,0,255, 0,0,0,0};
+        failures += [data length]!=8 || memcmp([data bytes],expected,8);
+        [data release];
+    }
+    UIGraphicsBeginImageContext((CGSize){0,1});
+    failures += UIGraphicsGetCurrentContext()!=0 || UIGraphicsGetImageFromCurrentImageContext()!=0;
+    UIGraphicsEndImageContext();
+    failures += UIGraphicsGetCurrentContext()!=outer;
+
+    UIGraphicsBeginImageContextWithOptions((CGSize){1,2},0,2);
+    void *inner=UIGraphicsGetCurrentContext();
+    failures += !inner || inner==outer;
+    [pair drawAtPoint:(CGPoint){0,0}];
+    UIImage *doubled=UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    failures += !doubled || [doubled scale]!=2 || [doubled size].width!=1 || [doubled size].height!=2;
+    failures += UIGraphicsGetCurrentContext()!=outer;
+    if (doubled) {
+        void *cg=[doubled CGImage];
+        failures += CGImageGetWidth(cg)!=2 || CGImageGetHeight(cg)!=4;
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider(cg));
+        unsigned char expected[]={255,0,0,255, 255,0,0,255, 255,0,0,255, 255,0,0,255,
+                                  0,0,255,255, 0,0,255,255, 0,0,255,255, 0,0,255,255};
+        failures += [data length]!=32 || memcmp([data bytes],expected,32);
+        [data release];
+    }
+    UIGraphicsPushContext(outer);
+    failures += UIGraphicsGetImageFromCurrentImageContext()!=0;
+    UIGraphicsEndImageContext();
+    UIGraphicsPopContext();
+    failures += UIGraphicsGetCurrentContext()!=outer;
+    UIGraphicsEndImageContext();
+    failures += UIGraphicsGetCurrentContext()!=initial;
+
+    UIGraphicsBeginImageContextWithOptions((CGSize){4,3},1,0);
+    void *opaque=UIGraphicsGetCurrentContext();
+    [red set];
+    [blue setStroke];
+    CGContextFillRect(opaque,top);
+    CGContextSetShouldAntialias(opaque,0);
+    CGContextSetLineWidth(opaque,1);
+    CGContextMoveToPoint(opaque,0,1.5f);
+    CGContextAddLineToPoint(opaque,4,1.5f);
+    CGContextStrokePath(opaque);
+    UIImage *lines=UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    failures += !lines || [lines scale]!=1 || UIGraphicsGetCurrentContext()!=initial;
+    if (lines) {
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider([lines CGImage]));
+        const unsigned char *p=[data bytes];
+        failures += [data length]!=48 || p[0]!=255 || p[2] || p[16] || p[18]!=255 || p[47]!=255;
+        [data release];
+    }
+    printf("S5LBOX-HLE-IMAGE-CONTEXT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+
 extern void *CGImageMaskCreate(unsigned,unsigned,unsigned,unsigned,unsigned,void *,const float *,BOOL);
 extern void *CGImageCreateWithMask(void *,void *);
 extern BOOL CGImageIsMask(void *);
@@ -5272,7 +5358,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();

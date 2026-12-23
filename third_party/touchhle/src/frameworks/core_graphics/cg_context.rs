@@ -282,6 +282,17 @@ fn CGContextSetGrayStrokeColor(
     state.paint.stroke_color = (gray, gray, gray, alpha);
 }
 
+pub fn CGContextSetStrokeColorWithColor(
+    env: &mut Environment,
+    context: CGContextRef,
+    color: CGColorRef,
+) {
+    if !context.is_null() && !color.is_null() {
+        let (r, g, b, a) = cg_color::to_rgba(&env.objc, color);
+        CGContextSetRGBStrokeColor(env, context, r, g, b, a);
+    }
+}
+
 fn CGContextSetRGBStrokeColor(
     env: &mut Environment,
     context: CGContextRef,
@@ -673,6 +684,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetRGBFillColor(_, _, _, _, _)),
     export_c_func!(CGContextSetGrayFillColor(_, _, _)),
     export_c_func!(CGContextSetGrayStrokeColor(_, _, _)),
+    export_c_func!(CGContextSetStrokeColorWithColor(_, _)),
     export_c_func!(CGContextSetRGBStrokeColor(_, _, _, _, _)),
     export_c_func!(CGContextSetShadowWithColor(_, _, _, _)),
     export_c_func!(CGContextFillRect(_, _)),
