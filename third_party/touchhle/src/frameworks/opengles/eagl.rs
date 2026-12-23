@@ -572,6 +572,8 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
     pixel_buffer.clear();
     // A failed driver read must not expose uninitialized host memory.
     pixel_buffer.resize(size, 0);
+    let pack = get_int(gles, gles11::PACK_ALIGNMENT);
+    gles.PixelStorei(gles11::PACK_ALIGNMENT, 1);
     let before = Instant::now();
     gles.ReadPixels(
         0,
@@ -582,6 +584,7 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
         gles11::UNSIGNED_BYTE,
         pixel_buffer.as_mut_ptr() as *mut _,
     );
+    gles.PixelStorei(gles11::PACK_ALIGNMENT, pack);
     log_dbg!(
         "glReadPixels(0, 0, {}, {}, …) took {:?}",
         width,
@@ -599,6 +602,62 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
     }
 
     (pixel_buffer, width_u32, height_u32)
+}
+
+/// Presentation samples one texture on unit zero. A game can leave different
+/// units selected for its texture and coordinate array, and other texture
+/// stages can still be enabled even if neither selector points at them.
+struct PresentationUnits {
+    active: GLenum,
+    client: GLenum,
+    textures: u32,
+    coordinates: u32,
+}
+
+impl PresentationUnits {
+    unsafe fn isolate(gles: &mut dyn GLES) -> Self {
+        let mut state = Self {
+            active: get_int(gles, gles11::ACTIVE_TEXTURE) as _,
+            client: get_int(gles, gles11::CLIENT_ACTIVE_TEXTURE) as _,
+            textures: 0,
+            coordinates: 0,
+        };
+        // The existing state backup handles unit zero, including its pointers,
+        // texture matrix, binding and environment. Leave other units' bindings
+        // and pointers alone, and disable only their contributions to the quad.
+        let units = get_int(gles, gles11::MAX_TEXTURE_UNITS).clamp(1, 32) as u32;
+        for index in 1..units {
+            let unit = gles11::TEXTURE0 + index;
+            gles.ActiveTexture(unit);
+            if gles.IsEnabled(gles11::TEXTURE_2D) != gles11::FALSE {
+                state.textures |= 1 << index;
+                gles.Disable(gles11::TEXTURE_2D);
+            }
+            gles.ClientActiveTexture(unit);
+            if gles.IsEnabled(gles11::TEXTURE_COORD_ARRAY) != gles11::FALSE {
+                state.coordinates |= 1 << index;
+                gles.DisableClientState(gles11::TEXTURE_COORD_ARRAY);
+            }
+        }
+        gles.ActiveTexture(gles11::TEXTURE0);
+        gles.ClientActiveTexture(gles11::TEXTURE0);
+        state
+    }
+
+    unsafe fn restore(mut self, gles: &mut dyn GLES) {
+        while self.textures != 0 {
+            gles.ActiveTexture(gles11::TEXTURE0 + self.textures.trailing_zeros());
+            gles.Enable(gles11::TEXTURE_2D);
+            self.textures &= self.textures - 1;
+        }
+        while self.coordinates != 0 {
+            gles.ClientActiveTexture(gles11::TEXTURE0 + self.coordinates.trailing_zeros());
+            gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
+            self.coordinates &= self.coordinates - 1;
+        }
+        gles.ActiveTexture(self.active);
+        gles.ClientActiveTexture(self.client);
+    }
 }
 
 /// Copies the pixels in a renderbuffer bound to `GL_RENDERBUFFER_BINDING_OES`
@@ -635,6 +694,7 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     let old_read = if gles.supports_multisample() {
         get_int(gles, gles11::READ_FRAMEBUFFER_BINDING_APPLE) as GLuint
     } else { old_framebuffer };
+    let units = PresentationUnits::isolate(gles);
     let old_texture_2d: GLuint = get_int(gles, gles11::TEXTURE_BINDING_2D) as _;
 
     // Create a framebuffer we can use to read from the renderbuffer
@@ -743,8 +803,14 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
         tex_env_mode_arr.as_ptr().cast(),
     );
 
+    let mut mask = [gles11::FALSE; 4];
+    gles.GetBooleanv(gles11::COLOR_WRITEMASK, mask.as_mut_ptr());
+    gles.ColorMask(gles11::TRUE, gles11::TRUE, gles11::TRUE, gles11::TRUE);
+
     // Draw the quad
     present_frame(gles, viewport, rotation_matrix, virtual_cursor_visible_at);
+
+    gles.ColorMask(mask[0], mask[1], mask[2], mask[3]);
 
     // Clean up the texture
     gles.DeleteTextures(1, &texture);
@@ -822,6 +888,7 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
 
     // Restore the other bindings
     gles.BindTexture(gles11::TEXTURE_2D, old_texture_2d);
+    units.restore(gles);
     gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_framebuffer);
     if old_read != old_framebuffer {
         gles.BindFramebufferOES(gles11::READ_FRAMEBUFFER_APPLE, old_read);
