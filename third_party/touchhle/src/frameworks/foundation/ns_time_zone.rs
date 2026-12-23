@@ -217,6 +217,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)name { env.objc.borrow::<NSTimeZoneHostObject>(this).name }
+- (id)description {
+    let name: id = msg![env; this name];
+    let name = ns_string::to_rust_string(env, name);
+    let info = info_at(env, this, now());
+    let daylight = if info.daylight { " (daylight)" } else { "" };
+    let text = format!("{name} ({}) offset {}{daylight}", info.name, info.offset);
+    let description = ns_string::from_rust_string(env, text);
+    autorelease(env, description)
+}
 - (id)abbreviation { msg![env; this abbreviationForDate:nil] }
 - (id)abbreviationForDate:(id)date {
     let info = info_for_date(env,this,date);

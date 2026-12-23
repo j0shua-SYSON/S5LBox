@@ -293,6 +293,7 @@ static void visitPair(const void *key,const void *value,void *context) {
 + (id)null;
 @end
 @interface NSTimeZone : NSObject
+- (id)description;
 + (id)systemTimeZone;
 + (id)defaultTimeZone;
 + (id)localTimeZone;
@@ -394,6 +395,8 @@ static unsigned calendar_smoke(void) {
     failures += mktime(&local)!=stamp;
     failures += gmtime(&stamp)->tm_hour!=0;
     id west=[NSTimeZone timeZoneWithName:@"GMT-03:30"];
+    const char *zoneText=[[west description] UTF8String];
+    failures += !zoneText || !strstr(zoneText,"GMT-03:30") || !strstr(zoneText,"-12600");
     failures += !west || [west secondsFromGMTForDate:reference]!=-12600;
     failures += [NSTimeZone timeZoneWithName:@"GMT+28:55"]!=0;
     id east=CFTimeZoneCreateWithTimeIntervalFromGMT(0,20700);
@@ -841,6 +844,9 @@ static unsigned permissions_smoke(BOOL unavailable) {
     return failures;
 }
 @interface NSUserDefaults : NSObject
+- (BOOL)synchronize;
+- (id)objectForKey:(id)key;
+- (void)setObject:(id)object forKey:(id)key;
 - (void)removeObjectForKey:(id)key;
 + (id)standardUserDefaults;
 - (int)integerForKey:(id)key;
@@ -1081,6 +1087,21 @@ static unsigned archiveNodesReleased;
 static unsigned archive_smoke(void) {
     unsigned failures=0;
     NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
+    NSMutableString *name=[@"caf\u00e9" mutableCopy];
+    NSArray *strings=[NSArray arrayWithObjects:name,@"caf\u00e9",name,
+        [NSMutableString stringWithString:@""],0];
+    id stringData=[NSKeyedArchiver archivedDataWithRootObject:strings];
+    [name appendString:@" changed"];
+    NSArray *copies=[NSKeyedUnarchiver unarchiveObjectWithData:stringData];
+    NSMutableString *copied=[copies objectAtIndex:0];
+    failures += !copied || copied==name || copied!=[copies objectAtIndex:2];
+    failures += ![copied isEqualToString:@"caf\u00e9"];
+    [copied appendString:@"!"];
+    failures += ![[copies objectAtIndex:2] isEqualToString:@"caf\u00e9!"];
+    failures += ![[copies objectAtIndex:1] isEqualToString:@"caf\u00e9"];
+    [[copies objectAtIndex:3] appendString:@"start"];
+    failures += ![[copies objectAtIndex:3] isEqualToString:@"start"];
+    [name release];
     ArchiveNode *child=[[ArchiveNode alloc] init];
     child->first=[@"nested-first" retain]; child->second=[@"nested-last" retain];
     child->keyed=[@"nested-keyed" retain]; child->selfReference=child;
@@ -4635,6 +4656,23 @@ static unsigned offset_smoke(void) {
     [defaults removeObjectForKey:@"OffsetTest"];
     [center removeObserver:probe];
     failures += probe->changes!=2;
+    NSMutableString *value=[@"one" mutableCopy];
+    [defaults setObject:value forKey:@"SyncTest"];
+    failures += ![defaults synchronize] || ![defaults synchronize];
+    NSUserDefaults *reader=[[NSUserDefaults alloc] init];
+    failures += ![[reader objectForKey:@"SyncTest"] isEqualToString:@"one"];
+    [reader release];
+    [value appendString:@" more"];
+    [value release];
+    failures += ![defaults synchronize];
+    reader=[[NSUserDefaults alloc] init];
+    failures += ![[reader objectForKey:@"SyncTest"] isEqualToString:@"one more"];
+    [reader release];
+    [defaults removeObjectForKey:@"SyncTest"];
+    failures += ![defaults synchronize];
+    reader=[[NSUserDefaults alloc] init];
+    failures += [reader objectForKey:@"SyncTest"]!=0;
+    [reader release];
     UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:(CGRect){{0,0},{120,80}}];
     [scroll setDelegate:probe];
     [scroll setContentSize:(CGSize){200,300}];

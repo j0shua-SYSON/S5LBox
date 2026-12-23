@@ -1298,9 +1298,12 @@ impl Fs {
     pub fn write<P: AsRef<GuestPath>>(&mut self, path: P, data: &[u8]) -> Result<(), FsError> {
         let mut options = GuestOpenOptions::new();
         options.write().create().truncate();
-        self.open_with_options(path, options)?
-            .write_all(data)
-            .map_err(FsError::IoError)
+        let mut file = self.open_with_options(path, options)?;
+        file.write_all(data).map_err(FsError::IoError)?;
+        if let GuestFile::Live(file) = file {
+            file.close().map_err(Self::live_error)?;
+        }
+        Ok(())
     }
 
     /// Like [File::open] but for the guest filesystem.

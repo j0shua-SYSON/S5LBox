@@ -8,6 +8,7 @@
 //! References:
 //! - Apple's [Preferences and Settings Programming Guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/UserDefaults/AboutPreferenceDomains/AboutPreferenceDomains.html).
 
+use super::ns_property_list_serialization::property_list;
 use super::{ns_string, NSInteger};
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::foundation::ns_string::to_rust_string;
@@ -37,6 +38,9 @@ struct NSUserDefaultsHostObject {
     /// *Does* persist on disk.
     /// `NSMutableDictionary *`
     app_domain_dict: id,
+    /// Last successfully loaded or saved app domain. A shallow dictionary
+    /// copy would miss edits to nested mutable values between callbacks.
+    saved: Option<plist::Value>,
     /// Application temporary defaults.
     /// *Does NOT* persist on disk.
     /// Used if not found in other dictionaries.
@@ -78,6 +82,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(NSUserDefaultsHostObject {
         global_domain_dict: nil,
         app_domain_dict: nil,
+        saved: None,
         registration_domain_dict: nil,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
@@ -105,13 +110,17 @@ pub const CLASSES: ClassExports = objc_classes! {
         .join(plist_file_name);
     let plist_file_path = ns_string::from_rust_string(env, plist_file_path_buf.as_str().to_string());
     let dict: id = msg_class![env; NSDictionary dictionaryWithContentsOfFile:plist_file_path];
+    release(env, plist_file_path);
 
     let dict: id = if dict == nil {
         msg_class![env; NSMutableDictionary new]
     } else {
         msg![env; dict mutableCopy]
     };
-    env.objc.borrow_mut::<NSUserDefaultsHostObject>(this).app_domain_dict = dict;
+    let saved = property_list(env, dict);
+    let state = env.objc.borrow_mut::<NSUserDefaultsHostObject>(this);
+    state.app_domain_dict = dict;
+    state.saved = saved;
 
     this
 }
@@ -314,17 +323,24 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)synchronize {
-    // Note: only app domain dict gets synchronized!
-    let plist_file_path_dir = env.fs.home_directory()
-        .join("Library")
-        .join("Preferences");
-    // TODO: can we avoid this creation call on each sync?
-    _ = env.fs.create_dir_all(plist_file_path_dir.clone());
-    let plist_file_name = format!("{}.plist", env.bundle.bundle_identifier());
-    let plist_file_path_buf = plist_file_path_dir.join(plist_file_name);
-    let plist_file_path = ns_string::from_rust_string(env, plist_file_path_buf.as_str().to_string());
+    // Home flushes before and after termination callbacks. Don't republish
+    // the entire guest disk just because an app asked to sync a second time.
     let dict = env.objc.borrow::<NSUserDefaultsHostObject>(this).app_domain_dict;
-    msg![env; dict writeToFile:plist_file_path atomically:true]
+    let Some(current) = property_list(env, dict) else { return false; };
+    if env.objc.borrow::<NSUserDefaultsHostObject>(this).saved.as_ref() == Some(&current) {
+        return true;
+    }
+    let mut bytes = Vec::new();
+    if current.to_writer_binary(&mut bytes).is_err() {
+        return false;
+    }
+    let directory = env.fs.home_directory().join("Library").join("Preferences");
+    let path = directory.join(format!("{}.plist", env.bundle.bundle_identifier()));
+    if env.fs.create_dir_all(directory).is_err() || env.fs.write(path, &bytes).is_err() {
+        return false;
+    }
+    env.objc.borrow_mut::<NSUserDefaultsHostObject>(this).saved = Some(current);
+    true
 }
 
 @end

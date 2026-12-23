@@ -267,10 +267,18 @@ impl Drop for LiveFile {
     fn drop(&mut self) {
         // Best effort only. A disconnect closes every guest descriptor. Do not
         // panic here, especially while unwinding an unrelated guest failure.
-        let _ = self.fs.0.empty(3, &self.handle.to_be_bytes());
+        if self.handle != 0 {
+            let _ = self.fs.0.empty(3, &self.handle.to_be_bytes());
+        }
     }
 }
 impl LiveFile {
+    /// The offline provider may commit a save at close. Surface the result
+    /// and disarm Drop even on error, since the handle was already consumed.
+    pub(super) fn close(mut self) -> io::Result<()> {
+        let handle = std::mem::take(&mut self.handle);
+        self.fs.0.empty(3, &handle.to_be_bytes())
+    }
     pub fn handle_id(&self) -> u32 {
         self.handle
     }
@@ -491,6 +499,18 @@ mod tests {
         assert_eq!(dirs["/Library"], 0o755);
         assert_eq!(dirs["/Library/Caches"], 0o700);
         assert_eq!(dirs["/Library/Caches/Crash"], 0o700);
+    }
+
+    #[test]
+    fn closing_a_save_reports_commit_failure_without_replaying_close() {
+        let fs = scripted(vec![
+            (2, reply(0, &7u32.to_be_bytes())),
+            (3, reply(28, &[])),
+            (9, reply(0, &[])),
+        ]);
+        let file = fs.open("/Documents/save", 2).unwrap();
+        assert_eq!(guest_errno(&file.close().unwrap_err()), Some(28));
+        fs.mkdir("/new").unwrap();
     }
 
     #[test]

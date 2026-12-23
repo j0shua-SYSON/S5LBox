@@ -12,7 +12,9 @@ mod encoding;
 mod path_algorithms;
 
 use super::ns_decimal_number::NSDecimal;
-use super::ns_keyed_archiver::set_value_to_encode_for_current_key;
+use super::ns_keyed_archiver::{
+    get_value_to_encode_for_current_key, set_value_to_encode_for_current_key,
+};
 use super::{ns_array, ns_keyed_unarchiver};
 use super::{
     unichar, NSComparisonResult, NSInteger, NSNotFound, NSOrderedAscending, NSOrderedDescending,
@@ -322,6 +324,19 @@ pub fn from_rust_ordering(ordering: std::cmp::Ordering) -> NSComparisonResult {
         std::cmp::Ordering::Less => NSOrderedAscending,
         std::cmp::Ordering::Equal => NSOrderedSame,
         std::cmp::Ordering::Greater => NSOrderedDescending,
+    }
+}
+
+fn decode_string(env: &mut Environment, coder: id) -> id {
+    let class: Class = msg![env; coder class];
+    let keyed_unarch_class: Class = msg_class![env; NSKeyedUnarchiver class];
+    let nib_archive_class: Class = msg_class![env; _touchHLE_NIBArchiveDecoder class];
+    if env.objc.class_is_subclass_of(class, keyed_unarch_class) {
+        ns_keyed_unarchiver::decode_current_string(env, coder)
+    } else if env.objc.class_is_subclass_of(class, nib_archive_class) {
+        _nib_archive_decoder::decode_current_string(env, coder)
+    } else {
+        unimplemented!();
     }
 }
 
@@ -1425,22 +1440,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 // NSCoding implementation
 - (id)initWithCoder:(id)coder {
-    let class: Class = msg![env; coder class];
-    let keyed_unarch_class: Class = msg_class![env; NSKeyedUnarchiver class];
-    let nib_archive_class: Class = msg_class![env; _touchHLE_NIBArchiveDecoder class];
-    let new_str = if env.objc.class_is_subclass_of(class, keyed_unarch_class) {
-        ns_keyed_unarchiver::decode_current_string(env, coder)
-    } else if env.objc.class_is_subclass_of(class, nib_archive_class) {
-        _nib_archive_decoder::decode_current_string(env, coder)
-    } else {
-        unimplemented!();
-    };
+    let new_str = decode_string(env, coder);
     release(env, this);
     new_str
 }
 - (())encodeWithCoder:(id)coder {
     let string = to_rust_string(env, this);
-    assert!(string.as_bytes().iter().all(|byte| byte.is_ascii())); // TODO
 
     // TODO: use some kind of substitution instead?
     // See "Making Substitutions During Coding" in the doc https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Archiving/Articles/codingobjects.html
@@ -1655,6 +1660,23 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(StringHostObject::Utf8(Cow::Borrowed("")));
     env.objc.alloc_object(this, host_object, &mut env.mem)
+}
+
+- (id)initWithCoder:(id)coder {
+    let decoded = decode_string(env, coder);
+    if decoded == nil {
+        release(env, this);
+        return nil;
+    }
+    let result: id = msg![env; this initWithString:decoded];
+    release(env, decoded);
+    result
+}
+
+- (())encodeWithCoder:(id)coder {
+    let text = to_rust_string(env, this).into_owned();
+    get_value_to_encode_for_current_key(env, coder)
+        .insert("NS.string".into(), plist::Value::String(text));
 }
 
 - (id)initWithCapacity:(NSUInteger)_capacity {

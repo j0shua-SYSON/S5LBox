@@ -1418,7 +1418,9 @@ fn glCompressedTexImage2D(
         return;
     }
     with_ctx_and_mem(env, |gles, mem| unsafe {
-        let data = mem.ptr_at(data.cast::<u8>(), image_size as usize).cast();
+        let data = mem
+            .ptr_at(data.cast::<u8>(), image_size as GuestUSize)
+            .cast();
         gles.CompressedTexImage2D(
             target,
             level,

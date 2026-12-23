@@ -50,7 +50,7 @@ pub const CLASSES: ClassExports = objc_classes! {
                     format:(NSPropertyListFormat)format
           errorDescription:(MutPtr<id>)error_string {
     if !error_string.is_null() { env.mem.write(error_string, nil); }
-    let Some(value) = serialize_plist(env, plist, &mut Vec::new()) else {
+    let Some(value) = property_list(env, plist) else {
         return fail(env, error_string, "Invalid property list");
     };
     let mut buf = Vec::new();
@@ -294,6 +294,10 @@ fn deserialize_plist(
             unreachable!() // enum is marked inexhaustive, but shouldn't be
         }
     }
+}
+
+pub(super) fn property_list(env: &mut Environment, plist: id) -> Option<Value> {
+    serialize_plist(env, plist, &mut Vec::new())
 }
 
 fn serialize_plist(env: &mut Environment, plist: id, parents: &mut Vec<id>) -> Option<Value> {

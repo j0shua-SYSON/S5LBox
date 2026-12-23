@@ -11,7 +11,7 @@
 //!   plists, e.g. `plutil -p` or `println!("{:#?}", plist::Value::...);`.
 //! - Apple's [Archives and Serializations Programming Guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Archiving/Articles/archives.html)
 
-use super::ns_string::{from_rust_string, get_static_str, to_rust_string, NSUTF8StringEncoding};
+use super::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::{NSInteger, NSUInteger};
@@ -486,28 +486,39 @@ pub fn decode_current_data(env: &mut Environment, unarchiver: id, is_mutable: bo
     msg![env; data initWithBytesNoCopy:guest_bytes length:len freeWhenDone:true]
 }
 
-/// Shortcut for use by `[NSString initWithCoder:]`.
-/// TODO: mutability
+/// Return an owned string. A keyed nib may store an inline string, an
+/// object reference, or the UTF-8 bytes used by older archives.
 pub fn decode_current_string(env: &mut Environment, unarchiver: id) -> id {
-    let key = get_static_str(env, "NS.bytes");
-    // TODO: avoid copying (twice!)
-    let bytes = get_value_to_decode_for_key(env, unarchiver, key)
-        .unwrap()
-        .as_data()
-        .unwrap()
-        .to_vec();
-
-    let len: GuestUSize = bytes.len().try_into().unwrap();
-    let guest_bytes: ConstPtr<u8> = env.mem.alloc(len).cast().cast_const();
-    env.mem
-        .bytes_at_mut(guest_bytes.cast_mut(), len)
-        .copy_from_slice(bytes.as_slice());
-
-    let str: id = msg_class![env; NSString alloc];
-    // TODO: use initWithBytesNoCopy: once implemented
-    let res = msg![env; str initWithBytes:guest_bytes length:len encoding:NSUTF8StringEncoding];
-    env.mem.free(guest_bytes.cast().cast_mut());
-    res
+    let value = get_value_to_decode_for_normalized_key(env, unarchiver, "NS.string");
+    let text = match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Uid(key)) => {
+            let key = *key;
+            let object = unarchive_key(env, unarchiver, key);
+            if object == nil {
+                return nil;
+            }
+            let class: id = msg_class![env; NSString class];
+            let is_string: bool = msg![env; object isKindOfClass:class];
+            if !is_string {
+                return nil;
+            }
+            to_rust_string(env, object).into_owned()
+        }
+        None => {
+            let Some(Value::Data(bytes)) =
+                get_value_to_decode_for_normalized_key(env, unarchiver, "NS.bytes")
+            else {
+                return nil;
+            };
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return nil;
+            };
+            text.to_owned()
+        }
+        _ => return nil,
+    };
+    from_rust_string(env, text)
 }
 
 /// Shortcut for use by `[NSNumber initWithCoder:]`.
