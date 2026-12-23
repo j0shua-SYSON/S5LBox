@@ -41,6 +41,8 @@ pub const CONSTANTS: ConstantExports = &[
         "_kCATransitionFromBottom",
         HostConstant::NSString("fromBottom"),
     ),
+    ("_kCAAnimationLinear", HostConstant::NSString("linear")),
+    ("_kCAAnimationDiscrete", HostConstant::NSString("discrete")),
     // `CATransitionType` values.
     (
         "_kCATransitionFade",
@@ -120,6 +122,115 @@ struct CABasicAnimationHostObject {
     by_value: id,
 }
 impl_HostObject_with_superclass!(CABasicAnimationHostObject);
+
+#[derive(Clone, Default)]
+struct CAKeyframeAnimationHostObject {
+    superclass: CAPropertyAnimationHostObject,
+    values: id,
+    key_times: id,
+    timing_functions: id,
+    discrete: bool,
+    // The array is copied at assignment. Cache its numeric times so the
+    // compositor never sends a message for every key on every frame.
+    times: Vec<f32>,
+}
+impl_HostObject_with_superclass!(CAKeyframeAnimationHostObject);
+
+/// Select the surrounding key values and the fraction within this segment.
+/// Discrete animations have one time interval per value. Linear ones have
+/// one interval per pair of values. Equal times describe an instantaneous step.
+fn keyframe_segment(
+    n: usize,
+    times: &[f32],
+    discrete: bool,
+    progress: f32,
+) -> Option<(u32, u32, f32)> {
+    if n == 0 || !progress.is_finite() {
+        return None;
+    }
+    if n == 1 {
+        return Some((0, 0, 0.0));
+    }
+    let intervals = if discrete { n } else { n - 1 };
+    let t = progress.clamp(0.0, 1.0);
+    let (index, fraction) = if times.len() == intervals + 1 {
+        let i = times
+            .partition_point(|&time| time <= t)
+            .saturating_sub(1)
+            .min(intervals - 1);
+        let span = times[i + 1] - times[i];
+        (
+            i,
+            if span > 0.0 {
+                (t - times[i]) / span
+            } else {
+                1.0
+            },
+        )
+    } else {
+        let scaled = t * intervals as f32;
+        let i = (scaled as usize).min(intervals - 1);
+        (i, scaled - i as f32)
+    };
+    let left = index as u32;
+    Some(if discrete {
+        (left, left, 0.0)
+    } else {
+        (left, left + 1, fraction.clamp(0.0, 1.0))
+    })
+}
+
+#[test]
+fn keyframe_intervals_include_the_last_value() {
+    let times = [0.0, 0.25, 1.0];
+    assert_eq!(keyframe_segment(0, &[], false, 0.5), None);
+    assert_eq!(keyframe_segment(1, &[], false, 0.5), Some((0, 0, 0.0)));
+    assert_eq!(keyframe_segment(3, &[], false, 0.25), Some((0, 1, 0.5)));
+    assert_eq!(keyframe_segment(3, &times, false, 0.25), Some((1, 2, 0.0)));
+    assert_eq!(keyframe_segment(3, &times, false, 0.625), Some((1, 2, 0.5)));
+    assert_eq!(keyframe_segment(3, &times, false, 1.0), Some((1, 2, 1.0)));
+    assert_eq!(keyframe_segment(2, &times, true, 0.2), Some((0, 0, 0.0)));
+    assert_eq!(keyframe_segment(2, &times, true, 0.25), Some((1, 1, 0.0)));
+    assert_eq!(keyframe_segment(2, &times, true, 1.0), Some((1, 1, 0.0)));
+    assert_eq!(
+        keyframe_segment(4, &[0.0, 0.5, 0.5, 1.0], false, 0.5),
+        Some((2, 3, 0.0))
+    );
+}
+
+// Reuse the layer's type-specific interpolation for each keyframe segment.
+pub(super) fn property_values(
+    env: &mut Environment,
+    animation: id,
+    progress: f32,
+) -> Option<(id, id, id, f32)> {
+    let host = env.objc.get_host_object(animation)?;
+    if host.as_any().is::<CABasicAnimationHostObject>() {
+        let from: id = msg![env; animation fromValue];
+        let to: id = msg![env; animation toValue];
+        let by: id = msg![env; animation byValue];
+        return (from != nil || to != nil || by != nil).then_some((from, to, by, progress));
+    }
+    if !host.as_any().is::<CAKeyframeAnimationHostObject>() {
+        return None;
+    }
+    let state = env.objc.borrow::<CAKeyframeAnimationHostObject>(animation);
+    let (values, funcs) = (state.values, state.timing_functions);
+    let count: u32 = msg![env; values count];
+    let state = env.objc.borrow::<CAKeyframeAnimationHostObject>(animation);
+    let (a, b, mut fraction) =
+        keyframe_segment(count as usize, &state.times, state.discrete, progress)?;
+    let start = msg![env; values objectAtIndex:a];
+    let end = msg![env; values objectAtIndex:b];
+    if a != b && funcs != nil {
+        let count: u32 = msg![env; funcs count];
+        if a < count {
+            let easing: id = msg![env; funcs objectAtIndex:a];
+            fraction = msg![env; easing _solveForInput:fraction];
+        }
+    }
+    Some((start, end, nil, fraction))
+}
 
 #[derive(Clone)]
 struct CATransitionHostObject {
@@ -309,13 +420,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)animationWithKeyPath:(id)path { // NSString*
     let object = msg![env; this new];
-    log_dbg!("[CAPropertyAnimation animationWithKeyPath:{:?} ({:?})] -> {:?}", path, to_rust_string(env, path), object);
+    log_dbg!("[CAPropertyAnimation animationWithKeyPath:{:?} ({:?})] -> {:?}", path, (path != nil).then(|| to_rust_string(env, path)), object);
     () = msg![env; object setKeyPath:path];
     autorelease(env, object)
 }
 
 - (())setKeyPath:(id)path { // NSString*
-    log_dbg!("[(CAPropertyAnimation*){:?} setKeyPath:{:?} ({:?})]", this, path, to_rust_string(env, path));
+    log_dbg!("[(CAPropertyAnimation*){:?} setKeyPath:{:?} ({:?})]", this, path, (path != nil).then(|| to_rust_string(env, path)));
     let path_copy: id = msg![env; path copy];
     let old = std::mem::replace(&mut env.objc.borrow_mut::<CAPropertyAnimationHostObject>(this).key_path, path_copy);
     release(env, old);
@@ -407,6 +518,96 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @end
 
+
+@implementation CAKeyframeAnimation: CAPropertyAnimation
+
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this, Box::<CAKeyframeAnimationHostObject>::default(), &mut env.mem)
+}
+
+- (id)init {
+    let object: id = msg_super![env; this init];
+    // Segment timing is independent of the optional overall curve.
+    () = msg![env; object setTimingFunction:nil];
+    object
+}
+
+- (id)values {
+    env.objc.borrow::<CAKeyframeAnimationHostObject>(this).values
+}
+- (())setValues:(id)values {
+    let copy: id = msg![env; values copy];
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<CAKeyframeAnimationHostObject>(this).values, copy);
+    release(env, old);
+}
+
+- (id)keyTimes {
+    env.objc.borrow::<CAKeyframeAnimationHostObject>(this).key_times
+}
+- (())setKeyTimes:(id)times {
+    let copy: id = msg![env; times copy];
+    let count: u32 = msg![env; copy count];
+    let mut numeric = Vec::new();
+    for i in 0..count {
+        let value: id = msg![env; copy objectAtIndex:i];
+        let time: f32 = msg![env; value floatValue];
+        if !(0.0..=1.0).contains(&time) || numeric.last().is_some_and(|&last| last > time) {
+            numeric.clear();
+            break;
+        }
+        numeric.push(time);
+    }
+    if numeric.first() != Some(&0.0) || numeric.last() != Some(&1.0) {
+        numeric.clear();
+    }
+    let state = env.objc.borrow_mut::<CAKeyframeAnimationHostObject>(this);
+    state.times = numeric;
+    let old = std::mem::replace(&mut state.key_times, copy);
+    release(env, old);
+}
+
+- (id)timingFunctions {
+    env.objc.borrow::<CAKeyframeAnimationHostObject>(this).timing_functions
+}
+- (())setTimingFunctions:(id)funcs {
+    let copy: id = msg![env; funcs copy];
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<CAKeyframeAnimationHostObject>(this).timing_functions, copy);
+    release(env, old);
+}
+
+- (id)calculationMode {
+    let discrete = env.objc.borrow::<CAKeyframeAnimationHostObject>(this).discrete;
+    get_static_str(env, if discrete { "discrete" } else { "linear" })
+}
+- (())setCalculationMode:(id)mode {
+    let discrete = mode != nil && to_rust_string(env, mode) == "discrete";
+    env.objc.borrow_mut::<CAKeyframeAnimationHostObject>(this).discrete = discrete;
+}
+
+- (id)copyWithZone:(NSZonePtr)_zone {
+    let mut state = env.objc.borrow::<CAKeyframeAnimationHostObject>(this).clone();
+    retain(env, state.values);
+    retain(env, state.key_times);
+    retain(env, state.timing_functions);
+    retain(env, state.superclass.key_path);
+    let base = &mut state.superclass.superclass;
+    retain(env, base.delegate);
+    retain(env, base.timing_function);
+    base.started_at = None;
+    base.finished = false;
+    let class = msg![env; this class];
+    env.objc.alloc_object(class, Box::new(state), &mut env.mem)
+}
+
+- (())dealloc {
+    let &CAKeyframeAnimationHostObject { values, key_times, timing_functions, .. } = env.objc.borrow(this);
+    release(env, values);
+    release(env, key_times);
+    release(env, timing_functions);
+    msg_super![env; this dealloc]
+}
+
+@end
 
 @implementation CATransition : CAAnimation
 

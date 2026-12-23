@@ -14,6 +14,8 @@ use std::num::FpCategory;
 // TODO: move to `fenv.h`
 type FERoundingDirection = i32;
 const FE_TONEAREST: FERoundingDirection = 0x000000;
+const FE_UPWARD: FERoundingDirection = 0x400000;
+const FE_DOWNWARD: FERoundingDirection = 0x800000;
 const FE_TOWARDZERO: FERoundingDirection = 0xc00000;
 
 #[derive(Default)]
@@ -426,40 +428,41 @@ fn modff(env: &mut Environment, val: f32, iptr: MutPtr<f32>) -> f32 {
     env.mem.write(iptr, ivalue);
     val - ivalue
 }
-fn rint(env: &mut Environment, arg: f64) -> f64 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    match env.libc_state.math.rounding_direction {
-        FE_TONEAREST => {
-            // As tested on both macOS and iOS Simulator, by default it
-            // rounds to the nearest integer with ties on even
-            arg.round_ties_even()
-        }
+fn round_in_direction(arg: f64, direction: FERoundingDirection) -> f64 {
+    match direction {
+        FE_TONEAREST => arg.round_ties_even(),
+        FE_UPWARD => arg.ceil(),
+        FE_DOWNWARD => arg.floor(),
         FE_TOWARDZERO => arg.trunc(),
-        _ => unimplemented!(),
+        _ => unreachable!(),
     }
+}
+
+fn nearbyint(env: &mut Environment, arg: f64) -> f64 {
+    round_in_direction(arg, env.libc_state.math.rounding_direction)
+}
+fn nearbyintf(env: &mut Environment, arg: f32) -> f32 {
+    nearbyint(env, arg.into()) as f32
+}
+
+fn rint(env: &mut Environment, arg: f64) -> f64 {
+    // The guest does not yet record the inexact exception for rint.
+    nearbyint(env, arg)
 }
 fn rintf(env: &mut Environment, arg: f32) -> f32 {
-    rint(env, arg.into()) as f32
+    nearbyintf(env, arg)
 }
 fn lrint(env: &mut Environment, arg: f64) -> i32 {
-    // TODO: handle errno properly
-    set_errno(env, 0);
-
-    let clamped = arg.clamp(i32::MIN as f64, i32::MAX as f64);
-    match env.libc_state.math.rounding_direction {
-        FE_TONEAREST => {
-            // As tested on both macOS and iOS Simulator, by default it
-            // rounds to the nearest integer with ties on even
-            clamped.round_ties_even() as i32
-        }
-        FE_TOWARDZERO => clamped.trunc() as i32,
-        _ => unimplemented!(),
-    }
+    nearbyint(env, arg) as i32
 }
 fn lrintf(env: &mut Environment, arg: f32) -> i32 {
     lrint(env, arg.into())
+}
+fn llrint(env: &mut Environment, arg: f64) -> i64 {
+    nearbyint(env, arg) as i64
+}
+fn llrintf(env: &mut Environment, arg: f32) -> i64 {
+    llrint(env, arg.into())
 }
 
 // Rounding direction
@@ -467,9 +470,34 @@ fn fegetround(env: &mut Environment) -> i32 {
     env.libc_state.math.rounding_direction
 }
 fn fesetround(env: &mut Environment, round: i32) -> i32 {
-    assert!(round == FE_TONEAREST || round == FE_TOWARDZERO); // TODO
-    env.libc_state.math.rounding_direction = round;
-    0 // Success
+    match round {
+        FE_TONEAREST | FE_TOWARDZERO | FE_DOWNWARD | FE_UPWARD => {
+            env.libc_state.math.rounding_direction = round;
+            0
+        }
+        _ => 1,
+    }
+}
+
+#[test]
+fn directed_integer_rounding() {
+    for (direction, positive, negative) in [
+        (FE_TONEAREST, 2.0, -2.0),
+        (FE_TOWARDZERO, 2.0, -2.0),
+        (FE_UPWARD, 3.0, -2.0),
+        (FE_DOWNWARD, 2.0, -3.0),
+    ] {
+        assert_eq!(round_in_direction(2.5, direction), positive);
+        assert_eq!(round_in_direction(-2.5, direction), negative);
+        assert_eq!(
+            round_in_direction(-0.0, direction).to_bits(),
+            (-0.0f64).to_bits()
+        );
+        assert!(round_in_direction(f64::NAN, direction).is_nan());
+        assert_eq!(round_in_direction(f64::INFINITY, direction), f64::INFINITY);
+    }
+    assert_eq!(round_in_direction(-3.5, FE_TONEAREST), -4.0);
+    assert_eq!(round_in_direction(-3.9, FE_TOWARDZERO), -3.0);
 }
 
 // Remainder functions
@@ -615,10 +643,14 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(truncf(_)),
     export_c_func!(modf(_, _)),
     export_c_func!(modff(_, _)),
+    export_c_func!(nearbyint(_)),
+    export_c_func!(nearbyintf(_)),
     export_c_func!(rint(_)),
     export_c_func!(rintf(_)),
     export_c_func!(lrint(_)),
     export_c_func!(lrintf(_)),
+    export_c_func!(llrint(_)),
+    export_c_func!(llrintf(_)),
     // Rounding direction
     export_c_func!(fegetround()),
     export_c_func!(fesetround(_)),

@@ -26,6 +26,7 @@ use crate::frameworks::core_animation::ca_animation::{
 use crate::frameworks::core_animation::ca_layer::remove_anonymous_animation;
 use crate::frameworks::core_animation::{ca_layer::CALayerHostObject, CACurrentMediaTime};
 use crate::frameworks::core_foundation::time::CFTimeInterval;
+use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
 use crate::frameworks::core_graphics::cg_color::CGColorHostObject;
 use crate::frameworks::foundation::ns_string::{from_rust_string, to_rust_string};
 use crate::objc::{id, msg, nil, release, retain};
@@ -133,7 +134,11 @@ impl State {
             }
 
             let timing_function: id = msg![env; animation timingFunction];
-            let interpolation_amount: f32 = msg![env; timing_function _solveForInput: progress];
+            let interpolation_amount: f32 = if timing_function == nil {
+                progress
+            } else {
+                msg![env; timing_function _solveForInput: progress]
+            };
 
             if current_repeat >= effective_repeat_count {
                 let removed_on_completion: bool = msg![env; animation isRemovedOnCompletion];
@@ -161,12 +166,17 @@ impl State {
             // Property animations follow their key path; transitions operate
             // on cached layer content in the compositor instead.
 
-            let from_value: id = msg![env; animation fromValue];
-            let to_value: id = msg![env; animation toValue];
-            let by_value: id = msg![env; animation byValue];
+            let Some((from_value, to_value, by_value, interpolation_amount)) =
+                super::ca_animation::property_values(env, animation, interpolation_amount)
+            else {
+                continue;
+            };
 
             // Update values only in the presentation layer
             let key_path: id = msg![env; animation keyPath];
+            if key_path == nil {
+                continue;
+            }
             let key_path = to_rust_string(env, key_path);
             // Only these properties are animatable
             // TODO: Implement for all properties
@@ -212,18 +222,6 @@ impl State {
                     );
                     presentation.bounds = from_value + by_value * interpolation_amount;
                 }
-                "cornerRadius" => {
-                    let from_value = id_as_option(from_value).map(|obj| msg![env; obj floatValue]);
-                    let to_value = id_as_option(to_value).map(|obj| msg![env; obj floatValue]);
-                    let by_value = id_as_option(by_value).map(|obj| msg![env; obj floatValue]);
-                    let (from_value, by_value) = get_from_and_by_values(
-                        Some(presentation.corner_radius),
-                        from_value,
-                        to_value,
-                        by_value,
-                    );
-                    presentation.corner_radius = from_value + by_value * interpolation_amount;
-                }
                 "hidden" => {
                     let from_value = id_as_option(from_value)
                         .map(|obj| msg![env; obj boolValue])
@@ -242,17 +240,41 @@ impl State {
                     );
                     presentation.hidden = (from_value + by_value * interpolation_amount) > 0.5;
                 }
-                "opacity" => {
-                    let from_value = id_as_option(from_value).map(|obj| msg![env; obj floatValue]);
-                    let to_value = id_as_option(to_value).map(|obj| msg![env; obj floatValue]);
-                    let by_value = id_as_option(by_value).map(|obj| msg![env; obj floatValue]);
-                    let (from_value, by_value) = get_from_and_by_values(
-                        Some(presentation.opacity),
-                        from_value,
-                        to_value,
-                        by_value,
-                    );
-                    presentation.opacity = from_value + by_value * interpolation_amount;
+                path @ ("cornerRadius"
+                | "opacity"
+                | "position.x"
+                | "position.y"
+                | "transform.rotation"
+                | "transform.rotation.z"
+                | "transform.scale"
+                | "transform.scale.x"
+                | "transform.scale.y"
+                | "transform.translation.x"
+                | "transform.translation.y") => {
+                    let from = id_as_option(from_value).map(|obj| msg![env; obj floatValue]);
+                    let to = id_as_option(to_value).map(|obj| msg![env; obj floatValue]);
+                    let by = id_as_option(by_value).map(|obj| msg![env; obj floatValue]);
+                    let interpolate = |current: f32| {
+                        let (start, change) = get_from_and_by_values(Some(current), from, to, by);
+                        start + change * interpolation_amount
+                    };
+                    match path {
+                        "opacity" => presentation.opacity = interpolate(presentation.opacity),
+                        "cornerRadius" => {
+                            presentation.corner_radius = interpolate(presentation.corner_radius)
+                        }
+                        "position.x" => {
+                            presentation.position.x = interpolate(presentation.position.x)
+                        }
+                        "position.y" => {
+                            presentation.position.y = interpolate(presentation.position.y)
+                        }
+                        _ => apply_transform_component(
+                            &mut presentation.affine_transform,
+                            path,
+                            interpolate,
+                        ),
+                    }
                 }
                 "position" => {
                     let from_value =
@@ -267,7 +289,7 @@ impl State {
                     );
                     presentation.position = from_value + by_value * interpolation_amount;
                 }
-                _ => panic!("Attempted to animate on key {}", key_path),
+                _ => log_dbg!("Unsupported animation key path: {}", key_path),
             }
         }
 
@@ -327,6 +349,59 @@ impl State {
             release(env, layer);
         }
     }
+}
+
+// Animate a component in local layer space. Editing the linear part must
+// preserve the layer's translation and any orientation already applied by UIKit.
+fn apply_transform_component(
+    t: &mut CGAffineTransform,
+    path: &str,
+    interpolate: impl FnOnce(f32) -> f32,
+) {
+    let sx = t.a.hypot(t.b);
+    let sy = t.c.hypot(t.d);
+    match path {
+        "transform.rotation" | "transform.rotation.z" => {
+            let angle = t.b.atan2(t.a);
+            let (sin, cos) = (interpolate(angle) - angle).sin_cos();
+            (t.a, t.b) = (t.a * cos - t.b * sin, t.a * sin + t.b * cos);
+            (t.c, t.d) = (t.c * cos - t.d * sin, t.c * sin + t.d * cos);
+        }
+        "transform.scale" | "transform.scale.x" | "transform.scale.y" => {
+            let scale = interpolate(if path == "transform.scale.y" { sy } else { sx });
+            if path != "transform.scale.y" {
+                (t.a, t.b) = if sx > 0.0 {
+                    (t.a * scale / sx, t.b * scale / sx)
+                } else {
+                    (scale, 0.0)
+                };
+            }
+            if path != "transform.scale.x" {
+                (t.c, t.d) = if sy > 0.0 {
+                    (t.c * scale / sy, t.d * scale / sy)
+                } else {
+                    (0.0, scale)
+                };
+            }
+        }
+        "transform.translation.x" => t.tx = interpolate(t.tx),
+        "transform.translation.y" => t.ty = interpolate(t.ty),
+        _ => log_dbg!("Unsupported layer transform component: {path}"),
+    }
+}
+
+#[test]
+fn scale_and_rotation_preserve_translation() {
+    let mut t = CGAffineTransform::make_rotation(std::f32::consts::FRAC_PI_2)
+        .concat(CGAffineTransform::make_translation(12.0, -43.0));
+    apply_transform_component(&mut t, "transform.scale", |_| 2.0);
+    assert!((t.b - 2.0).abs() < 0.001 && (t.c + 2.0).abs() < 0.001);
+    apply_transform_component(&mut t, "transform.rotation.z", |_| 0.0);
+    assert!((t.a - 2.0).abs() < 0.001 && (t.d - 2.0).abs() < 0.001);
+    assert!(t.tx == 12.0 && t.ty == -43.0);
+    apply_transform_component(&mut t, "transform.scale.x", |_| 0.0);
+    apply_transform_component(&mut t, "transform.scale.x", |_| 0.5);
+    assert!(t.a == 0.5 && t.b == 0.0 && (t.d - 2.0).abs() < 0.001);
 }
 
 fn get_from_and_by_values<T>(

@@ -948,6 +948,20 @@ extern id const kCATransition,kCATransitionFromRight,kCATransitionFromLeft,kCATr
 - (void)setByValue:(id)value;
 - (id)byValue;
 @end
+extern id const kCAAnimationLinear,kCAAnimationDiscrete;
+@interface CAKeyframeAnimation : NSObject
++ (id)animationWithKeyPath:(id)path;
+- (id)keyPath;
+- (void)setKeyTimes:(id)times;
+- (id)keyTimes;
+- (void)setValues:(id)values;
+- (id)values;
+- (void)setTimingFunctions:(id)funcs;
+- (id)timingFunctions;
+- (void)setCalculationMode:(id)mode;
+- (id)calculationMode;
+- (void)setDuration:(double)duration;
+@end
 @interface RedrawView : UIView { @public unsigned draws; CGRect drawn; }
 @end
 @implementation RedrawView
@@ -4345,6 +4359,52 @@ extern BOOL CFNumberFormatterGetValueFromString(id,id,NSRange *,int,void *);
     raiseOnExactness:(BOOL)exact raiseOnOverflow:(BOOL)overflow
     raiseOnUnderflow:(BOOL)underflow raiseOnDivideByZero:(BOOL)zero;
 @end
+extern double nearbyint(double);
+extern float nearbyintf(float);
+extern long long llrint(double);
+extern int fegetround(void);
+extern int fesetround(int);
+static unsigned keyframe_smoke(void) {
+    unsigned failures=0;
+    id one=[NSNumber numberWithFloat:1.0f], peak=[NSNumber numberWithFloat:2.0f];
+    NSArray *values=[NSArray arrayWithObjects:one,peak,one,(id)0];
+    NSArray *times=[NSArray arrayWithObjects:[NSNumber numberWithInt:0],[NSNumber numberWithFloat:0.25f],one,(id)0];
+    id linear=[CAMediaTimingFunction functionWithControlPoints:0 :0 :1 :1];
+    CAKeyframeAnimation *anim=[CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    failures += ![[anim calculationMode] isEqualToString:kCAAnimationLinear];
+    [anim setValues:values]; [anim setKeyTimes:times];
+    [anim setTimingFunctions:[NSArray arrayWithObjects:linear,linear,(id)0]];
+    [anim setDuration:2.0];
+    CALayer *layer=[[CALayer alloc] init];
+    [layer addAnimation:anim forKey:@"pulse"];
+    CAKeyframeAnimation *copy=[layer animationForKey:@"pulse"];
+    [anim setValues:0]; [anim setKeyTimes:0]; [anim setTimingFunctions:0];
+    [anim setCalculationMode:kCAAnimationDiscrete];
+    failures += copy==anim || ![[copy keyPath] isEqualToString:@"transform.scale"];
+    failures += [[copy values] count]!=3 || [[copy values] objectAtIndex:1]!=peak;
+    failures += [[copy keyTimes] count]!=3 || [[copy timingFunctions] count]!=2;
+    failures += ![[copy calculationMode] isEqualToString:kCAAnimationLinear];
+    failures += ![[anim calculationMode] isEqualToString:kCAAnimationDiscrete];
+    [layer removeAllAnimations]; [layer release];
+    return failures;
+}
+
+static unsigned rounding_smoke(void) {
+    unsigned failures=0;
+    int saved=fegetround();
+    // Call the imported functions even when Clang can fold the operands.
+    double (*volatile rounded)(double)=nearbyint;
+    float (*volatile roundedFloat)(float)=nearbyintf;
+    long long (*volatile wide)(double)=llrint;
+    failures += fesetround(0)!=0 || rounded(2.5)!=2 || roundedFloat(-3.5f)!=-4;
+    failures += fesetround(0x400000)!=0 || rounded(2.1)!=3 || roundedFloat(-2.9f)!=-2;
+    failures += fesetround(0x800000)!=0 || rounded(2.9)!=2 || roundedFloat(-2.1f)!=-3;
+    failures += fesetround(0xc00000)!=0 || rounded(-2.9)!=-2 || wide(5000000000.9)!=5000000000LL;
+    failures += fesetround(7)==0 || fegetround()!=0xc00000;
+    failures += fesetround(saved)!=0;
+    return failures;
+}
+
 static unsigned decimal_smoke(void) {
     unsigned failures=0;
     failures += [@" \t-9000000000.25" longLongValue]!=-9000000000LL;
@@ -4968,7 +5028,7 @@ static unsigned foundation_compat_smoke(void) {
     unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
-    failures += number_storage_smoke()+positional_format_smoke()+decimal_smoke();
+    failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();
     failures += runtime_io_smoke();
     id domain=kCFPreferencesCurrentApplication,key=@"CompatibilityValue";
     unsigned char valid=9;
