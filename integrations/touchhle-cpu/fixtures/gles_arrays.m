@@ -9,6 +9,7 @@ typedef struct { float x,y; } CGPoint;
 typedef struct { float width,height; } CGSize;
 typedef struct { CGPoint origin; CGSize size; } CGRect;
 extern GLenum glGetError(void);
+extern void glCompressedTexImage2D(GLenum,GLint,GLenum,GLsizei,GLsizei,GLint,GLsizei,const void *);
 extern void glGetIntegerv(GLenum,GLint *);
 extern void glGetPointerv(GLenum,void **);
 extern unsigned char glIsEnabled(GLenum);
@@ -166,6 +167,11 @@ int main(void) {
     multisample(framebuffer,renderbuffer);
     glViewport(0,0,64,64); glClearColor(0,0,0,1); glColor4f(1,0,0,1);
     const void *unused=(const void *)(uintptr_t)0x60000000;
+    // A rejected extension probe must leave the context usable for fallback.
+    glCompressedTexImage2D(0x0de1,0,0x8c92,4,4,0,8,NULL);
+    CHECK(glGetError()==0x0500 && glGetError()==0);
+    glCompressedTexImage2D(0x0de1,0,0x8c02,8,8,0,-1,NULL);
+    CHECK(glGetError()==0x0501 && glGetError()==0);
     glVertexPointer(3,FLOAT,0,unused);
     glNormalPointer(FLOAT,0,unused);
     glColorPointer(4,FLOAT,0,unused);

@@ -70,6 +70,16 @@ pub enum FsNodeType {
     Directory,
 }
 
+/// Attributes of a single guest file or directory. Desktop files must never
+/// expose the host account's UID, GID or name to the guest.
+pub(crate) struct FileAttributes {
+    pub kind: FsNodeType,
+    pub size: u64,
+    pub modified: i64,
+    pub permissions: Option<u32>,
+    pub ownership: Option<(u32, u32)>,
+}
+
 #[derive(Debug)]
 enum FsNode {
     File {
@@ -955,6 +965,54 @@ impl Fs {
             let _ = host_path;
             Err(FsError::IoError(std::io::ErrorKind::Unsupported.into()))
         }
+    }
+
+    pub(crate) fn file_attributes(&self, path: &GuestPath) -> Option<FileAttributes> {
+        // One stat covers the entire dictionary, even over the live transport.
+        if let Some((fs, path)) = self.live_path(path) {
+            let meta = fs.stat(&path).ok()?;
+            let kind = if meta.is_dir() {
+                FsNodeType::Directory
+            } else if meta.is_file() {
+                FsNodeType::File
+            } else {
+                return None;
+            };
+            return Some(FileAttributes {
+                kind,
+                size: meta.size,
+                modified: meta.modified,
+                permissions: Some(meta.mode & 0o777),
+                ownership: Some((meta.uid, meta.gid)),
+            });
+        }
+
+        let parts = resolve_path(path, Some(&self.working_directory));
+        let node = self.lookup_node_inner(&parts)?;
+        let kind = match node {
+            FsNode::Directory { .. } => FsNodeType::Directory,
+            FsNode::File { .. } => FsNodeType::File,
+        };
+        let (size, modified) = if let FsNode::File {
+            location: FileLocation::ResourceFilePath(name),
+            ..
+        } = node
+        {
+            let mut file = paths::ResourceFile::open(name).ok()?;
+            (file.get().seek(std::io::SeekFrom::End(0)).ok()?, 0)
+        } else {
+            (self.size(path).ok()?, self.modified(path).ok()?)
+        };
+        // Standalone IPA runs use a virtual mobile-owned app container.
+        let mobile = self.home_directory.as_str().starts_with('/')
+            && parts.starts_with(&resolve_path(&self.home_directory, None));
+        Some(FileAttributes {
+            kind,
+            size,
+            modified,
+            permissions: self.permissions(path).ok(),
+            ownership: mobile.then_some((501, 501)),
+        })
     }
 
     pub fn permissions(&self, path: &GuestPath) -> Result<u32, FsError> {

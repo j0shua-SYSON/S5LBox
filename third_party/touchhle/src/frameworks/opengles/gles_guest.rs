@@ -1405,10 +1405,20 @@ fn glCompressedTexImage2D(
     image_size: GLsizei,
     data: ConstVoidPtr,
 ) {
+    // A probe for an unavailable compression extension is a guest GL error.
+    // Reject it before consulting the data pointer or calling either backend.
+    if target != gles11::TEXTURE_2D
+        || !SUPPORTED_COMPRESSED_TEXTURE_FORMATS.contains(&internalformat)
+    {
+        gl_buffer_error(env, gles11::INVALID_ENUM);
+        return;
+    }
+    if width < 0 || height < 0 || border != 0 || image_size < 0 {
+        gl_buffer_error(env, gles11::INVALID_VALUE);
+        return;
+    }
     with_ctx_and_mem(env, |gles, mem| unsafe {
-        let data = mem
-            .ptr_at(data.cast::<u8>(), image_size.try_into().unwrap())
-            .cast();
+        let data = mem.ptr_at(data.cast::<u8>(), image_size as usize).cast();
         gles.CompressedTexImage2D(
             target,
             level,

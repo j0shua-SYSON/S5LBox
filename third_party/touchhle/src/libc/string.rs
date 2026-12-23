@@ -295,6 +295,22 @@ fn strncat(env: &mut Environment, s1: MutPtr<u8>, s2: ConstPtr<u8>, n: GuestUSiz
 fn strstr(env: &mut Environment, string: ConstPtr<u8>, substring: ConstPtr<u8>) -> ConstPtr<u8> {
     GenericChar::<u8>::strstr(env, string, substring)
 }
+fn strcasestr(
+    env: &mut Environment,
+    string: ConstPtr<u8>,
+    substring: ConstPtr<u8>,
+) -> ConstPtr<u8> {
+    let needle = env.mem.cstr_at(substring);
+    if needle.is_empty() {
+        return string;
+    }
+    env.mem
+        .cstr_at(string)
+        .windows(needle.len())
+        .position(|candidate| candidate.eq_ignore_ascii_case(needle))
+        .map_or(Ptr::null(), |index| string + index as GuestUSize)
+}
+
 fn strchr(env: &mut Environment, path: ConstPtr<u8>, c: u8) -> ConstPtr<u8> {
     GenericChar::<u8>::strchr(env, path, c)
 }
@@ -345,6 +361,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(strncasecmp(_, _, _)),
     export_c_func!(strncat(_, _, _)),
     export_c_func!(strstr(_, _)),
+    export_c_func!(strcasestr(_, _)),
     export_c_func!(strchr(_, _)),
     export_c_func!(strrchr(_, _)),
     export_c_func!(strpbrk(_, _)),

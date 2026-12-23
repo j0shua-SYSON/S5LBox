@@ -9,7 +9,7 @@ use super::{ns_array, ns_string, NSInteger, NSUInteger};
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::foundation::ns_error::{NSCocoaErrorDomain, NSFileReadNoSuchFileError};
 use crate::frameworks::foundation::ns_string::get_static_str;
-use crate::fs::{FsError, GuestPath, GuestPathBuf};
+use crate::fs::{FsError, FsNodeType, GuestPath, GuestPathBuf};
 use crate::mem::{ConstPtr, MutPtr, Ptr};
 use crate::objc::{
     autorelease, id, msg, msg_class, msg_super, nil, objc_classes, release, ClassExports, HostObject,
@@ -26,6 +26,10 @@ type NSSearchPathDomainMask = NSUInteger;
 const NSUserDomainMask: NSSearchPathDomainMask = 1;
 
 pub const NSFileModificationDate: &str = "NSFileModificationDate";
+const NSFileOwnerAccountName: &str = "NSFileOwnerAccountName";
+const NSFileOwnerAccountID: &str = "NSFileOwnerAccountID";
+const NSFileGroupOwnerAccountName: &str = "NSFileGroupOwnerAccountName";
+const NSFileGroupOwnerAccountID: &str = "NSFileGroupOwnerAccountID";
 pub const NSFileSize: &str = "NSFileSize";
 pub const NSFilePosixPermissions: &str = "NSFilePosixPermissions";
 const NSFileSystemFreeSize: &str = "NSFileSystemFreeSize";
@@ -37,6 +41,22 @@ pub const CONSTANTS: ConstantExports = &[
     (
         "_NSFileModificationDate",
         HostConstant::NSString(NSFileModificationDate),
+    ),
+    (
+        "_NSFileOwnerAccountName",
+        HostConstant::NSString(NSFileOwnerAccountName),
+    ),
+    (
+        "_NSFileOwnerAccountID",
+        HostConstant::NSString(NSFileOwnerAccountID),
+    ),
+    (
+        "_NSFileGroupOwnerAccountName",
+        HostConstant::NSString(NSFileGroupOwnerAccountName),
+    ),
+    (
+        "_NSFileGroupOwnerAccountID",
+        HostConstant::NSString(NSFileGroupOwnerAccountID),
     ),
     ("_NSFileSize", HostConstant::NSString(NSFileSize)),
     (
@@ -476,9 +496,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)fileAttributesAtPath:(id)path // NSString *
               traverseLink:(bool)traverse {
-    // TODO: other attributes
-    log_once!("Warning: NSFileManager file attributes support type, modification date, size and available POSIX permissions.");
-
     let path = ns_string::to_rust_string(env, path); // TODO: avoid copy
     // TODO: traverse link
     log_dbg!("[(NSFileManager *){:?} fileAttributesAtPath:{} traverse:{}]", this, path, traverse);
@@ -489,9 +506,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)attributesOfItemAtPath:(id)path // NSString *
                        error:(MutPtr<id>)error { // NSError **
-    // TODO: other attributes
-    log_once!("Warning: NSFileManager file attributes support type, modification date, size and available POSIX permissions.");
-
     let path = ns_string::to_rust_string(env, path); // TODO: avoid copy
     // TODO: traverse link
     log_dbg!("[(NSFileManager *){:?} attributesOfItemAtPath:{} error:{:?}]", this, path, error);
@@ -545,23 +559,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 /// Helper function for `fileAttributesAtPath:traverseLink:` and
 /// `attributesOfItemAtPath:error:`
 fn file_attributes_common(env: &mut Environment, guest_path: &GuestPath) -> id {
-    if !env.fs.exists(guest_path) {
-        log!(
-            "file_attributes_common() called with file that does not exist: {:?}, Returning nil",
-            guest_path
-        );
+    let Some(attributes) = env.fs.file_attributes(guest_path) else {
         return nil;
-    }
-
-    // TODO: support more attributes
-    let unix_timestamp: f64 = env.fs.modified(guest_path).unwrap() as f64;
-    let unix_ref_date: id = msg_class![env; NSDate dateWithTimeIntervalSince1970:0f64];
-    let unix_date: id =
-        msg_class![env; NSDate dateWithTimeInterval:unix_timestamp sinceDate:unix_ref_date];
-
-    let size = env.fs.size(guest_path).unwrap();
+    };
+    let timestamp = attributes.modified as f64;
+    let unix_date: id = msg_class![env; NSDate dateWithTimeIntervalSince1970:timestamp];
+    let size = attributes.size;
     let size_num: id = msg_class![env; NSNumber numberWithUnsignedLongLong:size];
-
     let dict = msg_class![env; NSMutableDictionary new];
 
     let modif_date_key = get_static_str(env, NSFileModificationDate);
@@ -569,21 +573,53 @@ fn file_attributes_common(env: &mut Environment, guest_path: &GuestPath) -> id {
 
     let size_key = get_static_str(env, NSFileSize);
     () = msg![env; dict setObject:size_num forKey:size_key];
-    if let Ok(mode) = env.fs.permissions(guest_path) {
+    if let Some(mode) = attributes.permissions {
         let key = get_static_str(env, NSFilePosixPermissions);
         let mode: id = msg_class![env; NSNumber numberWithUnsignedInt:mode];
         () = msg![env; dict setObject:mode forKey:key];
     }
 
-    let file_type_key = get_static_str(env, NSFileType);
-    // TODO: other types
-    if env.fs.is_file(guest_path) {
-        let file_type_regular = get_static_str(env, NSFileTypeRegular);
-        () = msg![env; dict setObject:file_type_regular forKey:file_type_key];
-    } else if env.fs.is_dir(guest_path) {
-        let file_type_directory = get_static_str(env, NSFileTypeDirectory);
-        () = msg![env; dict setObject:file_type_directory forKey:file_type_key];
+    if let Some((uid, gid)) = attributes.ownership {
+        // Resolve only known guest accounts. Keep unknown numeric owners.
+        for (number, id_key, name_key, name) in [
+            (
+                uid,
+                NSFileOwnerAccountID,
+                NSFileOwnerAccountName,
+                match uid {
+                    0 => Some("root"),
+                    501 => Some("mobile"),
+                    _ => None,
+                },
+            ),
+            (
+                gid,
+                NSFileGroupOwnerAccountID,
+                NSFileGroupOwnerAccountName,
+                match gid {
+                    0 => Some("wheel"),
+                    501 => Some("mobile"),
+                    _ => None,
+                },
+            ),
+        ] {
+            let value: id = msg_class![env; NSNumber numberWithUnsignedInt:number];
+            let key = get_static_str(env, id_key);
+            () = msg![env; dict setObject:value forKey:key];
+            if let Some(name) = name {
+                let key = get_static_str(env, name_key);
+                let value = get_static_str(env, name);
+                () = msg![env; dict setObject:value forKey:key];
+            }
+        }
     }
+    let kind = match attributes.kind {
+        FsNodeType::Directory => NSFileTypeDirectory,
+        FsNodeType::File => NSFileTypeRegular,
+    };
+    let key = get_static_str(env, NSFileType);
+    let value = get_static_str(env, kind);
+    () = msg![env; dict setObject:value forKey:key];
 
     let dict_imm = msg![env; dict copy];
     release(env, dict);

@@ -372,8 +372,12 @@ static unsigned calendar_smoke(void) {
     double media=CACurrentMediaTime();
     unsigned long long machAfter=mach_absolute_time();
     failures += sizeof(ticks)!=4 || CLOCKS_PER_SEC!=1000000;
-    failures += ticks<machBefore/1000 || ticks>machAfter/1000;
-    failures += media<(double)machBefore/1.0e9 || media>(double)machAfter/1.0e9;
+    // Compare in nanoseconds without requiring a 64-bit divide or a
+    // 64-bit integer-to-double helper in this standalone ARMv6 fixture.
+    unsigned long long clockNS=(unsigned long long)ticks*1000;
+    unsigned long long mediaNS=(unsigned long long)(unsigned)(media*1.0e6)*1000;
+    failures += clockNS+999<machBefore || clockNS>machAfter;
+    failures += mediaNS+1000<machBefore || mediaNS>machAfter+1;
     id pool=[[NSAutoreleasePool alloc] init];
     id reference=[NSDate dateWithTimeIntervalSinceReferenceDate:0];
     id system=CFTimeZoneCopySystem();
@@ -783,6 +787,7 @@ static unsigned ordinaryManagerDeallocations;
 @end
 extern id NSTemporaryDirectory(void);
 extern id const NSFilePosixPermissions;
+extern id const NSFileOwnerAccountName,NSFileOwnerAccountID,NSFileGroupOwnerAccountName,NSFileGroupOwnerAccountID;
 static unsigned permissions_smoke(BOOL unavailable) {
     unsigned failures=0;
     NSFileManager *fm=[NSFileManager defaultManager];
@@ -802,6 +807,10 @@ static unsigned permissions_smoke(BOOL unavailable) {
     }
     failures += !created || error!=0;
     id attrs=[fm attributesOfItemAtPath:base error:&error];
+    failures += ![[attrs objectForKey:NSFileOwnerAccountName] isEqualToString:@"mobile"];
+    failures += ![[attrs objectForKey:NSFileGroupOwnerAccountName] isEqualToString:@"mobile"];
+    failures += [[attrs objectForKey:NSFileOwnerAccountID] unsignedLongValue]!=501;
+    failures += [[attrs objectForKey:NSFileGroupOwnerAccountID] unsignedLongValue]!=501;
     failures += [[attrs objectForKey:NSFilePosixPermissions] unsignedLongValue]!=0750 || error!=0;
     attrs=[fm attributesOfItemAtPath:child error:&error];
     failures += [[attrs objectForKey:NSFilePosixPermissions] unsignedLongValue]!=0750;
@@ -3194,6 +3203,11 @@ static unsigned scanner_numeric_smoke(void) {
 
 static unsigned scanner_string_smoke(void) {
     unsigned failures=0;
+    const char *extensions="GL_one GL_another GL_ONE";
+    char *(*volatile find)(const char *,const char *)=strcasestr;
+    failures += find(extensions,"gl_ONE")!=extensions;
+    failures += find(extensions,"aNoThEr")!=extensions+10;
+    failures += find(extensions,"")!=extensions || find(extensions,"ONE!")!=NULL;
     id sentinel=@"unchanged",part=sentinel;
     NSScanner *scanner=[NSScanner scannerWithString:@""];
     failures += [scanner scanUpToString:@";" intoString:&part] || part!=sentinel;

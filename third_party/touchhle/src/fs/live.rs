@@ -651,6 +651,36 @@ mod tests {
     }
 
     #[test]
+    fn file_attributes_use_one_guest_stat_and_preserve_owner_ids() {
+        let mut root = [0; 36];
+        root[16..20].copy_from_slice(&0o040700u32.to_be_bytes());
+        let mut file = [0; 36];
+        file[0..8].copy_from_slice(&1234u64.to_be_bytes());
+        file[8..16].copy_from_slice(&456i64.to_be_bytes());
+        file[16..20].copy_from_slice(&0o100640u32.to_be_bytes());
+        file[20..24].copy_from_slice(&501u32.to_be_bytes());
+        file[24..28].copy_from_slice(&27u32.to_be_bytes());
+        let files = scripted(vec![
+            (1, reply(0, &root)),
+            (1, reply(0, &file)),
+            (1, reply(2, &[])),
+        ]);
+        let home = format!(
+            "/var/mobile/Applications/{:08}-{:04}-{:04}-{:04}-{:012}",
+            1, 2, 3, 4, 5
+        );
+        let fs = super::super::Fs::new_live(files, &home).unwrap();
+        let path = fs.home_directory().join("Documents/save");
+        let attrs = fs.file_attributes(&path).unwrap();
+        assert!(matches!(attrs.kind, super::super::FsNodeType::File));
+        assert_eq!(attrs.size, 1234);
+        assert_eq!(attrs.modified, 456);
+        assert_eq!(attrs.permissions, Some(0o640));
+        assert_eq!(attrs.ownership, Some((501, 27)));
+        assert!(fs.file_attributes(&path).is_none());
+    }
+
+    #[test]
     fn mount_preserves_container_identity_and_path_boundaries() {
         let mut metadata = vec![0; 36];
         metadata[16..20].copy_from_slice(&0o040700u32.to_be_bytes());
