@@ -342,7 +342,7 @@ pub trait GuestArg: std::fmt::Debug + Sized {
 
 /// Read a single argument from registers or the stack. Call this for each
 /// argument in order.
-fn read_next_arg<T: GuestArg>(
+pub(crate) fn read_next_arg<T: GuestArg>(
     reg_offset: &mut usize,
     regs: &[u32],
     stack_ptr: ConstPtr<u32>,

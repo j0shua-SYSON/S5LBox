@@ -6,14 +6,14 @@
 //! `NSInvocation`.
 
 use super::ns_method_signature::{scalar_size, unqualified};
-use crate::abi::{extend_stack_for_args, write_next_arg, GuestArg};
+use crate::abi::{extend_stack_for_args, read_next_arg, write_next_arg, GuestArg};
 use crate::cpu::Cpu;
 use crate::frameworks::foundation::{NSInteger, NSUInteger};
 use crate::libc::string::strdup;
 use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
 use crate::objc::{
-    autorelease, id, msg, objc_classes, objc_msgSend, release, retain, ClassExports, HostObject,
-    SEL,
+    autorelease, id, msg, msg_class, nil, objc_classes, objc_msgSend, release, retain,
+    ClassExports, HostObject, SEL,
 };
 use crate::Environment;
 
@@ -33,7 +33,8 @@ impl Slot {
 
     fn size(self) -> usize {
         scalar_size(self.kind)
-            .unwrap_or_else(|| unimplemented!("NSInvocation type {}", self.kind as char)) as usize
+            .unwrap_or_else(|| unimplemented!("NSInvocation type {}", self.kind as char))
+            as usize
     }
 
     fn read(&mut self, env: &Environment, ptr: ConstVoidPtr) {
@@ -48,7 +49,8 @@ impl Slot {
     fn write(self, env: &mut Environment, ptr: MutVoidPtr) {
         let size = self.size();
         if size != 0 {
-            env.mem.bytes_at_mut(ptr.cast(), size as u32)
+            env.mem
+                .bytes_at_mut(ptr.cast(), size as u32)
                 .copy_from_slice(&self.value.to_le_bytes()[..size]);
         }
     }
@@ -59,7 +61,9 @@ impl Slot {
 
     fn retain(&mut self, env: &mut Environment) {
         match self.kind {
-            b'@' => { retain(env, self.object()); }
+            b'@' => {
+                retain(env, self.object());
+            }
             b'*' if self.value != 0 => {
                 self.value = strdup(env, ConstPtr::from_bits(self.value as u32)).to_bits() as u64;
             }
@@ -111,6 +115,83 @@ fn replace(env: &mut Environment, this: id, index: Option<usize>, mut slot: Slot
     if retained {
         previous.release(env);
     }
+}
+
+/// Handle an ordinary message missed by method lookup. Signature lookup and
+/// forwarding are themselves guest calls, so preserve the incoming ARM frame
+/// before either can replace its argument registers.
+pub(crate) fn try_forward(env: &mut Environment, receiver: id, selector: SEL) -> bool {
+    let regs = *env.cpu.regs();
+    let mut cmd = [0];
+    selector.to_regs(&mut cmd);
+    // A struct return uses a hidden first argument. Do not interpret it as id.
+    if regs[0] != receiver.to_bits() || regs[1] != cmd[0] {
+        return false;
+    }
+    if env
+        .objc
+        .object_has_method_named(&env.mem, receiver, "forwardingTargetForSelector:")
+    {
+        let target: id = msg![env; receiver forwardingTargetForSelector:selector];
+        env.cpu.regs_mut().copy_from_slice(&regs);
+        if target != nil
+            && target != receiver
+            && env.objc.object_has_method(&env.mem, target, selector)
+        {
+            env.cpu.regs_mut()[0] = target.to_bits();
+            objc_msgSend(env, target, selector);
+            return true;
+        }
+    }
+    if !env
+        .objc
+        .object_has_method_named(&env.mem, receiver, "forwardInvocation:")
+        || !env
+            .objc
+            .object_has_method_named(&env.mem, receiver, "methodSignatureForSelector:")
+    {
+        return false;
+    }
+    let sig: id = msg![env; receiver methodSignatureForSelector:selector];
+    if sig == nil {
+        env.cpu.regs_mut().copy_from_slice(&regs);
+        return false;
+    }
+
+    let invocation: id = msg_class![env; NSInvocation invocationWithMethodSignature:sig];
+    if invocation == nil {
+        env.cpu.regs_mut().copy_from_slice(&regs);
+        return false;
+    }
+    let state = env.objc.borrow_mut::<NSInvocationHostObject>(invocation);
+    let sp = ConstPtr::from_bits(regs[Cpu::SP]);
+    let mut word = 0;
+    for slot in &mut state.args {
+        let Some(size) = scalar_size(slot.kind) else {
+            env.cpu.regs_mut().copy_from_slice(&regs);
+            return false;
+        };
+        slot.value = if size > 4 {
+            read_next_arg::<u64>(&mut word, &regs, sp, &env.mem)
+        } else {
+            read_next_arg::<u32>(&mut word, &regs, sp, &env.mem) as u64
+        };
+    }
+    let Some(return_size) = scalar_size(state.result.kind) else {
+        env.cpu.regs_mut().copy_from_slice(&regs);
+        return false;
+    };
+    () = msg![env; receiver forwardInvocation:invocation];
+    let result = env.objc.borrow::<NSInvocationHostObject>(invocation).result;
+    let out = env.cpu.regs_mut();
+    out.copy_from_slice(&regs);
+    if return_size > 0 {
+        out[0] = result.low_word();
+    }
+    if return_size > 4 {
+        out[1] = (result.value >> 32) as u32;
+    }
+    true
 }
 
 pub const CLASSES: ClassExports = objc_classes! {

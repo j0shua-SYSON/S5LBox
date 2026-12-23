@@ -281,6 +281,11 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (id)objectForKey:(id)key;
 @end
 @interface NSMutableDictionary : NSDictionary @end
+extern const unsigned kCFTypeDictionaryKeyCallBacks[], kCFTypeDictionaryValueCallBacks[];
+extern id CFDictionaryCreateMutable(id,int,const void *,const void *);
+extern id CFDictionaryCreate(id,const id *,const id *,int,const void *,const void *);
+extern void CFDictionarySetValue(id,id,id);
+extern void CFDictionaryAddValue(id,id,id);
 extern _Bool CFDictionaryGetValueIfPresent(id,id,id *);
 extern _Bool CFDictionaryContainsKey(id,id);
 extern void CFDictionaryApplyFunction(id,void (*)(const void *,const void *,void *),void *);
@@ -3144,6 +3149,29 @@ static unsigned sort_smoke(void) {
     CFDictionaryApplyFunction(values,visitPair,&visits);
     failures += visits.count!=2 || visits.errors!=0;
     [values release];
+    // Non-zero capacity and separate raw/retaining key and value policies.
+    id value=[[NSObject alloc] init], raw=(id)0x100;
+    id dict=CFDictionaryCreateMutable(0,2,0,kCFTypeDictionaryValueCallBacks);
+    CFDictionaryAddValue(dict,raw,value);
+    CFDictionaryAddValue(dict,raw,@"ignored");
+    failures += [dict count]!=1 || [value retainCount]!=2;
+    failures += !CFDictionaryGetValueIfPresent(dict,raw,&result) || result!=value;
+    CFDictionarySetValue(dict,raw,@"replaced");
+    failures += [value retainCount]!=1;
+    CFDictionarySetValue(dict,(id)0x200,value);
+    CFRelease(dict);
+    failures += [value retainCount]!=1;
+    id keys[]={value,value}, entries[]={raw,(id)0x200};
+    dict=CFDictionaryCreate(0,keys,entries,2,kCFTypeDictionaryKeyCallBacks,0);
+    failures += [dict count]!=1 || [value retainCount]!=2;
+    failures += !CFDictionaryGetValueIfPresent(dict,value,&result) || result!=raw;
+    CFRelease(dict);
+    failures += [value retainCount]!=1;
+    [value release];
+    dict=CFDictionaryCreate(0,0,0,0,0,0);
+    failures += !dict || [dict count]!=0;
+    CFRelease(dict);
+    failures += CFDictionaryCreateMutable(0,-1,0,0)!=0 || CFDictionaryCreate(0,0,0,2,0,0)!=0;
     id objects[]={@"a",@"b"};
     NSMutableArray *single=[NSMutableArray arrayWithObject:objects[0]];
     NSMutableArray *pair=[NSMutableArray arrayWithObjects:objects count:2];
@@ -3811,6 +3839,24 @@ extern void CFRelease(id);
 }
 - (id)first:(id)a or:(id)b { return a?a:b; }
 @end
+@interface ForwardingProbe : NSObject {
+@public InvocationProbe *destination;
+    unsigned forwards;
+}
+@end
+@implementation ForwardingProbe
+- (id)forwardingTargetForSelector:(SEL)selector {
+    return selector==@selector(first:or:) ? destination : 0;
+}
+- (id)methodSignatureForSelector:(SEL)selector {
+    return [destination methodSignatureForSelector:selector];
+}
+- (void)forwardInvocation:(NSInvocation *)call {
+    ++forwards;
+    [call retainArguments];
+    [call invokeWithTarget:destination];
+}
+@end
 static unsigned invocation_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
@@ -3853,6 +3899,13 @@ static unsigned invocation_smoke(void) {
     [invoke invokeWithTarget:target];
     [invoke getReturnValue:&value];
     failures += value!=other;
+    ForwardingProbe *proxy=[[ForwardingProbe alloc] init];
+    proxy->destination=target;
+    // The wide argument spans r3 and the stack. The result uses r0 and r1.
+    result=[(id)proxy sum:a wide:b extra:c];
+    failures += result!=b+18 || proxy->forwards!=1;
+    failures += [(id)proxy first:0 or:other]!=other || proxy->forwards!=1;
+    [proxy release];
     [pool release];
     failures += [target retainCount]!=1;
     [target release];

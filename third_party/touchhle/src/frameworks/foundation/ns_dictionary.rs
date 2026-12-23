@@ -894,16 +894,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 // our custom init, not a part of API
 - (id)initWithKeyCallbacks:(ConstPtr<CFDictionaryKeyCallBacks>)key_callbacks
          andValueCallbacks:(ConstPtr<CFDictionaryValueCallBacks>)value_callbacks {
+    // The caller can manage keys and values independently.
+    let host_object = env.objc.borrow_mut::<CFDictionaryHostObject>(this);
     if !key_callbacks.is_null() {
-        assert!(!value_callbacks.is_null());
-        let host_object = env.objc.borrow_mut::<CFDictionaryHostObject>(this);
         host_object.key_callbacks = env.mem.read(key_callbacks);
+    }
+    if !value_callbacks.is_null() {
         host_object.value_callbacks = env.mem.read(value_callbacks);
-    };
+    }
     this
 }
 
 - (())dealloc {
+    // Detach the contents before calling back into guest code. Raw pointers
+    // must never be sent NSObject release by the NSDictionary superclass.
+    let mut dict: CFDictionaryHostObject = std::mem::take(env.objc.borrow_mut(this));
+    for (key, value) in std::mem::take(&mut dict.superclass.map).into_values().flatten() {
+        dict.release_key(env, key);
+        dict.release_value(env, value);
+    }
     env.objc.dealloc_object(this, &mut env.mem)
 }
 
@@ -953,7 +962,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     let array: id = msg_class![env; _touchHLE_NSArray_non_retaining alloc];
     env.objc.borrow_mut::<ArrayHostObject>(array).array = keys;
-    array
+    autorelease(env, array)
 }
 
 @end

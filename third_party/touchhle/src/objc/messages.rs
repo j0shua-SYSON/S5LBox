@@ -228,6 +228,14 @@ fn objc_msgSend_inner(
         if class == nil {
             assert!(class != orig_class);
 
+            if super2.is_none()
+                && crate::frameworks::foundation::ns_invocation::try_forward(
+                    env, receiver, selector,
+                )
+            {
+                break;
+            }
+
             let class_host_object = env.objc.get_host_object(orig_class).unwrap();
             let &super::ClassHostObject {
                 ref name,
@@ -304,12 +312,7 @@ Type mismatch when sending message {} to {:?}!
                     // interfere with pass-through of stack arguments.
                     IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
                 }
-                if let Some(key) = &observed {
-                    let regs = *env.cpu.regs();
-                    crate::frameworks::foundation::ns_key_value_observing::end(env, receiver, key);
-                    env.cpu.regs_mut().copy_from_slice(&regs);
-                }
-                return;
+                break;
             } else {
                 class = superclass;
             }
@@ -344,6 +347,11 @@ Type mismatch when sending message {} to {:?}!
                 "Item {class:?} in superclass chain of object {receiver:?}'s class {orig_class:?} has an unexpected host object type."
             );
         }
+    }
+    if let Some(key) = &observed {
+        let regs = *env.cpu.regs();
+        crate::frameworks::foundation::ns_key_value_observing::end(env, receiver, key);
+        env.cpu.regs_mut().copy_from_slice(&regs);
     }
 }
 

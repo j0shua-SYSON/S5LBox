@@ -35,10 +35,42 @@ fn CFDictionaryCreateMutable(
     value_callbacks: ConstPtr<CFDictionaryValueCallBacks>,
 ) -> CFMutableDictionaryRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(capacity, 0); // TODO: fixed capacity support
+                                                                                              // As for CFArray, allocate lazily. A positive capacity is common for
+                                                                                              // dictionaries that start empty and will hold only a few entries.
+    if capacity < 0
+        || (!key_callbacks.is_null() && env.mem.read(key_callbacks).version != 0)
+        || (!value_callbacks.is_null() && env.mem.read(value_callbacks).version != 0)
+    {
+        return nil;
+    }
 
     let new = msg_class![env; _touchHLE_NSMutableDictionary_non_retaining alloc];
     msg![env; new initWithKeyCallbacks:key_callbacks andValueCallbacks:value_callbacks]
+}
+
+fn CFDictionaryCreate(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    keys: ConstPtr<ConstVoidPtr>,
+    values: ConstPtr<ConstVoidPtr>,
+    count: CFIndex,
+    key_callbacks: ConstPtr<CFDictionaryKeyCallBacks>,
+    value_callbacks: ConstPtr<CFDictionaryValueCallBacks>,
+) -> CFDictionaryRef {
+    if count < 0 || (count != 0 && (keys.is_null() || values.is_null())) {
+        return nil;
+    }
+    let dict = CFDictionaryCreateMutable(env, allocator, count, key_callbacks, value_callbacks);
+    if dict == nil {
+        return nil;
+    }
+    for index in 0..count as u32 {
+        let key = env.mem.read(keys + index);
+        let value = env.mem.read(values + index);
+        // For duplicate keys the first pair wins.
+        CFDictionaryAddValue(env, dict, key, value);
+    }
+    dict
 }
 
 fn CFDictionaryAddValue(
@@ -297,6 +329,7 @@ pub(super) fn type_value_callbacks(env: &mut Environment) -> ConstVoidPtr {
     env.mem.alloc_and_write(callbacks).cast_void().cast_const()
 }
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFDictionaryCreate(_, _, _, _, _, _)),
     export_c_func!(CFDictionaryCreateMutable(_, _, _, _)),
     export_c_func!(CFDictionaryAddValue(_, _, _)),
     export_c_func!(CFDictionarySetValue(_, _, _)),
