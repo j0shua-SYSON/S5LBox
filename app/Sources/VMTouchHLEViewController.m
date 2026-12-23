@@ -2,6 +2,7 @@
 // Kept out of the normal app until the integrated feature passes device tests.
 #if S5LBOX_TOUCHHLE
 #import "VMTouchHLEViewController.h"
+#import "VMAdaptiveLayout.h"
 #import "VMTouchHLESurface.h"
 #import "VMTouchHLEFiles.h"
 #import "VMTouchHLEOfflineFiles.h"
@@ -244,6 +245,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     HLEDisplayView *_display;
     UILabel *_status;
     UIButton *_home,*_controls,*_tryNative;
+    UIView *_dock,*_divider;
     UIActivityIndicatorView *_spinner;
     CADisplayLink *_link;
     VMTouchHLESurface *_surface;
@@ -259,10 +261,13 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     BOOL _paused,_closing,_forceAvailable,_finished,_inactive,_wantsTextInput;
     BOOL _wantsIdleTimerDisabled,_holdsIdleTimer,_previousIdleTimerDisabled;
 }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];
+    self.view.backgroundColor=UIColor.blackColor;
+    self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
     self.title=self.appName; self.modalInPresentation=YES;
-    self.navigationController.modalInPresentation=YES;
     _display=[HLEDisplayView new]; _display.backgroundColor=UIColor.blackColor;
     _display.multipleTouchEnabled=YES; _display.layer.magnificationFilter=kCAFilterNearest;
     _display.accessibilityLabel=self.appName;
@@ -272,17 +277,34 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     _spinner.color=UIColor.whiteColor;
     [_spinner startAnimating];
-    _home=[UIButton buttonWithType:UIButtonTypeSystem]; [_home setTitle:@"Home" forState:UIControlStateNormal];
+    _dock=[UIView new];
+    _dock.layer.cornerRadius=23;
+    _dock.backgroundColor=[UIColor colorWithWhite:0.12 alpha:1];
+    _dock.layer.borderColor=[UIColor colorWithWhite:1 alpha:0.14].CGColor;
+    _dock.layer.borderWidth=0.5;
+    _dock.tintColor=UIColor.whiteColor;
+    _divider=[UIView new]; _divider.backgroundColor=[UIColor colorWithWhite:1 alpha:0.18];
+    _home=[UIButton buttonWithType:UIButtonTypeSystem];
+    _home.accessibilityLabel=@"Home";
+    _home.accessibilityHint=@"Close the app and return to the launcher.";
+    [_home setImage:[UIImage systemImageNamed:@"house.fill"] forState:UIControlStateNormal];
     [_home addTarget:self action:@selector(home) forControlEvents:UIControlEventTouchUpInside];
-    _controls=[UIButton buttonWithType:UIButtonTypeSystem]; [_controls setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
+    _controls=[UIButton buttonWithType:UIButtonTypeSystem];
+    [_controls setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
     _controls.accessibilityLabel=@"App controls";
     [_controls addTarget:self action:@selector(controls) forControlEvents:UIControlEventTouchUpInside];
+    UIImageSymbolConfiguration *style=[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    for (UIButton *button in @[_home,_controls]) {
+        [button setPreferredSymbolConfiguration:style forImageInState:UIControlStateNormal];
+        [_dock addSubview:button];
+    }
+    [_dock addSubview:_divider];
     _tryNative=[UIButton buttonWithType:UIButtonTypeSystem];
     [_tryNative setTitle:@"Try iPhone OS" forState:UIControlStateNormal];
     _tryNative.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     _tryNative.titleLabel.adjustsFontForContentSizeCategory=YES; _tryNative.hidden=YES;
     [_tryNative addTarget:self action:@selector(tryNative) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *view in @[_display,_status,_spinner,_home,_controls,_tryNative]) [self.view addSubview:view];
+    for (UIView *view in @[_display,_status,_spinner,_dock,_tryNative]) [self.view addSubview:view];
     // Keep one framebuffer large enough for either orientation. Only the
     // active 320 x 480 or 480 x 320 viewport is read back on each frame.
     _surface=[[VMTouchHLESurface alloc] initWithWidth:480 height:480]; _display.surface=_surface;
@@ -333,45 +355,35 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     CGFloat aspect=_frameAspect>0?_frameAspect:2.0/3.0;
     BOOL sideways=(_displayTurns&1)!=0;
     if (sideways) aspect=1.0/aspect;
-    BOOL sides=safe.size.width>safe.size.height*1.45 && safe.size.width>=420;
-    CGFloat padSize=MAX(0,MIN(104,MIN(safe.size.width/2-66,safe.size.height*(sides?0.4:0.23))));
-    CGRect stage=safe;
-    // A rotated text field can land anywhere, including under the keyboard.
-    // Fit the entire guest above a docked keyboard. Floating iPad keyboards
-    // can move freely without resizing the guest or disrupting a drag.
+    // A docked keyboard limits the whole play area. A floating iPad keyboard
+    // can be repositioned and should not move the guest during a drag.
     CGRect covered=CGRectNull;
-    if (self.navigationItem.rightBarButtonItem && self.view.window && !CGRectIsEmpty(_keyboardFrameOnScreen)) {
+    if (_wantsTextInput && self.view.window && !CGRectIsEmpty(_keyboardFrameOnScreen)) {
         CGRect keyboard=[self.view convertRect:_keyboardFrameOnScreen fromCoordinateSpace:self.view.window.screen.coordinateSpace];
         covered=CGRectIntersection(safe,keyboard);
     }
     BOOL docked=!CGRectIsEmpty(covered) && CGRectGetWidth(covered)>=CGRectGetWidth(safe)-1 &&
         CGRectGetMaxY(covered)>=CGRectGetMaxY(safe)-1 && CGRectGetMinY(covered)>CGRectGetMinY(safe)+16;
-    _home.hidden=docked;
-    _controls.hidden=docked || _finished;
+    if (docked) safe.size.height=CGRectGetMinY(covered)-CGRectGetMinY(safe);
+    BOOL single=_closing || _finished;
+    _home.enabled=!_closing || _forceAvailable || _finished;
+    _controls.hidden=_divider.hidden=single;
     if (docked && _tiltPad && !_tiltPad.hidden) [_tiltPad centerTilt];
-    _tiltPad.hidden=docked || _closing || _finished;
-    if (docked) {
-        stage.size.height=CGRectGetMinY(covered)-CGRectGetMinY(safe);
-        stage=CGRectInset(stage,6,8);
-    } else if (sides) {
-        CGFloat rail=_tiltPad?padSize+16:72;
-        stage=CGRectInset(safe,rail,4);
-        _home.frame=CGRectMake(CGRectGetMinX(safe),CGRectGetMinY(safe),MAX(68,rail),48);
-        _controls.frame=CGRectMake(CGRectGetMaxX(safe)-60,CGRectGetMinY(safe),48,48);
-    } else {
-        stage.size.height-=(_tiltPad?MAX(68,padSize+16):68);
-        stage=CGRectInset(stage,aspect>1?6:16,8);
-        _home.frame=CGRectMake(CGRectGetMidX(safe)-54,CGRectGetMaxY(safe)-60,108,48);
-        _controls.frame=CGRectMake(CGRectGetMaxX(safe)-72,CGRectGetMaxY(safe)-60,48,48);
-    }
-    CGFloat height=MAX(0,MIN(stage.size.height,stage.size.width/aspect)),width=height*aspect;
+    _tiltPad.hidden=docked || single;
+    VMAppLayout layout=VMLayoutApp(safe,aspect,_tiltPad && !_tiltPad.hidden,single);
+    _dock.frame=layout.dock; _tiltPad.frame=layout.pad;
+    CGFloat button=MIN(layout.dock.size.width,layout.dock.size.height);
+    _home.frame=CGRectMake(0,0,button,button);
+    _controls.frame=CGRectMake(layout.dock.size.width-button,layout.dock.size.height-button,button,button);
+    CGFloat midX=CGRectGetMidX(_dock.bounds),midY=CGRectGetMidY(_dock.bounds);
+    _divider.frame=layout.verticalDock?CGRectMake(midX-10,midY-0.25,20,0.5):CGRectMake(midX-0.25,midY-10,0.5,20);
+    CGRect displayRect=layout.screen;
+    CGFloat width=displayRect.size.width,height=displayRect.size.height;
     // Set bounds and center independently. UIKit's point conversion then
     // gives the original guest coordinates at all four display angles.
     _display.bounds=CGRectMake(0,0,sideways?height:width,sideways?width:height);
-    _display.center=CGPointMake(CGRectGetMidX(stage),CGRectGetMidY(stage));
+    _display.center=CGPointMake(CGRectGetMidX(displayRect),CGRectGetMidY(displayRect));
     _display.transform=CGAffineTransformMakeRotation(_displayTurns*M_PI_2);
-    CGRect displayRect=CGRectMake(_display.center.x-width/2,_display.center.y-height/2,width,height);
-    _tiltPad.frame=CGRectMake(CGRectGetMinX(safe)+8,CGRectGetMaxY(safe)-padSize-8,padSize,padSize);
     CGRect labelRect=CGRectInset(displayRect,16,16);
     BOOL overlay=(_paused || _closing) && !_finished;
     if (overlay && labelRect.size.width>0 && labelRect.size.height>0) {
@@ -384,10 +396,13 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     _status.layer.cornerRadius=overlay?12:0;
     _status.clipsToBounds=YES;
     _status.frame=labelRect;
-    _spinner.center=CGPointMake(CGRectGetMidX(safe),CGRectGetMinY(displayRect)+32);
-    _tryNative.frame=CGRectMake(safe.origin.x+20,CGRectGetMaxY(displayRect)-56,MAX(0,safe.size.width-40),48);
-    if (_finished) _status.frame=CGRectMake(CGRectGetMinX(displayRect)+16,CGRectGetMinY(displayRect)+16,
-        MAX(0,displayRect.size.width-32),MAX(0,displayRect.size.height-88));
+    _spinner.center=CGPointMake(CGRectGetMidX(displayRect),CGRectGetMidY(displayRect)-38);
+    if (_finished) {
+        CGRect content=CGRectInset(layout.content,16,12);
+        _tryNative.frame=CGRectMake(content.origin.x,CGRectGetMaxY(content)-48,content.size.width,48);
+        if (!_tryNative.hidden) content.size.height=MAX(0,content.size.height-52);
+        _status.frame=content;
+    }
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
@@ -508,16 +523,6 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 - (void)updateInputState {
     _display.inputEnabled=!(_paused||_inactive||_closing||_finished);
     BOOL keyboard=_display.inputEnabled && _wantsTextInput;
-    // Keep Home and the rotation controls available while typing.
-    if (keyboard && !self.navigationItem.leftBarButtonItem) {
-        self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Home"
-            style:UIBarButtonItemStylePlain target:self action:@selector(home)];
-        UIBarButtonItem *controls=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3"]
-            style:UIBarButtonItemStylePlain target:self action:@selector(controls)];
-        controls.accessibilityLabel=@"App controls"; self.navigationItem.rightBarButtonItem=controls;
-    } else if (!keyboard) {
-        self.navigationItem.leftBarButtonItem=nil; self.navigationItem.rightBarButtonItem=nil;
-    }
     if (keyboard) [_display becomeFirstResponder];
     else { _keyboardFrameOnScreen=CGRectZero; [_display resignFirstResponder]; }
     _link.paused=_paused||_inactive;
@@ -576,8 +581,12 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
     __weak HLERunViewController *weakSelf=self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
         HLERunViewController *owner=weakSelf; if (!owner || owner->_finished) return;
-        owner->_forceAvailable=YES; [owner->_home setTitle:@"Force Close" forState:UIControlStateNormal];
-        owner->_status.text=@"The app has not closed. Force Close may lose unsaved changes.";
+        owner->_forceAvailable=YES;
+        owner->_home.accessibilityLabel=@"Force Close";
+        owner->_home.accessibilityHint=@"Unsaved changes may be lost.";
+        [owner->_home setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+        owner->_home.tintColor=UIColor.systemRedColor;
+        owner->_status.text=@"Still closing…\nTap × to force close. Unsaved changes may be lost.";
         [owner.view setNeedsLayout];
     });
 }
@@ -604,11 +613,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 - (void)presentControlsSheet:(UIAlertController *)sheet {
     UIPopoverPresentationController *popover=sheet.popoverPresentationController;
-    if (self.navigationItem.rightBarButtonItem) {
-        popover.barButtonItem=self.navigationItem.rightBarButtonItem;
-    } else {
-        popover.sourceView=_controls; popover.sourceRect=_controls.bounds;
-    }
+    popover.sourceView=_controls; popover.sourceRect=_controls.bounds;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 - (void)chooseRestingAngle {
@@ -634,7 +639,7 @@ static void HLEReleaseFrame(void *context,const void *bytes,size_t count) {
 }
 - (void)controls {
     if (_closing || _finished) return;
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:self.title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Rotate Screen" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) { [self rotateDisplay:self->_displayTurns+1]; }]];
     if (_displayTurns) {
@@ -739,9 +744,8 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
     if (self.invalidated || !presenter.viewIfLoaded.window || presenter.presentedViewController) return;
     HLERunViewController *run=[HLERunViewController new];
     run.appIdentifier=identifier; run.appName=name; run.transport=_transport; run.instanceID=_instanceID; run.coordinator=self;
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:run];
-    nav.modalPresentationStyle=UIModalPresentationFullScreen;
-    [presenter presentViewController:nav animated:YES completion:nil];
+    run.modalPresentationStyle=UIModalPresentationFullScreen;
+    [presenter presentViewController:run animated:YES completion:nil];
 }
 - (void)showError:(NSError *)error {
     UIViewController *presenter=_presenter; if (!presenter.viewIfLoaded.window || presenter.presentedViewController || self.invalidated) return;
@@ -1191,9 +1195,9 @@ static NSMapTable<NSString *,VMTouchHLECoordinator *> *HLECoordinators;
     if (_loading) return;
     HLERunViewController *run=[HLERunViewController new]; run.offline=YES;
     run.instanceID=_instanceID; run.appIdentifier=app.identifier; run.appName=app.name;
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:run]; nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    run.modalPresentationStyle=UIModalPresentationFullScreen;
     _returningFromApp=YES;
-    [self presentViewController:nav animated:YES completion:nil];
+    [self presentViewController:run animated:YES completion:nil];
 }
 - (void)confirmClearCache:(VMGuestApplication *)app profile:(NSString *)identifier {
     if (_loading || ![_instanceID isEqual:identifier]) return;

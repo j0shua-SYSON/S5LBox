@@ -47,6 +47,40 @@
         XCTAssertTrue(point.inside); XCTAssertEqual(point.x,160); XCTAssertEqual(point.y,240);
     }
 }
+- (void)testAppLayoutKeepsControlsOutOfTheGuest {
+    NSArray *windows=[self.sizes arrayByAddingObjectsFromArray:@[
+        [NSValue valueWithCGSize:CGSizeMake(667,375)],
+        [NSValue valueWithCGSize:CGSizeMake(852,393)],
+        [NSValue valueWithCGSize:CGSizeMake(667,152)],
+        [NSValue valueWithCGSize:CGSizeMake(320,198)]]];
+    for (NSValue *value in windows) for (int turn=0;turn<4;turn++) {
+        CGRect area=CGRectMake(24,12,value.CGSizeValue.width-48,value.CGSizeValue.height-32);
+        CGFloat aspect=(turn&1)?1.5:2.0/3.0;
+        for (int mode=0;mode<3;mode++) {
+            VMAppLayout layout=VMLayoutApp(area,aspect,mode==1,mode==2);
+            XCTAssertTrue(CGRectContainsRect(CGRectInset(area,-0.01,-0.01),layout.screen));
+            XCTAssertTrue(CGRectContainsRect(area,layout.dock));
+            XCTAssertGreaterThan(layout.screen.size.height,0);
+            XCTAssertEqualWithAccuracy(layout.screen.size.width/layout.screen.size.height,aspect,0.00001);
+            XCTAssertGreaterThanOrEqual(MIN(layout.dock.size.width,layout.dock.size.height),44);
+            XCTAssertFalse(CGRectIntersectsRect(layout.dock,layout.screen));
+            if (mode==1) {
+                XCTAssertTrue(CGRectContainsRect(area,layout.pad));
+                XCTAssertFalse(CGRectIntersectsRect(layout.pad,layout.screen));
+                XCTAssertFalse(CGRectIntersectsRect(layout.pad,layout.dock));
+            } else XCTAssertTrue(CGRectIsEmpty(layout.pad));
+        }
+    }
+    CGRect landscape=CGRectMake(0,0,667,375);
+    VMAppLayout normal=VMLayoutApp(landscape,1.5,NO,NO);
+    XCTAssertTrue(normal.verticalDock);
+    XCTAssertEqualWithAccuracy(normal.screen.size.height,375,0.001);
+    VMAppLayout steering=VMLayoutApp(landscape,1.5,YES,NO);
+    XCTAssertGreaterThan(steering.screen.size.width,500);
+    VMAppLayout upright=VMLayoutApp(CGRectMake(0,0,375,667),2.0/3.0,NO,NO);
+    XCTAssertFalse(upright.verticalDock);
+    XCTAssertEqualWithAccuracy(upright.screen.size.width,375,0.001);
+}
 - (void)testModernAndLegacyControllersResize {
     BOOL legacy = VMSettings.sharedSettings.legacyEmulatorUI;
     for (NSNumber *style in @[@NO,@YES]) {
