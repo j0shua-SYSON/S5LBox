@@ -43,6 +43,7 @@ pub mod ns_locale;
 pub mod ns_lock;
 pub mod ns_log;
 pub mod ns_method_signature;
+pub mod ns_net_service;
 pub mod ns_notification;
 pub mod ns_notification_center;
 pub mod ns_null;
@@ -94,6 +95,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_keyed_unarchiver::CLASSES,
         ns_locale::CLASSES,
         ns_lock::CLASSES,
+        ns_net_service::CLASSES,
         ns_notification::CLASSES,
         ns_notification_center::CLASSES,
         ns_null::CLASSES,
@@ -127,6 +129,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_key_value_observing::CONSTANTS,
         ns_keyed_unarchiver::CONSTANTS,
         ns_locale::CONSTANTS,
+        ns_net_service::CONSTANTS,
         ns_run_loop::CONSTANTS,
         ns_user_defaults::CONSTANTS,
     ],

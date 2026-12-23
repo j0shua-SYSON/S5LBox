@@ -4645,6 +4645,135 @@ extern id NSUserDefaultsDidChangeNotification;
     if (![scroll isDragging] && !decelerate) dragEnds++;
 }
 @end
+@interface UIPickerView : UIView
+- (void)setDataSource:(id)source;
+- (id)dataSource;
+- (void)setDelegate:(id)delegate;
+- (id)delegate;
+- (void)setShowsSelectionIndicator:(BOOL)shows;
+- (BOOL)showsSelectionIndicator;
+- (int)numberOfComponents;
+- (int)numberOfRowsInComponent:(int)component;
+- (CGSize)rowSizeForComponent:(int)component;
+- (int)selectedRowInComponent:(int)component;
+- (void)selectRow:(int)row inComponent:(int)component animated:(BOOL)animated;
+- (void)reloadComponent:(int)component;
+- (id)viewForRow:(int)row forComponent:(int)component;
+- (void)touchesMoved:(id)touches withEvent:(id)event;
+- (void)touchesEnded:(id)touches withEvent:(id)event;
+- (void)touchesCancelled:(id)touches withEvent:(id)event;
+@end
+@interface WheelSource : NSObject {
+@public int firstRows,calls,lastComponent,lastRow,requests;
+}
+@end
+@implementation WheelSource
+- (int)numberOfComponentsInPickerView:(id)picker { (void)picker; return 2; }
+- (int)pickerView:(id)picker numberOfRowsInComponent:(int)c { (void)picker; return c?100000:firstRows; }
+- (float)pickerView:(id)picker widthForComponent:(int)c { (void)picker; return c?180:100; }
+- (float)pickerView:(id)picker rowHeightForComponent:(int)c { (void)picker; return c?30:40; }
+- (id)pickerView:(id)picker titleForRow:(int)row forComponent:(int)c {
+    (void)picker; (void)c; return row?@"Next":@"First";
+}
+- (id)pickerView:(id)picker viewForRow:(int)row forComponent:(int)c reusingView:(id)old {
+    (void)picker; (void)row; requests++;
+    if (!c) return 0;
+    return old?old:[[[UIView alloc] initWithFrame:(CGRect){{0,0},{20,20}}] autorelease];
+}
+- (void)pickerView:(id)picker didSelectRow:(int)row inComponent:(int)c {
+    (void)picker; calls++; lastRow=row; lastComponent=c;
+}
+@end
+static unsigned picker_smoke(void) {
+    unsigned failures=0;
+    WheelSource *source=[[WheelSource alloc] init]; source->firstRows=8;
+    UIPickerView *picker=[[UIPickerView alloc] initWithFrame:(CGRect){{0,0},{320,216}}];
+    [picker setDelegate:source]; [picker setDataSource:source]; [picker setShowsSelectionIndicator:1];
+    failures += [picker dataSource]!=source || [picker delegate]!=source || ![picker showsSelectionIndicator];
+    failures += [picker numberOfComponents]!=2 || [picker numberOfRowsInComponent:1]!=100000;
+    CGSize size=[picker rowSizeForComponent:1];
+    failures += size.height!=30 || size.width!=180;
+    [picker selectRow:49999 inComponent:1 animated:1];
+    [picker selectRow:4 inComponent:0 animated:0];
+    failures += [picker selectedRowInComponent:0]!=4 || [picker selectedRowInComponent:1]!=49999 || source->calls;
+    failures += ![picker viewForRow:49999 forComponent:1] || [picker viewForRow:0 forComponent:1]!=0;
+    failures += !source->requests || source->requests>40;
+    TableTouch *touch=[[TableTouch alloc] init]; id touches=[NSSet setWithObject:touch];
+    touch->point=(CGPoint){70,108};
+    [picker touchesBegan:touches withEvent:0];
+    touch->point.y=28; [picker touchesMoved:touches withEvent:0];
+    failures += [picker selectedRowInComponent:0]!=6 || source->calls;
+    [picker touchesCancelled:touches withEvent:0];
+    failures += [picker selectedRowInComponent:0]!=4 || source->calls;
+    touch->point=(CGPoint){200,138};
+    [picker touchesBegan:touches withEvent:0]; [picker touchesEnded:touches withEvent:0];
+    failures += source->calls!=1 || source->lastRow!=50000 || source->lastComponent!=1;
+    touch->point=(CGPoint){70,108}; [picker touchesBegan:touches withEvent:0];
+    touch->point.y=188; [picker touchesMoved:touches withEvent:0]; [picker touchesEnded:touches withEvent:0];
+    failures += source->calls!=2 || source->lastRow!=2 || source->lastComponent!=0;
+    source->firstRows=1; [picker reloadComponent:0];
+    failures += [picker selectedRowInComponent:0]!=0 || [picker selectedRowInComponent:1]!=50000;
+    [picker setDataSource:0]; [picker setDelegate:0];
+    failures += [picker numberOfComponents]!=0;
+    [touch release]; [picker release]; [source release];
+    return failures;
+}
+@interface NSNetServiceBrowser : NSObject
+- (void)setDelegate:(id)delegate;
+- (void)searchForServicesOfType:(id)type inDomain:(id)domain;
+- (void)stop;
+@end
+@interface NSNetService : NSObject
+- (id)initWithDomain:(id)domain type:(id)type name:(id)name port:(int)port;
+- (void)setDelegate:(id)delegate;
+- (id)name;
+- (id)addresses;
+- (int)port;
+- (void)publish;
+- (void)resolveWithTimeout:(double)timeout;
+@end
+@interface OfflineServices : NSObject {
+@public int started,stopped,failed,published,resolved,invalid;
+}
+@end
+@implementation OfflineServices
+- (void)netServiceBrowserWillSearch:(id)sender { (void)sender; started++; }
+- (void)netServiceBrowserDidStopSearch:(id)sender { (void)sender; stopped++; }
+- (void)checkFailure:(id)error {
+    invalid += [[error objectForKey:@"NSNetServicesErrorCode"] intValue]>=0 ||
+        [[error objectForKey:@"NSNetServicesErrorDomain"] intValue]!=10;
+}
+- (void)netServiceBrowser:(id)sender didNotSearch:(id)error {
+    (void)sender; [self checkFailure:error]; failed++;
+}
+- (void)netService:(id)sender didNotPublish:(id)error {
+    (void)sender; [self checkFailure:error]; published++;
+}
+- (void)netService:(id)sender didNotResolve:(id)error {
+    (void)sender; [self checkFailure:error]; resolved++;
+}
+@end
+static unsigned offline_service_smoke(void) {
+    unsigned failures=0;
+    OfflineServices *delegate=[[OfflineServices alloc] init];
+    NSNetServiceBrowser *browser=[[NSNetServiceBrowser alloc] init];
+    [browser setDelegate:delegate];
+    [browser searchForServicesOfType:@"_fixture._tcp." inDomain:@""];
+    [browser stop];
+    [browser searchForServicesOfType:@"_fixture._tcp." inDomain:@""];
+    NSNetService *service=[[NSNetService alloc] initWithDomain:@"local." type:@"_fixture._tcp." name:@"Test" port:1234];
+    failures += [service port]!=1234 || ![[service name] isEqualToString:@"Test"];
+    [service setDelegate:delegate]; [service publish];
+    failures += delegate->failed!=0 || delegate->published!=0;
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += delegate->started!=2 || delegate->stopped!=1 || delegate->failed!=1 || delegate->published!=1;
+    [service resolveWithTimeout:1];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += delegate->resolved!=1 || delegate->invalid || [service addresses]!=0;
+    [service setDelegate:0]; [browser setDelegate:0];
+    [service release]; [browser release]; [delegate release];
+    return failures;
+}
 static unsigned offset_smoke(void) {
     unsigned failures=0;
     ScrollAndDefaultsProbe *probe=[[ScrollAndDefaultsProbe alloc] init];
@@ -5088,7 +5217,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=invocation_smoke()+system_symbol_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();
