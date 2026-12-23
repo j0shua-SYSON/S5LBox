@@ -45,8 +45,11 @@ typedef struct record {
     uint8_t *key, *value, *data;
     uint16_t key_length, value_length;
     size_t capacity;
-    bool removed, dirty, forgotten;
+    uint32_t value_offset;
+    bool removed, dirty, forgotten, value_changed;
+    struct record *next_id, *next_name;
 } record;
+typedef struct catalog_bucket { record *inode, *name; } catalog_bucket;
 struct hfs_offline {
     FILE *source;
     uint64_t image_size;
@@ -55,6 +58,8 @@ struct hfs_offline {
     uint16_t node_size;
     record **records;
     size_t count, capacity, dirty_bytes;
+    catalog_bucket *index;
+    size_t index_size;
     /* Read-only extent overflow records, in on-disk key order. */
     record **extents;
     size_t extent_count;
@@ -62,7 +67,7 @@ struct hfs_offline {
     size_t attribute_count;
     uint8_t attribute_header[106];
     uint16_t attribute_node_size;
-    bool dirty, failed;
+    bool dirty, failed, keys_changed;
     char *private_path;
 };
 static int audit_allocations(hfs_offline *v);
@@ -87,9 +92,52 @@ static uint32_t object_id(const record *r) {
     uint16_t type=r16(r->value);
     return type==1 || type==2?r32(r->value+8):0;
 }
+/* Catalog records stay at stable addresses for open handles and directory
+ * cursors. Hash both access paths, without trusting a CNID as an array size.
+ * A thread and its object share a CNID bucket. Only live objects have names. */
+static catalog_bucket *id_bucket(hfs_offline *v,uint32_t id) {
+    return &v->index[id & (v->index_size-1)];
+}
 static record *by_id(hfs_offline *v,uint32_t id) {
-    for (size_t i=0;i<v->count;i++) if (!v->records[i]->forgotten && object_id(v->records[i])==id) return v->records[i];
+    if (!id) return NULL;
+    for (record *r=id_bucket(v,id)->inode;r;r=r->next_id) {
+        if (object_id(r)==id) return r->forgotten?NULL:r;
+    }
     return NULL;
+}
+static size_t key_bucket(hfs_offline *v,uint32_t parent,const uint16_t *name,const uint8_t *disk,size_t length) {
+    uint32_t hash=parent;
+    for (size_t i=0;i<length;i++) hash=(hash^(disk?r16(disk+2*i):name[i]))*16777619u;
+    return hash & (v->index_size-1);
+}
+static record **name_bucket(hfs_offline *v,const record *r) {
+    size_t slot=key_bucket(v,r32(r->key+2),NULL,r->key+8,r16(r->key+6));
+    return &v->index[slot].name;
+}
+static void add_name(hfs_offline *v,record *r) {
+    record **head=name_bucket(v,r);
+    r->next_name=*head; *head=r;
+}
+static void drop_name(hfs_offline *v,record *r) {
+    record **link=name_bucket(v,r);
+    while (*link && *link!=r) link=&(*link)->next_name;
+    if (*link) *link=r->next_name;
+    r->next_name=NULL;
+}
+static void index_record(hfs_offline *v,record *r) {
+    uint32_t id=object_id(r);
+    catalog_bucket *bucket=id_bucket(v,id?id:r32(r->key+2));
+    r->next_id=bucket->inode; bucket->inode=r;
+    if (id && !r->removed) add_name(v,r);
+}
+static int reserve_index(hfs_offline *v,size_t needed) {
+    if (v->index_size && needed<=v->index_size) return 0;
+    size_t n=128; while (n<needed) n*=2;
+    catalog_bucket *buckets=(catalog_bucket *)calloc(n,sizeof *buckets);
+    if (!buckets) return ENOMEM;
+    free(v->index); v->index=buckets; v->index_size=n;
+    for (size_t i=0;i<v->count;i++) index_record(v,v->records[i]);
+    return 0;
 }
 static uint32_t mode_of(const record *r) {
     uint32_t mode=r16(r->value+42);
@@ -219,6 +267,7 @@ static int load_tree(hfs_offline *v,const uint8_t *fork,unsigned kind) {
             r->key=(uint8_t *)malloc(key); r->value=(uint8_t *)malloc(val);
             if (!r->key || !r->value) { free_record(r); e=ENOMEM; break; }
             r->key_length=key; r->value_length=val;
+            r->value_offset=leaf*(uint32_t)size+start+key;
             memcpy(r->key,node+start,key); memcpy(r->value,value,val);
             e=add_record(v,r); if (e) { free_record(r); break; }
             if (!kind && v->count>1 && key_compare(&v->records[v->count-2],&r)>=0) { e=EIO; break; }
@@ -258,6 +307,7 @@ int hfs_offline_open(const char *path,hfs_offline **out) {
         if (id==UINT32_MAX) { e=ENOSPC; goto fail; }
         if (id>=v->next_id) v->next_id=id+1;
     }
+    e=reserve_index(v,v->count); if (e) goto fail;
     e=audit_allocations(v); if (e) goto fail;
     *out=v; return 0;
 fail: hfs_offline_close(v); return e?e:EIO;
@@ -268,7 +318,7 @@ void hfs_offline_close(hfs_offline *v) {
     for (size_t i=0;i<v->count;i++) free_record(v->records[i]);
     for (size_t i=0;i<v->extent_count;i++) free_record(v->extents[i]);
     for (size_t i=0;i<v->attribute_count;i++) free_record(v->attributes[i]);
-    free(v->records); free(v->extents); free(v->attributes); free(v->private_path); free(v);
+    free(v->index); free(v->records); free(v->extents); free(v->attributes); free(v->private_path); free(v);
 }
 int hfs_offline_open_private(const char *path,hfs_offline **out) {
     int e=hfs_offline_open(path,out); if (e) return e;
@@ -300,7 +350,10 @@ static bool name_matches(const record *r,uint32_t parent,const uint16_t *name,si
 }
 int hfs_offline_lookup(hfs_offline *v,uint32_t parent,const uint16_t *name,size_t length,hfs_offline_info *out) {
     if (!v || !name || !out || length>255 || v->failed) return EINVAL;
-    for (size_t i=0;i<v->count;i++) if (name_matches(v->records[i],parent,name,length)) { info(v->records[i],out); return 0; }
+    size_t slot=key_bucket(v,parent,name,NULL,length);
+    for (record *r=v->index[slot].name;r;r=r->next_name) {
+        if (name_matches(r,parent,name,length)) { info(r,out); return 0; }
+    }
     return ENOENT;
 }
 int hfs_offline_next(hfs_offline *v,uint32_t parent,size_t *cursor,hfs_offline_info *out) {
@@ -343,7 +396,7 @@ static int buffer_file(hfs_offline *v,record *r,uint64_t length) {
     }
     r->dirty=true; return 0;
 }
-static void changed(hfs_offline *v,record *r) { v->dirty=true; w32(r->value+16,now_mac()); w32(r->value+20,now_mac()); }
+static void changed(hfs_offline *v,record *r) { v->dirty=r->value_changed=true; w32(r->value+16,now_mac()); w32(r->value+20,now_mac()); }
 int hfs_offline_write(hfs_offline *v,uint32_t id,uint64_t offset,const void *bytes,size_t length) {
     if (!v || (!bytes && length) || v->failed) return EINVAL;
     record *r=by_id(v,id); if (!r) return ENOENT;
@@ -370,7 +423,7 @@ int hfs_offline_chmod(hfs_offline *v,uint32_t id,uint32_t permissions) {
     uint32_t type=r16(r->value+42)&TYPE_MODE;
     if (type!=FILE_MODE && type!=DIR_MODE) return ENOTSUP;
     w16(r->value+42,(uint16_t)(type|permissions));
-    w32(r->value+20,now_mac()); v->dirty=true; return 0;
+    w32(r->value+20,now_mac()); v->dirty=r->value_changed=true; return 0;
 }
 static int valid_parent(hfs_offline *v,uint32_t parent,const uint16_t *name,size_t length) {
     if (!v || v->failed || !name || !length || length>255) return EINVAL;
@@ -386,8 +439,7 @@ static uint8_t *make_key(uint32_t parent,const uint16_t *name,size_t length) {
     return key;
 }
 static record *thread_for(hfs_offline *v,uint32_t id) {
-    for (size_t i=0;i<v->count;i++) {
-        record *r=v->records[i];
+    for (record *r=id_bucket(v,id)->inode;r;r=r->next_id) {
         if (!r->removed && !object_id(r) && r32(r->key+2)==id && r16(r->key+6)==0) return r;
     }
     return NULL;
@@ -403,6 +455,7 @@ int hfs_offline_create(hfs_offline *v,uint32_t parent,const uint16_t *name,size_
     if (!id || ((mode&TYPE_MODE)!=DIR_MODE && (mode&TYPE_MODE)!=FILE_MODE && (mode&TYPE_MODE)!=LINK_MODE)) return EINVAL;
     hfs_offline_info found; if (!hfs_offline_lookup(v,parent,name,length,&found)) return EEXIST;
     if (v->next_id==UINT32_MAX || v->count>MAX_RECORDS-2) return ENOSPC;
+    e=reserve_index(v,v->count+2); if (e) return e;
     record *r=(record *)calloc(1,sizeof *r),*t=(record *)calloc(1,sizeof *t);
     if (!r || !t) { free(r); free(t); return ENOMEM; }
     bool folder=(mode&TYPE_MODE)==DIR_MODE;
@@ -418,6 +471,7 @@ int hfs_offline_create(hfs_offline *v,uint32_t parent,const uint16_t *name,size_
     memcpy(t->value+10,r->key+8,2*length);
     e=add_record(v,r); if (e) { free_record(r); free_record(t); return e; }
     e=add_record(v,t); if (e) { v->count--; free_record(r); free_record(t); return e; }
+    index_record(v,r); index_record(v,t); v->keys_changed=true;
     *id=v->next_id++; parent_changed(v,parent,1,folder); v->dirty=true; return 0;
 }
 static int remove_inode(hfs_offline *v,uint32_t id,bool retain) {
@@ -440,6 +494,7 @@ static int remove_inode(hfs_offline *v,uint32_t id,bool retain) {
     }
     record *t=thread_for(v,id); if (!t) return EIO;
     for (size_t i=0;i<v->attribute_count;i++) if (r32(v->attributes[i]->key+4)==id) v->attributes[i]->removed=true;
+    drop_name(v,r); v->keys_changed=true;
     r->removed=t->removed=true; parent_changed(v,r32(r->key+2),-1,folder); v->dirty=true; return 0;
 }
 size_t hfs_offline_buffered_bytes(const hfs_offline *v) { return v?v->dirty_bytes:0; }
@@ -528,7 +583,9 @@ static int rename_inode(hfs_offline *v,uint32_t id,uint32_t parent,const uint16_
         if (e) { free(key); free(value); return e; }
     }
     uint32_t old_parent=r32(r->key+2);
+    drop_name(v,r); v->keys_changed=true;
     free(r->key); r->key=key; r->key_length=(uint16_t)(8+2*length);
+    add_name(v,r);
     w16(value,folder?3:4); w32(value+4,parent); w16(value+8,(uint16_t)length); memcpy(value+10,key+8,2*length);
     free(t->value); t->value=value; t->value_length=(uint16_t)(10+2*length);
     parent_changed(v,old_parent,-1,folder); parent_changed(v,parent,1,folder); changed(v,r); return 0;
@@ -556,13 +613,17 @@ static int tree_add(tree_build *b,uint8_t kind,uint8_t height,record *first,size
     p[8]=kind; p[9]=height; w16(p+b->size-2,14);
     *index=b->count; tree_node node={p,first,(uint32_t)b->count}; b->nodes[b->count++]=node; return 0;
 }
-static bool tree_put(tree_build *b,size_t index,const record *r,uint32_t child) {
+static bool tree_put(tree_build *b,size_t index,record *r,uint32_t child) {
     uint8_t *p=b->nodes[index].bytes;
     uint16_t count=r16(p+10),off=r16(p+b->size-2*(count+1));
     uint16_t length=(uint16_t)(r->key_length+(child?4:r->value_length));
     if ((uint32_t)off+length>b->size-2u*(count+2u)) return false;
     memcpy(p+off,r->key,r->key_length);
-    if (child) w32(p+off+r->key_length,child); else memcpy(p+off+r->key_length,r->value,r->value_length);
+    if (child) w32(p+off+r->key_length,child);
+    else {
+        r->value_offset=(uint32_t)index*b->size+off+r->key_length;
+        memcpy(p+off+r->key_length,r->value,r->value_length);
+    }
     w16(p+10,(uint16_t)(count+1)); w16(p+b->size-2*(count+2),(uint16_t)(off+length)); return true;
 }
 static void tree_links(tree_build *b,size_t first,size_t end) {
@@ -697,12 +758,17 @@ static int free_fork(hfs_offline *v,uint8_t *map,const uint8_t *fork) {
     }
     return 0;
 }
-static int allocate_fork(hfs_offline *v,uint8_t *map,uint64_t length,uint8_t fork[80]) {
+/* No further blocks are freed while allocating one checkpoint. Reuse the
+ * largest run until it is no longer the unique largest. At that point the
+ * full scan below restores the same tie-breaking and eight-extent policy. */
+typedef struct free_run { uint32_t start,count; } free_run;
+typedef struct run_hint { free_run run; uint32_t second; } run_hint;
+static int allocate_fork(hfs_offline *v,uint8_t *map,run_hint *hint,uint64_t length,uint8_t fork[80]) {
     memset(fork,0,80); w64(fork,length);
     uint64_t need=(length+v->block_size-1)/v->block_size;
     if (need>UINT32_MAX) return EFBIG;
     w32(fork+12,(uint32_t)need);
-    struct free_run { uint32_t start,count; } runs[8]={{0}};
+    free_run runs[8]={{0}};
     /* The header and alternate header allocation blocks are never data. */
     uint32_t first=(1536u+v->block_size-1)/v->block_size;
     uint32_t last=v->block_count-(1024u+v->block_size-1)/v->block_size;
@@ -710,15 +776,23 @@ static int allocate_fork(hfs_offline *v,uint8_t *map,uint64_t length,uint8_t for
     /* Filling the first eight small holes falsely reports ENOSPC on a mostly
      * empty real disk. Prefer the largest free runs, bounding fragmentation
      * without inventing extent-overflow records for new allocations. */
-    for (uint32_t b=first;b<last;) {
-        if (used(map,b)) { b++; continue; }
-        uint32_t start=b;
-        while (b<last && !used(map,b)) b++;
-        struct free_run run={start,b-start};
-        for (unsigned i=0;i<8;i++) if (run.count>runs[i].count) {
-            struct free_run old=runs[i]; runs[i]=run; run=old;
+    if (hint->run.count>hint->second && hint->run.count>=need) {
+        runs[0]=hint->run;
+    } else {
+        for (uint32_t b=first;b<last;) {
+            if (used(map,b)) { b++; continue; }
+            uint32_t start=b;
+            while (b<last && !used(map,b)) b++;
+            free_run run={start,b-start};
+            for (unsigned i=0;i<8;i++) if (run.count>runs[i].count) {
+                free_run old=runs[i]; runs[i]=run; run=old;
+            }
         }
+        hint->second=runs[1].count;
     }
+    hint->run=runs[0];
+    if (need>=hint->run.count) hint->run.count=0;
+    else { hint->run.start+=(uint32_t)need; hint->run.count-=(uint32_t)need; }
     for (unsigned i=0;i<8 && need;i++) {
         uint32_t take=(uint32_t)(need<runs[i].count?need:runs[i].count);
         if (!take) break;
@@ -728,31 +802,37 @@ static int allocate_fork(hfs_offline *v,uint8_t *map,uint64_t length,uint8_t for
     }
     return need?ENOSPC:0;
 }
-int hfs_offline_commit(hfs_offline *v,const char *path) {
-    if (!v || !path || v->failed) return EINVAL;
-    if (!v->dirty) return 0;
-    FILE *dest=fopen(path,"r+b"); if (!dest) return errno;
+/* For a save to existing extents, none of the keys, B-tree structure or
+ * allocation bits change. Patch fixed-length leaf values on the unpublished
+ * clone only. A new key, a moved key, an unlink or a different allocation
+ * size still takes the whole-tree path. Offsets are refreshed on each rebuild. */
+static bool can_update_values(hfs_offline *v) {
+    if (v->keys_changed) return false;
+    for (size_t i=0;i<v->count;i++) {
+        record *r=v->records[i];
+        if (r->removed || !r->dirty) continue;
+        uint64_t blocks=(r64(r->value+88)+v->block_size-1)/v->block_size;
+        if (blocks!=r32(r->value+100)) return false;
+    }
+    return true;
+}
+static int update_values(hfs_offline *v,FILE *dest) {
+    for (size_t i=0;i<v->count;i++) {
+        record *r=v->records[i];
+        if (r->removed || !r->value_changed) continue;
+        if (r->dirty) {
+            int e=fork_io(v,dest,r->value+88,object_id(r),0,0,r->data,(size_t)r64(r->value+88),true);
+            if (e) return e;
+        }
+        int e=fork_io(v,dest,v->header+272,4,0,r->value_offset,r->value,r->value_length,true);
+        if (e) return e;
+    }
+    return 0;
+}
+static int rebuild_catalog(hfs_offline *v,FILE *dest,uint8_t header[512]) {
     int e=0; uint8_t *bitmap=NULL,*catalog=NULL,*attributes=NULL; size_t catalog_length=0,attributes_length=0;
-    bool attributes_changed=false;
+    bool attributes_changed=false; run_hint hint={0};
     for (size_t i=0;i<v->attribute_count;i++) if (v->attributes[i]->removed) attributes_changed=true;
-    /* CRT st_ino is zero on Windows. Compare real file IDs there, including
-     * hard links, rather than treating every file as an alias. */
-#ifdef _WIN32
-    BY_HANDLE_FILE_INFORMATION source_stat,dest_stat;
-    if (!GetFileInformationByHandle((HANDLE)_get_osfhandle(file_no(v->source)),&source_stat) ||
-        !GetFileInformationByHandle((HANDLE)_get_osfhandle(file_no(dest)),&dest_stat)) { e=EIO; goto done; }
-    if (source_stat.dwVolumeSerialNumber==dest_stat.dwVolumeSerialNumber &&
-        source_stat.nFileIndexHigh==dest_stat.nFileIndexHigh && source_stat.nFileIndexLow==dest_stat.nFileIndexLow &&
-        (!v->private_path || strcmp(path,v->private_path))) { e=EINVAL; goto done; }
-#else
-    struct stat source_stat,dest_stat;
-    if (fstat(file_no(v->source),&source_stat) || fstat(file_no(dest),&dest_stat)) { e=EIO; goto done; }
-    if (source_stat.st_dev==dest_stat.st_dev && source_stat.st_ino==dest_stat.st_ino &&
-        (!v->private_path || strcmp(path,v->private_path))) { e=EINVAL; goto done; }
-#endif
-    if (seek_file(dest,0,SEEK_END) || (uint64_t)tell_file(dest)!=v->image_size) { e=EINVAL; goto done; }
-    uint8_t check[512]; e=io_at(dest,v->image_size,1024,check,512,false); if (e) goto done;
-    if (memcmp(check,v->header,512)) { e=EINVAL; goto done; }
     size_t bitmap_length=(size_t)r64(v->header+112);
     bitmap=(uint8_t *)malloc(bitmap_length); if (!bitmap) { e=ENOMEM; goto done; }
     e=fork_io(v,v->source,v->header+112,6,0,0,bitmap,bitmap_length,false); if (e) goto done;
@@ -771,27 +851,56 @@ int hfs_offline_commit(hfs_offline *v,const char *path) {
     for (size_t i=0;i<v->count;i++) {
         record *r=v->records[i]; if (r16(r->value)!=2 || !r->dirty || r->removed) continue;
         uint8_t fork[80]; size_t length=(size_t)r64(r->value+88);
-        e=allocate_fork(v,bitmap,length,fork); if (e) goto done;
+        e=allocate_fork(v,bitmap,&hint,length,fork); if (e) goto done;
         e=fork_io(v,dest,fork,object_id(r),0,0,r->data,length,true); if (e) goto done;
         memcpy(r->value+88,fork,80);
     }
     uint32_t files=0,folders=0;
     e=tree_bytes(v->records,v->count,v->tree_header,v->node_size,true,&catalog,&catalog_length,&files,&folders); if (e) goto done;
-    uint8_t catalog_fork[80]; e=allocate_fork(v,bitmap,catalog_length,catalog_fork); if (e) goto done;
+    uint8_t catalog_fork[80]; e=allocate_fork(v,bitmap,&hint,catalog_length,catalog_fork); if (e) goto done;
     e=fork_io(v,dest,catalog_fork,4,0,0,catalog,catalog_length,true); if (e) goto done;
     uint8_t attribute_fork[80]; memcpy(attribute_fork,v->header+352,80);
     if (attributes_changed) {
         uint32_t unused_files,unused_folders;
         e=tree_bytes(v->attributes,v->attribute_count,v->attribute_header,v->attribute_node_size,false,
             &attributes,&attributes_length,&unused_files,&unused_folders); if (e) goto done;
-        e=allocate_fork(v,bitmap,attributes_length,attribute_fork); if (e) goto done;
+        e=allocate_fork(v,bitmap,&hint,attributes_length,attribute_fork); if (e) goto done;
         e=fork_io(v,dest,attribute_fork,8,0,0,attributes,attributes_length,true); if (e) goto done;
     }
     e=fork_io(v,dest,v->header+112,6,0,0,bitmap,bitmap_length,true); if (e) goto done;
-    uint8_t header[512]; memcpy(header,v->header,512); memcpy(header+272,catalog_fork,80);
+    memcpy(header+272,catalog_fork,80);
     memcpy(header+352,attribute_fork,80);
     uint32_t free_blocks=0; for (uint32_t b=0;b<v->block_count;b++) if (!used(bitmap,b)) free_blocks++;
     w32(header+32,files); w32(header+36,folders); w32(header+48,free_blocks);
+done:
+    free(bitmap); free(catalog); free(attributes); return e;
+}
+int hfs_offline_commit(hfs_offline *v,const char *path) {
+    if (!v || !path || v->failed) return EINVAL;
+    if (!v->dirty) return 0;
+    FILE *dest=fopen(path,"r+b"); if (!dest) return errno;
+    int e=0;
+    /* CRT st_ino is zero on Windows. Compare real file IDs there, including
+     * hard links, rather than treating every file as an alias. */
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION source_stat,dest_stat;
+    if (!GetFileInformationByHandle((HANDLE)_get_osfhandle(file_no(v->source)),&source_stat) ||
+        !GetFileInformationByHandle((HANDLE)_get_osfhandle(file_no(dest)),&dest_stat)) { e=EIO; goto done; }
+    if (source_stat.dwVolumeSerialNumber==dest_stat.dwVolumeSerialNumber &&
+        source_stat.nFileIndexHigh==dest_stat.nFileIndexHigh && source_stat.nFileIndexLow==dest_stat.nFileIndexLow &&
+        (!v->private_path || strcmp(path,v->private_path))) { e=EINVAL; goto done; }
+#else
+    struct stat source_stat,dest_stat;
+    if (fstat(file_no(v->source),&source_stat) || fstat(file_no(dest),&dest_stat)) { e=EIO; goto done; }
+    if (source_stat.st_dev==dest_stat.st_dev && source_stat.st_ino==dest_stat.st_ino &&
+        (!v->private_path || strcmp(path,v->private_path))) { e=EINVAL; goto done; }
+#endif
+    if (seek_file(dest,0,SEEK_END) || (uint64_t)tell_file(dest)!=v->image_size) { e=EINVAL; goto done; }
+    uint8_t check[512]; e=io_at(dest,v->image_size,1024,check,512,false); if (e) goto done;
+    if (memcmp(check,v->header,512)) { e=EINVAL; goto done; }
+    uint8_t header[512]; memcpy(header,v->header,512);
+    e=can_update_values(v)?update_values(v,dest):rebuild_catalog(v,dest,header);
+    if (e) goto done;
     w32(header+64,v->next_id); w32(header+20,now_mac()); w32(header+68,r32(header+68)+1);
     w32(header+4,(r32(header+4)|0x100u)&~0x800u); /* clean, no inconsistent bit */
     e=io_at(dest,v->image_size,1024,header,512,true); if (e) goto done;
@@ -800,6 +909,7 @@ int hfs_offline_commit(hfs_offline *v,const char *path) {
     fclose(v->source); v->source=dest; dest=NULL; memcpy(v->header,header,512);
     for (size_t i=0;i<v->count;i++) {
         record *r=v->records[i];
+        r->value_changed=false;
         if (r->removed) {
             /* Its old blocks are gone. Keep open-unlinked bytes only in RAM. */
             if (r16(r->value)==2) { memset(r->value+100,0,68); memset(r->value+168,0,80); }
@@ -807,9 +917,9 @@ int hfs_offline_commit(hfs_offline *v,const char *path) {
             v->dirty_bytes-=r->capacity; free(r->data); r->data=NULL; r->capacity=0; r->dirty=false;
         }
     }
-    v->dirty=false;
+    v->dirty=v->keys_changed=false;
 done:
-    free(bitmap); free(catalog); free(attributes); if (dest) fclose(dest);
+    if (dest) fclose(dest);
     if (e) v->failed=true; /* No retry after an incomplete unpublished write. */
     return e;
 }

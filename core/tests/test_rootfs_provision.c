@@ -7352,6 +7352,79 @@ static void test_offline_disposable_cache_batch(void) {
     remove_if_present(source); remove_if_present(clone); free(fx);
 }
 
+static void test_offline_catalog_checkpoints(void) {
+    scale_fixture_t *fx=sx_create(); char path[1024];
+    CHECK(fx && make_path(path,sizeof path,"offline-checkpoints"),"checkpoint fixture");
+    if (!fx) return;
+    CHECK(write_file(path,fx->image,SX_SIZE),"write private catalog");
+    hfs_offline *v=NULL;
+    CHECK(hfs_offline_open_private(path,&v)==0,"open private catalog");
+    if (!v) { remove_if_present(path); sx_release(fx); return; }
+    hfs_offline_info info;
+    const uint16_t note[]={'n','o','t','e','.','t','x','t'};
+    CHECK(hfs_offline_stat(v,0,&info)==ENOENT,"a catalog thread is never a file");
+    CHECK(hfs_offline_write(v,FX_NOTE,5,"one",3)==0 && hfs_offline_chmod(v,FX_BETA,0700)==0 &&
+          hfs_offline_checkpoint_private(v)==0,"patch existing leaves and grow within an allocation");
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open_private(path,&v)==0,"reopen after leaf-only checkpoint");
+    if (!v) { remove_if_present(path); sx_release(fx); return; }
+    char data[16]={0}; size_t got=0;
+    CHECK(hfs_offline_read(v,FX_NOTE,0,data,sizeof data,&got)==0 && got==8 && !memcmp(data,"note\none",8) &&
+          hfs_offline_stat(v,FX_BETA,&info)==0 && info.mode==0040700,"reopen file and directory values");
+
+    /* Exercise index growth, same-bucket names, and the cached allocation
+     * runs. A replaced inode remains readable, even after another rebuild. */
+    uint32_t ids[136]={0}; uint16_t name[]={'f',0x0100};
+    for (unsigned i=0;i<136;i++) {
+        name[1]=(uint16_t)(0x100+i*2);
+        CHECK(hfs_offline_create(v,FX_BETA,name,2,0100644,&ids[i])==0 &&
+              hfs_offline_write(v,ids[i],0,&i,sizeof i)==0,"create indexed file %u",i);
+    }
+    CHECK(hfs_offline_checkpoint_private(v)==0,"rebuild multi-leaf tree");
+    name[1]=0x0100;
+    CHECK(hfs_offline_rename(v,ids[0],FX_BETA,note,8)==0 &&
+          hfs_offline_lookup(v,FX_BETA,name,2,&info)==ENOENT &&
+          hfs_offline_lookup(v,FX_BETA,note,8,&info)==0 && info.id==ids[0],"rename updates both paths");
+    uint32_t reused=0;
+    CHECK(hfs_offline_create(v,FX_BETA,name,2,0100644,&reused)==0 && reused!=ids[0] &&
+          hfs_offline_remove_closed(v,reused)==0 && hfs_offline_stat(v,reused,&info)==ENOENT,
+          "old path may be reused and forgotten");
+    CHECK(hfs_offline_checkpoint_private(v)==0,"checkpoint open replacement");
+    CHECK(hfs_offline_truncate(v,ids[0],2)==0 && hfs_offline_write(v,ids[0],0,"ok",2)==0 &&
+          hfs_offline_chmod(v,ids[135],0600)==0 && hfs_offline_checkpoint_private(v)==0,
+          "patch values at their new offsets");
+    CHECK(hfs_offline_read(v,FX_NOTE,0,data,sizeof data,&got)==0 && got==8 && !memcmp(data,"note\none",8),
+          "the old handle still has its own bytes");
+    hfs_offline_forget_removed(v,FX_NOTE);
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open_private(path,&v)==0,"check patched offsets before another rebuild");
+    if (!v) { remove_if_present(path); sx_release(fx); return; }
+    CHECK(hfs_offline_stat(v,ids[135],&info)==0 && info.mode==0100600 &&
+          hfs_offline_read(v,ids[0],0,data,sizeof data,&got)==0 && got==2 && !memcmp(data,"ok",2),
+          "patched file and mode persisted in separate leaves");
+    CHECK(hfs_offline_write(v,ids[1],SX_BLOCK_SIZE,"end",3)==0 && hfs_offline_checkpoint_private(v)==0,
+          "a larger allocation returns to the rebuild path");
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open(path,&v)==0,"reopen and audit indexed volume");
+    if (v) {
+        CHECK(hfs_offline_lookup(v,FX_BETA,note,8,&info)==0 && info.id==ids[0] &&
+              hfs_offline_read(v,info.id,0,data,sizeof data,&got)==0 && got==2 && !memcmp(data,"ok",2),
+              "rebuilt offsets retain new data");
+        CHECK(hfs_offline_read(v,ids[1],SX_BLOCK_SIZE-1,data,4,&got)==0 && got==4 && !memcmp(data,"\0end",4),
+              "new extent and zero-filled gap survive");
+        for (unsigned i=1;i<136;i++) {
+            unsigned value=0;
+            name[1]=(uint16_t)(0x100+i*2);
+            CHECK(hfs_offline_lookup(v,FX_BETA,name,2,&info)==0 && info.id==ids[i] &&
+                  info.mode==(i==135?0100600u:0100644u) &&
+                  !hfs_offline_read(v,info.id,0,&value,sizeof value,&got) && got==sizeof value && value==i,
+                  "indexed lookup and isolated allocation %u",i);
+        }
+        hfs_offline_close(v);
+    }
+    remove_if_present(path); sx_release(fx);
+}
+
 static void test_offline_private_install_batch(void) {
     fixture_t *fx=fx_create(4); char source[1024],clone[1024];
     CHECK(fx && make_path(source,sizeof source,"offline-batch-source") && make_path(clone,sizeof clone,"offline-batch-stage"),"batch fixture");
@@ -7382,6 +7455,7 @@ int main(void) {
     test_offline_disposable_cache_batch();
     test_offline_allocation_and_attributes();
     test_offline_fragmented_allocation();
+    test_offline_catalog_checkpoints();
     test_offline_private_install_batch();
     test_provision_unpublished_clone();
     test_stopped_catalog_id_hint();
