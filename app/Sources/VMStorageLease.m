@@ -1,5 +1,8 @@
 // Copyright (c) 2026 j0shua-SYSON. MIT licensed.
 #import "VMStorageLease.h"
+#if S5LBOX_TOUCHHLE
+#import "VMTouchHLEOfflineFiles.h"
+#endif
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -22,7 +25,29 @@
             userInfo:@{NSLocalizedDescriptionKey:@"This machine is in use. Close its running app or shut down iPhone OS first."}];
         return nil;
     }
-    lease->_descriptor=fd; return lease;
+    lease->_descriptor=fd;
+    // Recover before handing the disk to *any* consumer, including a boot or
+    // an offline install immediately following host termination.
+    NSString *record=[directory stringByAppendingPathComponent:@"offline-storage.plist"];
+    if (!lstat(record.fileSystemRepresentation,&st)) {
+        NSDictionary *state=S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size<=5*1024*1024 ?
+            [NSDictionary dictionaryWithContentsOfFile:record]:nil;
+        if ([state[@"version"] isEqual:@1] && !state[@"pending"]) return lease;
+#if S5LBOX_TOUCHHLE
+        if ([state[@"version"] isEqual:@2]) {
+            if ([VMTouchHLEOfflineFiles recoverPendingSave:state directory:directory error:error]) return lease;
+            [lease close]; return nil;
+        }
+#endif
+        if (error) *error=[NSError errorWithDomain:@"S5LBox.Storage" code:EIO
+            userInfo:@{NSLocalizedDescriptionKey:@"This machine's offline saves could not be read. Its disk was left unchanged."}];
+        [lease close]; return nil;
+    }
+    if (errno!=ENOENT) {
+        if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        [lease close]; return nil;
+    }
+    return lease;
 }
 - (BOOL)beginGuestRun:(NSError **)error {
     if (_descriptor<0) return NO;

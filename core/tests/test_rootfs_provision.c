@@ -7425,6 +7425,61 @@ static void test_offline_catalog_checkpoints(void) {
     remove_if_present(path); sx_release(fx);
 }
 
+static void test_offline_app_save_recovery(void) {
+    fixture_t *fx=fx_create(4); char source[1024],clone[1024];
+    CHECK(fx && make_path(source,sizeof source,"offline-log-source") && make_path(clone,sizeof clone,"offline-log-clone"),"save recovery fixture");
+    if (!fx) return;
+    CHECK(write_file(source,fx->image,FX_SIZE) && write_file(clone,fx->image,FX_SIZE),"save recovery original and clone");
+    hfs_offline *v=NULL;
+    const uint16_t a[]={'a'},b[]={'b'},c[]={'c'};
+    uint32_t parent=0,file=0,old=0;
+    uint8_t saved[1024],data[16]; size_t length=0,read=0;
+    hfs_offline_info info;
+    CHECK(hfs_offline_open(source,&v)==0 && hfs_offline_track_app(v,FX_BETA)==0,"start tracking only the selected container");
+    if (!v) goto done;
+    CHECK(!hfs_offline_save_log(v,&length) && !length,"no pending changes on open");
+    CHECK(hfs_offline_write(v,FX_NOTE,0,"saved",5)==0 && hfs_offline_truncate(v,FX_NOTE,4)==0 &&
+          hfs_offline_chmod(v,FX_NOTE,0600)==0,"overwrite, truncate, chmod an existing file");
+    CHECK(hfs_offline_create(v,FX_BETA,a,1,0040755,&parent)==0 &&
+          hfs_offline_create(v,parent,b,1,0100644,&file)==0 && hfs_offline_write(v,file,3,"end",3)==0,
+          "new nested file with a zero-filled gap");
+    CHECK(hfs_offline_create(v,FX_BETA,c,1,0100644,&old)==0 && hfs_offline_write(v,old,0,"old",3)==0 &&
+          hfs_offline_rename(v,file,FX_BETA,c,1)==0 && hfs_offline_write(v,old,0,"gone",4)==0 &&
+          hfs_offline_remove_closed(v,parent)==0,"replace an open file, then remove an empty directory");
+    const uint8_t *log=hfs_offline_save_log(v,&length);
+    CHECK(log && length>40 && length<sizeof saved,"export compact pending app changes");
+    if (!log || length<=40 || length>=sizeof saved) goto done;
+    memcpy(saved,log,length);
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open(source,&v)==0 && hfs_offline_replay(v,FX_ALPHA,saved,length)==EINVAL &&
+          hfs_offline_replay(v,FX_BETA,saved,length-1)==EINVAL && !hfs_offline_dirty(v),"reject wrong container and torn log");
+    put_be32(saved+24,FX_DUP);
+    CHECK(hfs_offline_replay(v,FX_BETA,saved,length)==EINVAL && !hfs_offline_dirty(v),"a record cannot write outside the app");
+    put_be32(saved+24,FX_NOTE);
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open(source,&v)==0 && hfs_offline_replay(v,FX_BETA,saved,length)==0 &&
+          hfs_offline_replay(v,FX_BETA,saved,length)!=0,"recover once, before publication");
+    CHECK(hfs_offline_commit(v,clone)==0,"commit replayed changes to the unpublished copy");
+    hfs_offline_close(v); v=NULL;
+    CHECK(hfs_offline_open(clone,&v)==0 && hfs_offline_replay(v,FX_BETA,saved,length)==EINVAL,
+          "reopen, audit and reject a stale log");
+    CHECK(hfs_offline_stat(v,FX_NOTE,&info)==0 && info.size==4 && (info.mode&0777)==0600 &&
+          hfs_offline_read(v,FX_NOTE,0,data,sizeof data,&read)==0 && read==4 && !memcmp(data,"save",4),
+          "existing file recovers with its new bytes, length and mode");
+    CHECK(hfs_offline_lookup(v,FX_BETA,a,1,&info)==ENOENT && hfs_offline_lookup(v,FX_BETA,c,1,&info)==0 && info.id==file &&
+          hfs_offline_read(v,file,0,data,sizeof data,&read)==0 && read==6 && !memcmp(data,"\0\0\0end",6),
+          "recovery preserves replacement and ignores writes through an unlinked handle");
+    CHECK(hfs_offline_track_app(v,FX_BETA)==0 && hfs_offline_write(v,FX_NOTE,0,"done",4)==0 &&
+          hfs_offline_save_log(v,&length),"new recovery log after publication");
+    CHECK(hfs_offline_chmod(v,FX_ALPHA,0700)==0 && !hfs_offline_save_log(v,&length),
+          "out-of-scope edits force ordinary publication");
+done:
+    hfs_offline_close(v);
+    uint8_t *original=read_file(source,&length);
+    CHECK(original && length==FX_SIZE && !memcmp(original,fx->image,length),"replaying pending saves does not touch the original");
+    free(original); remove_if_present(source); remove_if_present(clone); free(fx);
+}
+
 static void test_offline_private_install_batch(void) {
     fixture_t *fx=fx_create(4); char source[1024],clone[1024];
     CHECK(fx && make_path(source,sizeof source,"offline-batch-source") && make_path(clone,sizeof clone,"offline-batch-stage"),"batch fixture");
@@ -7473,6 +7528,7 @@ int main(void) {
     test_offline_fragmented_allocation();
     test_offline_catalog_checkpoints();
     test_offline_private_install_batch();
+    test_offline_app_save_recovery();
     test_provision_unpublished_clone();
     test_stopped_catalog_id_hint();
     test_stopped_directory_counts();

@@ -38,12 +38,14 @@ Library and temporary directories. The installer checkpoints batches inside the
 unpublished clone. It writes large files directly from the mapped IPA contents
 in 1 MiB chunks. Booting iPhone OS subsequently uses that same disk and registry.
 
-Offline changes use an exclusive machine-storage lease and an unpublished
-filesystem clone. File sync, ordinary writable-file close, rename and deletion
-publish a flushed disk through the existing recovery transaction, invalidating stale CPU/RAM restore
-state. A durable image-identity witness permits later offline sessions; starting
-iPhone OS revokes it before opening the disk. Documents and preferences remain
-in the guest's original app containers. There is no second installed-app mirror.
+Offline changes use an exclusive machine-storage lease. File sync, ordinary
+writable-file close, rename and deletion save a bounded log of file operations
+against the current disk identity. On exit, or when a batch outgrows the log,
+the existing disk transaction publishes an updated clone and invalidates stale
+CPU/RAM restore state. After an interruption, the next disk user finishes any
+pending transaction and replays saved operations only against the original disk
+and app container. A committed replacement already contains those changes.
+Documents and preferences remain in the guest's original app containers.
 
 Disposable files under the app's real `Library/Caches` are batched until explicit
 sync, app exit, an ordinary save boundary, or 16 MiB of buffered file data. A host

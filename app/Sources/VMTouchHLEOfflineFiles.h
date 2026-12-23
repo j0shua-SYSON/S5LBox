@@ -6,6 +6,8 @@
 #if S5LBOX_TOUCHHLE
 @class VMIPAPackage;
 @interface VMTouchHLEOfflineFiles : NSObject <VMTouchHLEFileChannel>
+// Called only by VMStorageLease, with the directory already locked.
++ (BOOL)recoverPendingSave:(NSDictionary *)state directory:(NSString *)directory error:(NSError **)error;
 // Worker-thread operations. No VMEngine, virtual USB or guest boot is used.
 - (instancetype)initWithInstanceID:(NSString *)identifier error:(NSError **)error;
 - (NSArray<VMGuestApplication *> *)installedApplications:(NSError **)error;

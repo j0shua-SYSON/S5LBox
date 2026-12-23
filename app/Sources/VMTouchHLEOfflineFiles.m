@@ -44,8 +44,10 @@ static NSDictionary *DiskIdentity(NSString *path) {
         @"seconds":@((int64_t)st.st_mtimespec.tv_sec),@"nanos":@(st.st_mtimespec.tv_nsec),
         @"header":[NSData dataWithBytes:digest length:32]};
 }
-static BOOL SaveWitness(NSString *directory,NSArray *identities,NSError **error) {
-    NSData *data=[NSPropertyListSerialization dataWithPropertyList:@{@"version":@1,@"images":identities}
+static BOOL SaveWitness(NSString *directory,NSArray *identities,NSDictionary *pending,NSError **error) {
+    NSDictionary *state=pending?@{@"version":@2,@"images":identities,@"pending":pending}:
+                                @{@"version":@1,@"images":identities};
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:state
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
     if (!data) return NO;
     NSString *path=[directory stringByAppendingPathComponent:@"offline-storage.plist"];
@@ -66,6 +68,7 @@ static BOOL SaveWitness(NSString *directory,NSArray *identities,NSError **error)
 @implementation HLEOfflineHandle @end
 
 @interface VMTouchHLEOfflineFiles ()
+- (BOOL)flush;
 - (int32_t)exchange:(const uint8_t *)request length:(uint32_t)length
     response:(uint8_t *)response capacity:(uint32_t)capacity count:(uint32_t *)count;
 @end
@@ -80,7 +83,7 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     hfs_offline *_volume;
     VMStorageLease *_lease;
     NSString *_directory,*_live,*_home,*_bundle;
-    NSDictionary *_identity;
+    NSDictionary *_identity,*_pendingSave;
     uint32_t _root,_nextHandle;
     NSMutableDictionary<NSNumber *,HLEOfflineHandle *> *_handles;
     NSMutableDictionary<NSString *,NSArray<NSString *> *> *_icons;
@@ -136,7 +139,7 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     }
     int e=hfs_offline_open(_live.fileSystemRepresentation,&_volume);
     if (e) { if (error) *error=OfflineError(e,@"This guest disk cannot be opened offline. Its original files have not been changed."); return nil; }
-    if (!handedOff && !SaveWitness(_directory,@[identity],error)) return nil;
+    if (!handedOff && !SaveWitness(_directory,@[identity],nil,error)) return nil;
     _root=2; _nextHandle=1; _handles=[NSMutableDictionary dictionary]; _icons=[NSMutableDictionary dictionary]; return self;
 }
 - (NSError *)error { return _error; }
@@ -225,11 +228,81 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     NSString *path=[@"/private" stringByAppendingString:app.homeDirectory];
     int e=[self resolve:path root:2 followFinal:YES result:&container];
     if (e || (container.mode&0170000)!=0040000) { if (error) *error=OfflineError(e?:ENOTDIR,@"This app is no longer installed."); return NO; }
+    int tracking=hfs_offline_track_app(_volume,container.id);
+    if (tracking) { if (error) *error=OfflineError(tracking,@"The app's files could not be opened."); return NO; }
     _root=container.id; _home=app.homeDirectory; _bundle=app.bundleDirectory; return YES;
 }
 - (s5lbox_hle_live_config)configuration {
     s5lbox_hle_live_config config={0}; config.abi_version=1; config.context=(__bridge void *)self;
     config.exchange=OfflineExchange; config.home_directory=_home.UTF8String; config.bundle_directory=_bundle.UTF8String; return config;
+}
++ (BOOL)recoverPendingSave:(NSDictionary *)state directory:(NSString *)directory error:(NSError **)error {
+    NSArray *images=state[@"images"];
+    NSDictionary *pending=state[@"pending"];
+    if (![images isKindOfClass:NSArray.class] || (images.count!=1 && images.count!=2) ||
+        ![pending isKindOfClass:NSDictionary.class]) {
+        if (error) *error=OfflineError(EIO,@"The pending app save is incomplete."); return NO;
+    }
+    // First resolve an interrupted disk swap. A committed candidate already
+    // contains the save. Only its exact predecessor can receive the log.
+    char detail[320]={0};
+    if (vm_guest_maintenance_recover(directory.fileSystemRepresentation,NULL,NULL,NULL,detail,sizeof detail)!=VM_GUEST_INSTALL_OK) {
+        if (error) *error=OfflineError(EIO,[NSString stringWithUTF8String:detail]); return NO;
+    }
+    NSString *live=[directory stringByAppendingPathComponent:@"rootfs-work.img"];
+    NSDictionary *current=DiskIdentity(live);
+    if (images.count==2 && [current isEqual:images.lastObject]) return SaveWitness(directory,@[current],nil,error);
+    if (![current isEqual:images.firstObject]) {
+        if (error) *error=OfflineError(ESTALE,@"The pending app save belongs to a different disk. No changes were applied."); return NO;
+    }
+    NSData *log=pending[@"log"]; NSNumber *root=pending[@"root"]; uint8_t digest[32];
+    if (![root isKindOfClass:NSNumber.class] || ![log isKindOfClass:NSData.class] ||
+        !log.length || log.length>HFS_OFFLINE_LOG_LIMIT || !ios3_sha256(log.bytes,log.length,digest) ||
+        ![[NSData dataWithBytes:digest length:sizeof digest] isEqual:pending[@"digest"]]) {
+        if (error) *error=OfflineError(EIO,@"The pending app save is damaged. No changes were applied."); return NO;
+    }
+    VMTouchHLEOfflineFiles *files=[self new];
+    files->_directory=[directory copy]; files->_live=live; files->_identity=current; files->_pendingSave=pending;
+    int e=hfs_offline_open(live.fileSystemRepresentation,&files->_volume);
+    @try {
+        hfs_offline_info applications,container;
+        if (!e) e=[files resolve:@"/private/var/mobile/Applications" root:2 followFinal:YES result:&applications];
+        if (!e) e=hfs_offline_stat(files->_volume,root.unsignedIntValue,&container);
+        if (!e && (container.parent!=applications.id || (container.mode&0170000)!=0040000 ||
+                   ![[NSUUID alloc] initWithUUIDString:Name(&container)])) e=EINVAL;
+        if (!e) e=hfs_offline_replay(files->_volume,container.id,log.bytes,log.length);
+        if (e) {
+            if (error) *error=OfflineError(e,@"The pending app save could not be recovered. The original disk was kept."); return NO;
+        }
+        if (![files flush]) { if (error) *error=files.error; return NO; }
+        return YES;
+    } @finally {
+        // Never publish a partial replay from dealloc, even after an error.
+        hfs_offline_close(files->_volume); files->_volume=NULL;
+    }
+}
+- (BOOL)checkpoint {
+    if (_error) return NO;
+    if (!_volume || !hfs_offline_dirty(_volume)) return YES;
+    size_t length=0;
+    const uint8_t *log=hfs_offline_save_log(_volume,&length);
+    // Near capacity, check real fork allocation synchronously before returning
+    // success. Do not leave an unappliable save on a nearly full guest disk.
+    if (!log || hfs_offline_free_bytes(_volume)<128u*1024u*1024u) return [self flush];
+    NSData *previous=_pendingSave[@"log"];
+    if (previous.length==length) return YES; // append-only until publication
+    if (![DiskIdentity(_live) isEqual:_identity]) {
+        _error=OfflineError(ESTALE,@"The guest disk changed outside this session. Close the app and reopen the machine."); return NO;
+    }
+    uint8_t digest[32];
+    if (!ios3_sha256(log,length,digest)) return [self flush];
+    NSDictionary *save=@{@"root":@(_root),@"log":[NSData dataWithBytes:log length:length],
+                         @"digest":[NSData dataWithBytes:digest length:sizeof digest]};
+    NSError *error=nil;
+    if (!SaveWitness(_directory,@[_identity],save,&error)) {
+        _error=error?:OfflineError(EIO,@"The app's changes could not be saved."); return NO;
+    }
+    _pendingSave=save; return YES;
 }
 - (BOOL)flush {
     if (_error) return NO;
@@ -257,11 +330,13 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
         _error=OfflineError(ESTALE,@"The guest disk changed while saving. The replacement was not published."); return NO;
     }
     NSError *witnessError=nil;
-    if (!SaveWitness(_directory,@[original,candidate],&witnessError)) { _error=witnessError; return NO; }
+    if (!SaveWitness(_directory,@[original,candidate],_pendingSave,&witnessError)) { _error=witnessError; return NO; }
     if (vm_guest_recovery_publish(work,&transaction,detail,sizeof detail)!=VM_GUEST_INSTALL_OK || !transaction.committed) {
         _error=OfflineError(EIO,[NSString stringWithUTF8String:detail]); return NO;
     }
     _identity=candidate;
+    if (_pendingSave && !SaveWitness(_directory,@[candidate],nil,&witnessError)) { _error=witnessError; return NO; }
+    _pendingSave=nil;
     return YES;
 }
 - (void)close {
@@ -435,7 +510,7 @@ static int32_t OfflineExchange(void *context,const uint8_t *request,uint32_t len
     }
     {
         NSDictionary *candidate=DiskIdentity([NSString stringWithUTF8String:stage]); NSError *saveError=nil;
-        if (!candidate || ![DiskIdentity(_live) isEqual:_identity] || !SaveWitness(_directory,@[_identity,candidate],&saveError)) {
+        if (!candidate || ![DiskIdentity(_live) isEqual:_identity] || !SaveWitness(_directory,@[_identity,candidate],nil,&saveError)) {
             failure=EIO; goto failed;
         }
         if (vm_guest_recovery_publish(work,&transaction,detail,sizeof detail)!=VM_GUEST_INSTALL_OK || !transaction.committed) {
@@ -513,7 +588,7 @@ failed:
             BOOL save=(handle.flags&2) && !hfs_offline_is_app_cache(_volume,_root,handle.inode);
             [_handles removeObjectForKey:@(number)];
             if (![self hasOpenInode:handle.inode]) hfs_offline_forget_removed(_volume,handle.inode);
-            if (save && ![self flush]) e=EIO; break;
+            if (save && ![self checkpoint]) e=EIO; break;
         }
         case 4: {
             if (end-p!=4 || handle.directory || !(handle.flags&1)) { e=handle.directory?EISDIR:EBADF; break; }
@@ -537,7 +612,7 @@ failed:
             if (whence>2 || base>INT64_MAX || (delta<0?(uint64_t)(-(delta+1))+1>base:(uint64_t)delta>INT64_MAX-base)) { e=EINVAL; break; }
             handle.offset=(uint64_t)((int64_t)base+delta); Put64(payload,handle.offset); break;
         }
-        case 7: if (![self flush]) e=EIO; break;
+        case 7: if (![self checkpoint]) e=EIO; break;
         case 8:
             if (end-p!=8 || !(handle.flags&2)) e=EBADF;
             else { e=hfs_offline_truncate(_volume,handle.inode,Read64(p)); p=end; } break;
@@ -553,7 +628,7 @@ failed:
             e=[self resolve:path root:_root followFinal:YES result:&info];
             if (!e && info.uid!=501) e=EPERM;
             if (!e) e=hfs_offline_chmod(_volume,info.id,mode);
-            if (!e && ![self flush]) e=EIO; break;
+            if (!e && ![self checkpoint]) e=EIO; break;
         }
         case 10: case 15: {
             e=[self resolve:path root:_root followFinal:NO result:&info];
@@ -564,7 +639,7 @@ failed:
                 opened=[self hasOpenInode:info.id];
                 e=opened?hfs_offline_remove(_volume,info.id):hfs_offline_remove_closed(_volume,info.id);
             }
-            if (!e && !cache && ![self flush]) e=EIO; break;
+            if (!e && !cache && ![self checkpoint]) e=EIO; break;
         }
         case 11: {
             NSString *destination=[self pathAt:&p end:end],*name=nil;
@@ -579,7 +654,7 @@ failed:
                 BOOL opened=!hfs_offline_lookup(_volume,info.id,units,name.length,&replaced) && [self hasOpenInode:replaced.id];
                 e=opened?hfs_offline_rename(_volume,id,info.id,units,name.length):
                     hfs_offline_rename_closed_target(_volume,id,info.id,units,name.length); }
-            if (!e && !cache && ![self flush]) e=EIO; break;
+            if (!e && !cache && ![self checkpoint]) e=EIO; break;
         }
         case 12: {
             if (!handle.directory) { e=ENOTDIR; break; }
@@ -611,7 +686,8 @@ failed:
     if (p!=end && !e) e=EINVAL;
     // A cache rebuild can write hundreds of small files. Bound its memory
     // without rebuilding and publishing the entire HFS catalog per file.
-    // fsync (op 7), ordinary data boundaries and session close still flush.
+    // Explicit sync and ordinary save boundaries persist the log. A session
+    // close or the memory bound publishes a complete disk transaction.
     if (!e && hfs_offline_buffered_bytes(_volume)>=16u*1024u*1024u && ![self flush]) e=EIO;
     if (e) payload.length=0;
     if (payload.length+8>capacity) return -1;

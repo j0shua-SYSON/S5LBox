@@ -69,6 +69,10 @@ struct hfs_offline {
     uint16_t attribute_node_size;
     bool dirty, failed, keys_changed;
     char *private_path;
+    uint8_t *log;
+    size_t log_used, log_capacity;
+    uint32_t log_root, log_count;
+    bool log_full;
 };
 static int audit_allocations(hfs_offline *v);
 static uint16_t r16(const uint8_t *p) { return (uint16_t)((p[0]<<8)|p[1]); }
@@ -318,7 +322,7 @@ void hfs_offline_close(hfs_offline *v) {
     for (size_t i=0;i<v->count;i++) free_record(v->records[i]);
     for (size_t i=0;i<v->extent_count;i++) free_record(v->extents[i]);
     for (size_t i=0;i<v->attribute_count;i++) free_record(v->attributes[i]);
-    free(v->index); free(v->records); free(v->extents); free(v->attributes); free(v->private_path); free(v);
+    free(v->index); free(v->records); free(v->extents); free(v->attributes); free(v->private_path); free(v->log); free(v);
 }
 int hfs_offline_open_private(const char *path,hfs_offline **out) {
     int e=hfs_offline_open(path,out); if (e) return e;
@@ -396,6 +400,57 @@ static int buffer_file(hfs_offline *v,record *r,uint64_t length) {
     }
     r->dirty=true; return 0;
 }
+/* Log logical operations, never pointers or raw catalog blocks. Reapplying
+ * them goes through the same HFS validation as ordinary file operations. */
+enum { LOG_CREATE=1, LOG_WRITE, LOG_TRUNCATE, LOG_CHMOD, LOG_REMOVE, LOG_RENAME };
+enum { LOG_HEADER=20, LOG_ENTRY=20, LOG_MAX_OPS=8192 };
+int hfs_offline_track_app(hfs_offline *v,uint32_t root) {
+    if (!v || v->dirty || v->failed || v->private_path || root<16) return EINVAL;
+    record *r=by_id(v,root);
+    if (!r || r->removed || r16(r->value)!=1) return ENOTDIR;
+    v->log_root=root; return 0;
+}
+static bool inside(hfs_offline *v,uint32_t root,uint32_t id) {
+    for (size_t depth=0;depth<v->count && id>=16;depth++) {
+        record *r=by_id(v,id);
+        if (!r || r->removed) return false;
+        if (id==root) return true;
+        id=r32(r->key+2);
+    }
+    return false;
+}
+static void log_change(hfs_offline *v,uint32_t op,record *r,uint64_t arg,const void *data,size_t size) {
+    if (!v->log_root || v->log_full || r->removed) return;
+    uint32_t id=object_id(r);
+    size_t start=v->log_used?v->log_used:LOG_HEADER;
+    if (v->log_count>=LOG_MAX_OPS || size>HFS_OFFLINE_LOG_LIMIT ||
+        start+LOG_ENTRY+size>HFS_OFFLINE_LOG_LIMIT || id==v->log_root ||
+        !inside(v,v->log_root,id) ||
+        ((op==LOG_WRITE || op==LOG_TRUNCATE) && (mode_of(r)&TYPE_MODE)!=FILE_MODE) ||
+        (op==LOG_CREATE && ((mode_of(r)&TYPE_MODE)==LINK_MODE || ((uint32_t)arg&~(TYPE_MODE|0777u))))) {
+        v->log_full=true; return;
+    }
+    size_t end=start+LOG_ENTRY+size;
+    if (end>v->log_capacity) {
+        size_t cap=v->log_capacity?v->log_capacity:4096;
+        while (cap<end) cap*=2;
+        uint8_t *p=(uint8_t *)realloc(v->log,cap);
+        if (!p) { v->log_full=true; return; }
+        v->log=p; v->log_capacity=cap;
+    }
+    uint8_t *p=v->log+start;
+    w32(p,op); w32(p+4,id); w64(p+8,arg); w32(p+16,(uint32_t)size);
+    if (size) memcpy(p+LOG_ENTRY,data,size);
+    v->log_used=end; v->log_count++;
+}
+const uint8_t *hfs_offline_save_log(hfs_offline *v,size_t *length) {
+    if (!length) return NULL;
+    *length=0;
+    if (!v || v->failed || !v->dirty || !v->log_count || v->log_full) return NULL;
+    memcpy(v->log,"HSL1",4); w32(v->log+4,v->log_root); w32(v->log+8,r32(v->header+68));
+    w32(v->log+12,v->log_count); w32(v->log+16,(uint32_t)v->log_used);
+    *length=v->log_used; return v->log;
+}
 static void changed(hfs_offline *v,record *r) { v->dirty=r->value_changed=true; w32(r->value+16,now_mac()); w32(r->value+20,now_mac()); }
 int hfs_offline_write(hfs_offline *v,uint32_t id,uint64_t offset,const void *bytes,size_t length) {
     if (!v || (!bytes && length) || v->failed) return EINVAL;
@@ -407,6 +462,7 @@ int hfs_offline_write(hfs_offline *v,uint32_t id,uint64_t offset,const void *byt
     if (offset>old) memset(r->data+(size_t)old,0,(size_t)(offset-old));
     memcpy(r->data+(size_t)offset,bytes,length);
     if (end>old) w64(r->value+88,end);
+    log_change(v,LOG_WRITE,r,offset,bytes,length);
     changed(v,r); return 0;
 }
 int hfs_offline_truncate(hfs_offline *v,uint32_t id,uint64_t length) {
@@ -415,6 +471,7 @@ int hfs_offline_truncate(hfs_offline *v,uint32_t id,uint64_t length) {
     uint64_t old=r16(r->value)==2?r64(r->value+88):0;
     int e=buffer_file(v,r,length); if (e) return e;
     if (length>old) memset(r->data+(size_t)old,0,(size_t)(length-old));
+    log_change(v,LOG_TRUNCATE,r,length,NULL,0);
     w64(r->value+88,length); changed(v,r); return 0;
 }
 int hfs_offline_chmod(hfs_offline *v,uint32_t id,uint32_t permissions) {
@@ -423,6 +480,7 @@ int hfs_offline_chmod(hfs_offline *v,uint32_t id,uint32_t permissions) {
     uint32_t type=r16(r->value+42)&TYPE_MODE;
     if (type!=FILE_MODE && type!=DIR_MODE) return ENOTSUP;
     w16(r->value+42,(uint16_t)(type|permissions));
+    log_change(v,LOG_CHMOD,r,permissions,NULL,0);
     w32(r->value+20,now_mac()); v->dirty=r->value_changed=true; return 0;
 }
 static int valid_parent(hfs_offline *v,uint32_t parent,const uint16_t *name,size_t length) {
@@ -472,7 +530,9 @@ int hfs_offline_create(hfs_offline *v,uint32_t parent,const uint16_t *name,size_
     e=add_record(v,r); if (e) { free_record(r); free_record(t); return e; }
     e=add_record(v,t); if (e) { v->count--; free_record(r); free_record(t); return e; }
     index_record(v,r); index_record(v,t); v->keys_changed=true;
-    *id=v->next_id++; parent_changed(v,parent,1,folder); v->dirty=true; return 0;
+    *id=v->next_id++; parent_changed(v,parent,1,folder); v->dirty=true;
+    log_change(v,LOG_CREATE,r,((uint64_t)parent<<32)|mode,r->key+8,2*length);
+    return 0;
 }
 static int remove_inode(hfs_offline *v,uint32_t id,bool retain) {
     if (!v || v->failed || id<16) return EINVAL;
@@ -494,10 +554,14 @@ static int remove_inode(hfs_offline *v,uint32_t id,bool retain) {
     }
     record *t=thread_for(v,id); if (!t) return EIO;
     for (size_t i=0;i<v->attribute_count;i++) if (r32(v->attributes[i]->key+4)==id) v->attributes[i]->removed=true;
+    log_change(v,LOG_REMOVE,r,0,NULL,0);
     drop_name(v,r); v->keys_changed=true;
     r->removed=t->removed=true; parent_changed(v,r32(r->key+2),-1,folder); v->dirty=true; return 0;
 }
 size_t hfs_offline_buffered_bytes(const hfs_offline *v) { return v?v->dirty_bytes:0; }
+uint64_t hfs_offline_free_bytes(const hfs_offline *v) {
+    return v && !v->failed?(uint64_t)r32(v->header+48)*v->block_size:0;
+}
 static int app_cache_folder(hfs_offline *v,uint32_t root,uint32_t *cache) {
     const uint16_t library[]={'L','i','b','r','a','r','y'},caches[]={'C','a','c','h','e','s'};
     hfs_offline_info info;
@@ -588,13 +652,68 @@ static int rename_inode(hfs_offline *v,uint32_t id,uint32_t parent,const uint16_
     add_name(v,r);
     w16(value,folder?3:4); w32(value+4,parent); w16(value+8,(uint16_t)length); memcpy(value+10,key+8,2*length);
     free(t->value); t->value=value; t->value_length=(uint16_t)(10+2*length);
-    parent_changed(v,old_parent,-1,folder); parent_changed(v,parent,1,folder); changed(v,r); return 0;
+    parent_changed(v,old_parent,-1,folder); parent_changed(v,parent,1,folder);
+    log_change(v,LOG_RENAME,r,parent,r->key+8,2*length);
+    changed(v,r); return 0;
 }
 int hfs_offline_rename(hfs_offline *v,uint32_t id,uint32_t parent,const uint16_t *name,size_t length) {
     return rename_inode(v,id,parent,name,length,true);
 }
 int hfs_offline_rename_closed_target(hfs_offline *v,uint32_t id,uint32_t parent,const uint16_t *name,size_t length) {
     return rename_inode(v,id,parent,name,length,false);
+}
+
+static int replay_entry(hfs_offline *v,uint32_t root,const uint8_t *p) {
+    const uint32_t op=r32(p),id=r32(p+4),n=r32(p+16);
+    const uint64_t arg=r64(p+8);
+    const uint8_t *data=p+LOG_ENTRY;
+    if (id==root || (op!=LOG_CREATE && !inside(v,root,id))) return EINVAL;
+    if (op==LOG_CREATE || op==LOG_RENAME) {
+        uint32_t parent=op==LOG_CREATE?(uint32_t)(arg>>32):(uint32_t)arg;
+        if (!inside(v,root,parent) || !n || n>510 || n%2) return EINVAL;
+        uint16_t name[255];
+        for (size_t i=0;i<n/2;i++) name[i]=r16(data+2*i);
+        if (op==LOG_CREATE) {
+            uint32_t mode=(uint32_t)arg,type=mode&TYPE_MODE,assigned;
+            if (v->next_id!=id || (mode&~(TYPE_MODE|0777u)) ||
+                (type!=FILE_MODE && type!=DIR_MODE)) return EINVAL;
+            return hfs_offline_create(v,parent,name,n/2,mode,&assigned);
+        }
+        /* A replacement generated an explicit remove before the move. */
+        hfs_offline_info dest;
+        if (arg!=parent || hfs_offline_lookup(v,parent,name,n/2,&dest)!=ENOENT) return EINVAL;
+        return hfs_offline_rename_closed_target(v,id,parent,name,n/2);
+    }
+    if (op==LOG_WRITE || op==LOG_TRUNCATE) {
+        if ((mode_of(by_id(v,id))&TYPE_MODE)!=FILE_MODE) return EINVAL;
+        if (op==LOG_WRITE) return n?hfs_offline_write(v,id,arg,data,n):EINVAL;
+        return n?EINVAL:hfs_offline_truncate(v,id,arg);
+    }
+    if (n) return EINVAL;
+    if (op==LOG_CHMOD && arg<=0777u) return hfs_offline_chmod(v,id,(uint32_t)arg);
+    if (op==LOG_REMOVE && !arg) return hfs_offline_remove_closed(v,id);
+    return EINVAL;
+}
+int hfs_offline_replay(hfs_offline *v,uint32_t root,const void *log,size_t length) {
+    const uint8_t *p=(const uint8_t *)log;
+    if (!v || v->failed || v->dirty || v->private_path || v->log_root || root<16 ||
+        !p || length<LOG_HEADER || length>HFS_OFFLINE_LOG_LIMIT ||
+        memcmp(p,"HSL1",4) || r32(p+4)!=root || r32(p+8)!=r32(v->header+68) ||
+        !r32(p+12) || r32(p+12)>LOG_MAX_OPS || r32(p+16)!=length) return EINVAL;
+    record *r=by_id(v,root);
+    if (!r || r->removed || r16(r->value)!=1) return ENOTDIR;
+    uint32_t remaining=r32(p+12);
+    size_t pos=LOG_HEADER;
+    while (remaining--) {
+        if (length-pos<LOG_ENTRY || r32(p+pos+16)>length-pos-LOG_ENTRY) {
+            v->failed=true; return EINVAL;
+        }
+        int e=replay_entry(v,root,p+pos);
+        if (e) { v->failed=true; return e; }
+        pos+=LOG_ENTRY+r32(p+pos+16);
+    }
+    if (pos!=length) { v->failed=true; return EINVAL; }
+    return 0;
 }
 
 /* Whole-tree construction. Every index separator is the first key in its
@@ -929,7 +1048,8 @@ static int commit(hfs_offline *v,const char *path,const record *mapped,const uin
             v->dirty_bytes-=r->capacity; free(r->data); r->data=NULL; r->capacity=0; r->dirty=false;
         }
     }
-    v->dirty=v->keys_changed=false;
+    v->dirty=v->keys_changed=v->log_full=false;
+    v->log_count=0; v->log_used=0;
 done:
     if (dest) fclose(dest);
     if (e) v->failed=true; /* No retry after an incomplete unpublished write. */

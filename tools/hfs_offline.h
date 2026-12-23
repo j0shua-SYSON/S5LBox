@@ -33,6 +33,16 @@ int hfs_offline_create_mapped_private(hfs_offline *, uint32_t parent, const uint
 void hfs_offline_close(hfs_offline *volume);
 bool hfs_offline_dirty(const hfs_offline *volume);
 size_t hfs_offline_buffered_bytes(const hfs_offline *volume);
+uint64_t hfs_offline_free_bytes(const hfs_offline *volume);
+/* Optional bounded redo log for one exclusively leased app container. The
+ * caller binds it to the exact source disk and persists it atomically. A NULL
+ * result means publish the volume normally. A commit starts a fresh log. */
+#define HFS_OFFLINE_LOG_LIMIT (4u * 1024u * 1024u)
+int hfs_offline_track_app(hfs_offline *, uint32_t root);
+const uint8_t *hfs_offline_save_log(hfs_offline *, size_t *length);
+/* Apply only on a freshly opened, matching source. No disk writes occur.
+ * Discard the in-memory volume on error. */
+int hfs_offline_replay(hfs_offline *, uint32_t root, const void *log, size_t length);
 /* True only for a resolved inode in this application's real Library/Caches
  * directory. Library/Caches symlinks, missing paths and outside nodes return false.
  * Callers may coalesce these disposable cache writes; explicit sync and
