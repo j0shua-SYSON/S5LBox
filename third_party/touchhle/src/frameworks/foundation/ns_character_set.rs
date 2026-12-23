@@ -9,7 +9,7 @@ use super::{ns_string, unichar, NSRange, NSUInteger};
 use crate::objc::{
     autorelease, id, msg, msg_class, objc_classes, retain, ClassExports, HostObject, NSZonePtr,
 };
-use std::collections::HashSet;
+use crate::Environment;
 
 // Unicode General Category Zs and CHARACTER TABULATION (U+0009).
 const WHITESPACE_CHARACTERS: [char; 18] = [
@@ -23,9 +23,9 @@ const NEWLINE_CHARACTERS: [char; 7] = [
 ];
 
 // Unicode General Category Cc and Cf.
-// TODO: This is not actually the full list of charadcters in Cc and Cf, but
+// TODO: This is not actually the full list of characters in Cc and Cf, but
 // these are the ones reported from a simulator run with all `unichar`s. This
-// excludes characters outside the BMP, whcih would only be needed when we
+// excludes characters outside the BMP, which would only be needed when we
 // support -longCharacterIsMember:.
 const CONTROL_CHARACTERS: [char; 99] = [
     '\u{0000}', '\u{0001}', '\u{0002}', '\u{0003}', '\u{0004}', '\u{0005}', '\u{0006}', '\u{0007}',
@@ -43,12 +43,125 @@ const CONTROL_CHARACTERS: [char; 99] = [
     '\u{FFF9}', '\u{FFFA}', '\u{FFFB}',
 ];
 
-/// Belongs to _touchHLE_NSCharacterSet
+// The primitive characterIsMember: takes a UTF-16 code unit. A bitmap
+// bounds the cost of inverted sets and wide unions to 8 KiB per set.
+#[derive(Clone)]
 struct CharacterSetHostObject {
-    set: HashSet<unichar>,
-    inverted: bool,
+    words: Box<[u64]>,
 }
 impl HostObject for CharacterSetHostObject {}
+
+impl Default for CharacterSetHostObject {
+    fn default() -> Self {
+        Self {
+            words: vec![0; 65536 / 64].into_boxed_slice(),
+        }
+    }
+}
+
+impl CharacterSetHostObject {
+    fn member(&self, c: unichar) -> bool {
+        self.words[usize::from(c) / 64] & (1u64 << (c % 64)) != 0
+    }
+
+    fn change(&mut self, c: unichar, add: bool) {
+        let word = &mut self.words[usize::from(c) / 64];
+        let bit = 1u64 << (c % 64);
+        if add {
+            *word |= bit;
+        } else {
+            *word &= !bit;
+        }
+    }
+
+    fn change_range(&mut self, range: NSRange, add: bool) {
+        let end = range.location.saturating_add(range.length).min(65536);
+        for c in range.location..end {
+            self.change(c as unichar, add);
+        }
+    }
+
+    fn invert(&mut self) {
+        for word in self.words.iter_mut() {
+            *word = !*word;
+        }
+    }
+
+    fn combine(&mut self, rhs: &Self, union: bool) {
+        for (lhs, &r) in self.words.iter_mut().zip(rhs.words.iter()) {
+            if union {
+                *lhs |= r;
+            } else {
+                *lhs &= r;
+            }
+        }
+    }
+
+    fn digits() -> Self {
+        // General category Nd in the BMP. is_numeric() includes fractions,
+        // superscripts and Roman numerals, which aren't decimal digits.
+        let mut set = Self::default();
+        for zero in [
+            0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66,
+            0x0ce6, 0x0d66, 0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946,
+            0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0,
+            0xa9f0, 0xaa50, 0xabf0, 0xff10,
+        ] {
+            for c in zero..zero + 10 {
+                set.change(c, true);
+            }
+        }
+        set
+    }
+
+    fn from_chars(chars: impl Iterator<Item = char>) -> Self {
+        let mut set = Self::default();
+        for c in chars {
+            set.change(unichar::try_from(c).unwrap(), true);
+        }
+        set
+    }
+}
+
+fn make_set(env: &mut Environment, class: id, set: CharacterSetHostObject) -> id {
+    let new: id = msg![env; class alloc];
+    *env.objc.borrow_mut::<CharacterSetHostObject>(new) = set;
+    autorelease(env, new)
+}
+
+fn copy_set(env: &mut Environment, this: id, mutable: bool, invert: bool) -> id {
+    let mut set = env.objc.borrow::<CharacterSetHostObject>(this).clone();
+    if invert {
+        set.invert();
+    }
+    let name = if mutable {
+        "_touchHLE_NSMutableCharacterSet"
+    } else {
+        "_touchHLE_NSCharacterSet"
+    };
+    let class = env.objc.get_known_class(name, &mut env.mem);
+    env.objc.alloc_object(class, Box::new(set), &mut env.mem)
+}
+
+fn change_string(env: &mut Environment, this: id, string: id, add: bool) {
+    let length: NSUInteger = msg![env; string length];
+    for i in 0..length {
+        let c = msg![env; string characterAtIndex:i];
+        env.objc
+            .borrow_mut::<CharacterSetHostObject>(this)
+            .change(c, add);
+    }
+}
+
+fn combine_sets(env: &mut Environment, this: id, other: id, union: bool) {
+    if other == this {
+        return;
+    }
+    let rhs = env.objc.borrow::<CharacterSetHostObject>(other).clone();
+    env.objc
+        .borrow_mut::<CharacterSetHostObject>(this)
+        .combine(&rhs, union);
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -68,160 +181,164 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; _touchHLE_NSCharacterSet allocWithZone:zone]
 }
 
-// This doesn't have a corresponding init method for some reason.
-+ (id)characterSetWithCharactersInString:(id)string { // NSString*
-    let mut set = HashSet::new();
-    ns_string::for_each_code_unit(env, string, |_idx, c| { set.insert(c); });
-
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
-
-    autorelease(env, new)
++ (id)characterSetWithCharactersInString:(id)string {
+    let mut set = CharacterSetHostObject::default();
+    ns_string::for_each_code_unit(env, string, |_, c| set.change(c, true));
+    make_set(env, this, set)
 }
 
 + (id)characterSetWithRange:(NSRange)range {
-    let mut set = HashSet::new();
+    let mut set = CharacterSetHostObject::default();
+    set.change_range(range, true);
+    make_set(env, this, set)
+}
 
-    for c in range.location..range.location.checked_add(range.length).unwrap() {
-        set.insert(unichar::try_from(c).unwrap());
-    }
++ (id)decimalDigitCharacterSet {
+    make_set(env, this, CharacterSetHostObject::digits())
+}
 
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
-
-    autorelease(env, new)
++ (id)alphanumericCharacterSet {
+    static ALPHANUMERIC: std::sync::OnceLock<CharacterSetHostObject> = std::sync::OnceLock::new();
+    let set = ALPHANUMERIC.get_or_init(|| {
+        let chars = (0..=0xffff).filter_map(char::from_u32).filter(|c| c.is_alphanumeric());
+        CharacterSetHostObject::from_chars(chars)
+    });
+    make_set(env, this, set.clone())
 }
 
 + (id)newlineCharacterSet {
-    let set = HashSet::from(NEWLINE_CHARACTERS.map(|c| unichar::try_from(c).unwrap()));
-
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
-
-    autorelease(env, new)
+    make_set(env, this, CharacterSetHostObject::from_chars(NEWLINE_CHARACTERS.into_iter()))
 }
 
 + (id)whitespaceCharacterSet {
-    let set = HashSet::from(WHITESPACE_CHARACTERS.map(|c| unichar::try_from(c).unwrap()));
-
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
-
-    autorelease(env, new)
+    make_set(env, this, CharacterSetHostObject::from_chars(WHITESPACE_CHARACTERS.into_iter()))
 }
 
 + (id)whitespaceAndNewlineCharacterSet {
-    let set1 = HashSet::from(NEWLINE_CHARACTERS.map(|c| unichar::try_from(c).unwrap()));
-    let set2 = HashSet::from(WHITESPACE_CHARACTERS.map(|c| unichar::try_from(c).unwrap()));
-    let set = set1.union(&set2).copied().collect();
-
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
-
-    autorelease(env, new)
+    let chars = WHITESPACE_CHARACTERS.into_iter().chain(NEWLINE_CHARACTERS);
+    make_set(env, this, CharacterSetHostObject::from_chars(chars))
 }
 
 + (id)controlCharacterSet {
-    let set = HashSet::from(CONTROL_CHARACTERS.map(|c| unichar::try_from(c).unwrap()));
+    make_set(env, this, CharacterSetHostObject::from_chars(CONTROL_CHARACTERS.into_iter()))
+}
 
-    let new: id = msg![env; this alloc];
-    env.objc.borrow_mut::<CharacterSetHostObject>(new).set = set;
+- (id)mutableCopyWithZone:(NSZonePtr)_zone {
+    copy_set(env, this, true, false)
+}
 
-    autorelease(env, new)
+- (bool)characterIsMember:(unichar)code_unit {
+    env.objc.borrow::<CharacterSetHostObject>(this).member(code_unit)
+}
+
+- (id)invertedSet {
+    let set = copy_set(env, this, false, true);
+    autorelease(env, set)
 }
 
 @end
 
-// NSMutableCharacterSet defines no primitive methods. Subclasses must
-// implement all methods declared by this class in addition to the
-// primitives of NSCharacterSet. They must also implement mutableCopyWithZone:.
 @implementation NSMutableCharacterSet: NSCharacterSet
-
 + (id)allocWithZone:(NSZonePtr)zone {
-    // NSMutableCharacterSet might be subclassed by something which needs
-    // allocWithZone: to have the normal behaviour. Unimplemented: call
-    // superclass alloc then.
     assert!(this == env.objc.get_known_class("NSMutableCharacterSet", &mut env.mem));
     msg_class![env; _touchHLE_NSMutableCharacterSet allocWithZone:zone]
 }
 
-@end
-
-// Our private subclass that is the single implementation of NSCharacterSet for
-// the time being.
-@implementation _touchHLE_NSCharacterSet: NSCharacterSet
-
-+ (id)allocWithZone:(NSZonePtr)_zone {
-    let host_object = Box::new(CharacterSetHostObject {
-        set: HashSet::new(),
-        inverted: false
-    });
-    env.objc.alloc_object(this, host_object, &mut env.mem)
+- (())addCharactersInString:(id)string {
+    change_string(env, this, string, true)
 }
 
-// TODO: initWithCoder:
+- (())removeCharactersInString:(id)string {
+    change_string(env, this, string, false)
+}
 
-// NSCopying implementation
+- (())addCharactersInRange:(NSRange)range {
+    env.objc.borrow_mut::<CharacterSetHostObject>(this).change_range(range, true)
+}
+
+- (())removeCharactersInRange:(NSRange)range {
+    env.objc.borrow_mut::<CharacterSetHostObject>(this).change_range(range, false)
+}
+
+- (())formUnionWithCharacterSet:(id)other {
+    combine_sets(env, this, other, true)
+}
+
+- (())formIntersectionWithCharacterSet:(id)other {
+    combine_sets(env, this, other, false)
+}
+
+- (())invert {
+    env.objc.borrow_mut::<CharacterSetHostObject>(this).invert()
+}
+
+@end
+
+@implementation _touchHLE_NSCharacterSet: NSCharacterSet
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this, Box::<CharacterSetHostObject>::default(), &mut env.mem)
+}
+
 - (id)copyWithZone:(NSZonePtr)_zone {
     retain(env, this)
 }
-// NSMutableCopying implementation
-- (id)mutableCopyWithZone:(NSZonePtr)_zone {
-    todo!()
-}
-
-- (bool)characterIsMember:(unichar)code_unit {
-    let host_object = env.objc.borrow::<CharacterSetHostObject>(this);
-    host_object.set.contains(&code_unit) ^ host_object.inverted
-}
-
-- (id)invertedSet {
-    let old_host_object = env.objc.borrow::<CharacterSetHostObject>(this);
-    let host_object = Box::new(CharacterSetHostObject {
-        set: old_host_object.set.clone(),
-        inverted: !old_host_object.inverted
-    });
-    let class = env.objc.get_known_class("_touchHLE_NSCharacterSet", &mut env.mem);
-    env.objc.alloc_object(class, host_object, &mut env.mem)
-}
-
 @end
 
-// Our private subclass that is the single implementation of
-// NSMutableCharacterSet for the time being.
 @implementation _touchHLE_NSMutableCharacterSet: NSMutableCharacterSet
-
 + (id)allocWithZone:(NSZonePtr)_zone {
-    let host_object = Box::new(CharacterSetHostObject {
-        set: HashSet::new(),
-        inverted: false
-    });
-    env.objc.alloc_object(this, host_object, &mut env.mem)
+    env.objc.alloc_object(this, Box::<CharacterSetHostObject>::default(), &mut env.mem)
 }
 
-// NSCopying implementation
 - (id)copyWithZone:(NSZonePtr)_zone {
-    todo!()
+    copy_set(env, this, false, false)
 }
-// NSMutableCopying implementation
-- (id)mutableCopyWithZone:(NSZonePtr)_zone {
-    todo!()
-}
-
-- (bool)characterIsMember:(unichar)code_unit {
-    let host_object = env.objc.borrow::<CharacterSetHostObject>(this);
-    host_object.set.contains(&code_unit) ^ host_object.inverted
-}
-
-- (())addCharactersInString:(id)string { // NSString *
-    assert!(!env.objc.borrow::<CharacterSetHostObject>(this).inverted); // TODO
-    let length: NSUInteger = msg![env; string length];
-    for i in 0..length {
-        let c = msg![env; string characterAtIndex:i];
-        env.objc.borrow_mut::<CharacterSetHostObject>(this).set.insert(c);
-    }
-}
-
 @end
 
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_digits_are_distinct_from_other_numbers() {
+        let digits = CharacterSetHostObject::digits();
+        assert_eq!((0..=u16::MAX).filter(|&c| digits.member(c)).count(), 370);
+        for c in ['0', '9', '\u{0662}', '\u{096b}', '\u{ff17}'] {
+            assert!(digits.member(c as u16));
+        }
+        for c in ['/', ':', '\u{00b2}', '\u{00bd}', '\u{2170}'] {
+            assert!(!digits.member(c as u16));
+        }
+    }
+
+    #[test]
+    fn inverted_unions_copies_and_ranges_are_independent() {
+        let digits = CharacterSetHostObject::digits();
+        let mut other = CharacterSetHostObject::from_chars("0+".chars());
+        other.invert();
+        let mut set = digits.clone();
+        set.combine(&other, true);
+        assert!(set.member(b'0' as u16));
+        assert!(!set.member(b'+' as u16));
+        set.combine(&digits, false);
+        set.change_range(
+            NSRange {
+                location: 0xfffe,
+                length: u32::MAX,
+            },
+            true,
+        );
+        set.change_range(
+            NSRange {
+                location: 0,
+                length: 64,
+            },
+            false,
+        );
+        assert!(!set.member(b'0' as u16));
+        assert!(set.member(0xffff));
+        assert!(digits.member(b'0' as u16));
+        assert!(!digits.member(0xffff));
+    }
+}

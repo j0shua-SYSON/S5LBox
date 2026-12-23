@@ -6,6 +6,9 @@
 //! Time things including `CFAbsoluteTime`.
 
 use super::cf_allocator::CFAllocatorRef;
+use super::cf_locale::CFLocaleRef;
+use super::cf_string::CFStringRef;
+use super::CFComparisonResult;
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::CFTypeRef;
 use crate::frameworks::foundation::{ns_string, ns_time_zone, NSTimeInterval};
@@ -47,6 +50,94 @@ fn CFAbsoluteTimeGetCurrent(_env: &mut Environment) -> CFAbsoluteTime {
         .duration_since(apple_epoch())
         .unwrap()
         .as_secs_f64()
+}
+
+type CFDateRef = CFTypeRef;
+type CFDateFormatterRef = CFTypeRef;
+
+fn CFDateCreate(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    at: CFAbsoluteTime,
+) -> CFDateRef {
+    let date: CFDateRef = msg_class![env; NSDate alloc];
+    msg![env; date initWithTimeIntervalSinceReferenceDate:at]
+}
+
+fn CFDateGetAbsoluteTime(env: &mut Environment, date: CFDateRef) -> CFAbsoluteTime {
+    msg![env; date timeIntervalSinceReferenceDate]
+}
+
+fn CFDateGetTimeIntervalSinceDate(
+    env: &mut Environment,
+    date: CFDateRef,
+    other: CFDateRef,
+) -> CFTimeInterval {
+    msg![env; date timeIntervalSinceDate:other]
+}
+
+fn CFDateCompare(
+    env: &mut Environment,
+    date: CFDateRef,
+    other: CFDateRef,
+    _context: u32,
+) -> CFComparisonResult {
+    msg![env; date compare:other]
+}
+
+// Keep date patterns, default time zones and locale handling in one place.
+fn CFDateFormatterCreate(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    locale: CFLocaleRef,
+    date_style: i32,
+    time_style: i32,
+) -> CFDateFormatterRef {
+    if !(0..=4).contains(&date_style) || !(0..=4).contains(&time_style) {
+        return nil;
+    }
+    let formatter: CFDateFormatterRef = msg_class![env; NSDateFormatter alloc];
+    let formatter: CFDateFormatterRef = msg![env; formatter init];
+    if locale != nil {
+        () = msg![env; formatter setLocale:locale];
+    }
+    let date_style = date_style as u32;
+    let time_style = time_style as u32;
+    () = msg![env; formatter setDateStyle:date_style];
+    () = msg![env; formatter setTimeStyle:time_style];
+    formatter
+}
+
+fn CFDateFormatterSetFormat(
+    env: &mut Environment,
+    formatter: CFDateFormatterRef,
+    format: CFStringRef,
+) {
+    () = msg![env; formatter setDateFormat:format];
+}
+
+fn CFDateFormatterGetFormat(env: &mut Environment, formatter: CFDateFormatterRef) -> CFStringRef {
+    msg![env; formatter dateFormat]
+}
+
+fn CFDateFormatterCreateStringWithDate(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    formatter: CFDateFormatterRef,
+    date: CFDateRef,
+) -> CFStringRef {
+    let string = msg![env; formatter stringFromDate:date];
+    retain(env, string)
+}
+
+fn CFDateFormatterCreateStringWithAbsoluteTime(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    formatter: CFDateFormatterRef,
+    at: CFAbsoluteTime,
+) -> CFStringRef {
+    let date = msg_class![env; NSDate dateWithTimeIntervalSinceReferenceDate:at];
+    CFDateFormatterCreateStringWithDate(env, allocator, formatter, date)
 }
 
 type CFTimeZoneRef = CFTypeRef;
@@ -159,6 +250,15 @@ fn CFAbsoluteTimeGetDayOfWeek(env: &mut Environment, at: CFAbsoluteTime, tz: CFT
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFAbsoluteTimeGetCurrent()),
+    export_c_func!(CFDateCreate(_, _)),
+    export_c_func!(CFDateGetAbsoluteTime(_)),
+    export_c_func!(CFDateGetTimeIntervalSinceDate(_, _)),
+    export_c_func!(CFDateCompare(_, _, _)),
+    export_c_func!(CFDateFormatterCreate(_, _, _, _)),
+    export_c_func!(CFDateFormatterSetFormat(_, _)),
+    export_c_func!(CFDateFormatterGetFormat(_)),
+    export_c_func!(CFDateFormatterCreateStringWithDate(_, _, _)),
+    export_c_func!(CFDateFormatterCreateStringWithAbsoluteTime(_, _, _)),
     export_c_func!(CFTimeZoneCopySystem()),
     export_c_func!(CFTimeZoneCopyDefault()),
     export_c_func!(CFTimeZoneSetDefault(_)),

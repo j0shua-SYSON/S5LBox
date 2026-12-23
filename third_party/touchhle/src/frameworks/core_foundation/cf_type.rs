@@ -59,6 +59,7 @@ type_ids! {
     (CFErrorGetTypeID, "NSError", 18),
     (CFBinaryHeapGetTypeID, "_touchHLE_CFBinaryHeap", 19),
     (CFReadStreamGetTypeID, "NSInputStream", 20),
+    (CFDateFormatterGetTypeID, "NSDateFormatter", 21),
 }
 
 fn CFGetTypeID(env: &mut Environment, object: CFTypeRef) -> CFTypeID {

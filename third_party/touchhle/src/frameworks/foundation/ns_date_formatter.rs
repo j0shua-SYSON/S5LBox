@@ -53,7 +53,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     if let Some(format) = state.date_format { return format; }
     let format = style_pattern(state.date_style, state.time_style);
     let result = ns_string::from_rust_string(env, format);
-    autorelease(env, result)
+    // CFDateFormatterGetFormat returns a borrowed value. Keep that string
+    // alive until the pattern or style is changed or the formatter dies.
+    env.objc.borrow_mut::<NSDateFormatterHostObject>(this).date_format = Some(result);
+    result
 }
 
 - (NSUInteger)dateStyle { env.objc.borrow::<NSDateFormatterHostObject>(this).date_style }

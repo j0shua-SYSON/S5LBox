@@ -326,6 +326,32 @@ extern id NSGregorianCalendar;
 - (void)setDay:(int)value;
 @end
 extern void CFRelease(id obj);
+extern unsigned CFGetTypeID(id);
+extern unsigned CFDateGetTypeID(void);
+extern unsigned CFDateFormatterGetTypeID(void);
+extern id CFDateCreate(void *,double);
+extern double CFDateGetAbsoluteTime(id);
+extern double CFDateGetTimeIntervalSinceDate(id,id);
+extern int CFDateCompare(id,id,void *);
+extern id CFDateFormatterCreate(void *,id,int,int);
+extern void CFDateFormatterSetFormat(id,id);
+extern id CFDateFormatterGetFormat(id);
+extern id CFDateFormatterCreateStringWithDate(void *,id,id);
+extern id CFDateFormatterCreateStringWithAbsoluteTime(void *,id,double);
+@interface NSCharacterSet : NSObject
++ (id)decimalDigitCharacterSet;
++ (id)alphanumericCharacterSet;
++ (id)characterSetWithCharactersInString:(id)text;
+- (BOOL)characterIsMember:(unsigned short)c;
+- (id)invertedSet;
+@end
+@interface NSMutableCharacterSet : NSCharacterSet
+- (void)formUnionWithCharacterSet:(id)set;
+- (void)formIntersectionWithCharacterSet:(id)set;
+- (void)addCharactersInString:(id)text;
+- (void)removeCharactersInString:(id)text;
+- (void)invert;
+@end
 extern id CFTimeZoneCopySystem(void);
 extern id CFTimeZoneCopyDefault(void);
 extern id CFTimeZoneCreateWithTimeIntervalFromGMT(void *,double);
@@ -405,6 +431,35 @@ static unsigned calendar_smoke(void) {
     id copy=CFTimeZoneCopyDefault();
     failures += copy!=west || [NSTimeZone localTimeZone]!=west || [NSTimeZone systemTimeZone]!=system;
     failures += CFAbsoluteTimeGetDayOfWeek(0,west)!=7 || CFAbsoluteTimeGetDayOfWeek(0,0)!=1;
+    id previous=CFDateCreate(0,-0.75);
+    failures += !previous || CFGetTypeID(previous)!=CFDateGetTypeID();
+    failures += [previous timeIntervalSinceReferenceDate]!=-0.75 || CFDateGetAbsoluteTime(reference)!=0;
+    failures += CFDateGetTimeIntervalSinceDate(previous,reference)!=-0.75;
+    failures += CFDateCompare(previous,reference,0)!=-1 || CFDateCompare(reference,reference,0)!=0;
+    id cfFormatter=CFDateFormatterCreate(0,0,1,0);
+    failures += !cfFormatter || CFGetTypeID(cfFormatter)!=CFDateFormatterGetTypeID();
+    failures += ![CFDateFormatterGetFormat(cfFormatter) isEqualToString:@"M/d/yy"];
+    id shortDate=CFDateFormatterCreateStringWithAbsoluteTime(0,cfFormatter,0);
+    failures += ![shortDate isEqualToString:@"12/31/00"];
+    CFDateFormatterSetFormat(cfFormatter,@"yyyy-MM-dd HH:mm:ss.SSS");
+    id stampText=CFDateFormatterCreateStringWithDate(0,cfFormatter,previous);
+    failures += ![stampText isEqualToString:@"2000-12-31 20:29:59.250"];
+    CFRelease(stampText); CFRelease(shortDate); CFRelease(cfFormatter); CFRelease(previous);
+    NSCharacterSet *digits=[NSCharacterSet decimalDigitCharacterSet];
+    failures += ![digits characterIsMember:'0'] || ![digits characterIsMember:0x669];
+    failures += ![digits characterIsMember:0xff15] || [digits characterIsMember:0xb2] || [digits characterIsMember:'a'];
+    NSMutableCharacterSet *allowed=[digits mutableCopy];
+    [allowed formUnionWithCharacterSet:[NSCharacterSet characterSetWithCharactersInString:@"+-A"]];
+    NSCharacterSet *saved=[allowed copy];
+    [allowed formIntersectionWithCharacterSet:[NSCharacterSet alphanumericCharacterSet]];
+    failures += ![saved characterIsMember:'+'] || [allowed characterIsMember:'+'] || ![allowed characterIsMember:'A'];
+    [allowed invert]; [allowed addCharactersInString:@"0"]; [allowed removeCharactersInString:@"+"];
+    failures += ![allowed characterIsMember:'0'] || [allowed characterIsMember:'1'] || [allowed characterIsMember:'+'];
+    [allowed formUnionWithCharacterSet:[digits invertedSet]];
+    failures += ![allowed characterIsMember:'+'] || [allowed characterIsMember:'1'] || [digits characterIsMember:'A'];
+    [allowed formIntersectionWithCharacterSet:allowed];
+    failures += ![allowed characterIsMember:'0'];
+    [saved release]; [allowed release];
     NSCalendar *calendar=[[NSCalendar alloc] initWithCalendarIdentifier:NSGregorianCalendar];
     failures += !calendar || ![[calendar calendarIdentifier] isEqualToString:NSGregorianCalendar];
     failures += [[NSCalendar currentCalendar] timeZone]!=west;
