@@ -13,6 +13,7 @@ use crate::objc::{
 /// `NSString*`
 pub type NSErrorDomain = id;
 
+pub const NSURLErrorDomain: &str = "NSURLErrorDomain";
 pub const NSCocoaErrorDomain: &str = "NSCocoaErrorDomain";
 pub const NSOSStatusErrorDomain: &str = "NSOSStatusErrorDomain";
 
@@ -120,6 +121,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 };
 
 pub const CONSTANTS: ConstantExports = &[
+    (
+        "_NSURLErrorDomain",
+        HostConstant::NSString(NSURLErrorDomain),
+    ),
+    (
+        "_NSPOSIXErrorDomain",
+        HostConstant::NSString("NSPOSIXErrorDomain"),
+    ),
+    (
+        "_NSMachErrorDomain",
+        HostConstant::NSString("NSMachErrorDomain"),
+    ),
+    (
+        "_NSUnderlyingErrorKey",
+        HostConstant::NSString("NSUnderlyingError"),
+    ),
     (
         "_NSLocalizedDescriptionKey",
         HostConstant::NSString(NSLocalizedDescriptionKey),

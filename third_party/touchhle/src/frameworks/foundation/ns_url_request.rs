@@ -31,6 +31,37 @@ struct NSURLRequestHostObject {
 }
 impl HostObject for NSURLRequestHostObject {}
 
+fn copy_request(env: &mut crate::Environment, request: id, mutable: bool) -> id {
+    let &NSURLRequestHostObject {
+        url,
+        cache_policy,
+        timeout_interval,
+        http_method,
+        http_body,
+        http_header_fields,
+    } = env.objc.borrow(request);
+    let copy: id = if mutable {
+        msg_class![env; NSMutableURLRequest alloc]
+    } else {
+        msg_class![env; NSURLRequest alloc]
+    };
+    let copy: id =
+        msg![env; copy initWithURL:url cachePolicy:cache_policy timeoutInterval:timeout_interval];
+    if copy == nil {
+        return nil;
+    }
+    let fields: id = msg![env; http_header_fields mutableCopy];
+    let method: id = msg![env; http_method copy];
+    let body: id = msg![env; http_body copy];
+    let state = env.objc.borrow_mut::<NSURLRequestHostObject>(copy);
+    let previous = std::mem::replace(&mut state.http_header_fields, fields);
+    let original = std::mem::replace(&mut state.http_method, method);
+    state.http_body = body;
+    release(env, previous);
+    release(env, original);
+    copy
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -75,29 +106,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, this);
         return nil;
     }
-    let url_desc: id = msg![env; url description];
-    log_dbg!(
-        "[(NSURLRequest *){:?} initWithURL:{} cachePolicy:{} timeoutInterval:{}]",
-        this,
-        to_rust_string(env, url_desc),
-        cache_policy,
-        timeout_interval,
-    );
-
-    // Bundled and sandboxed files remain available in offline mode.
-    let local: bool = msg![env; url isFileURL];
-    if !local && !env.options.network_access {
-        log_dbg!(
-            "Network access is disabled, [(NSURLRequest *){:?} initWithURL:{} cachePolicy:{} timeoutInterval:{}] -> nil",
-            this,
-            to_rust_string(env, url_desc),
-            cache_policy,
-            timeout_interval,
-        );
-        release(env, this);
-        return nil;
-    }
-
+    // Constructing a request does not perform I/O. Offline failures belong
+    // to the loader, so clients can receive an NSError and finish normally.
     let url_copy = msg![env; url copy];
     env.objc.borrow_mut::<NSURLRequestHostObject>(this).url = url_copy;
     env.objc.borrow_mut::<NSURLRequestHostObject>(this).cache_policy = cache_policy;
@@ -110,6 +120,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this initWithURL:url
                    cachePolicy:NSURLRequestUseProtocolCachePolicy
                timeoutInterval:60.0f64]
+}
+
+- (id)copyWithZone:(NSZonePtr)_zone {
+    copy_request(env, this, false)
+}
+
+- (id)mutableCopyWithZone:(NSZonePtr)_zone {
+    copy_request(env, this, true)
 }
 
 - (id)URL {
@@ -191,6 +209,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     let old_url = std::mem::replace(&mut host_obj.url, url_copy);
     release(env, old_url);
     // No need to retain url_copy as we made a copy
+}
+
+- (())setAllHTTPHeaderFields:(id)fields {
+    let copy: id = if fields == nil {
+        msg_class![env; NSMutableDictionary new]
+    } else {
+        msg![env; fields mutableCopy]
+    };
+    let state = env.objc.borrow_mut::<NSURLRequestHostObject>(this);
+    let old = std::mem::replace(&mut state.http_header_fields, copy);
+    release(env, old);
 }
 
 - (())setValue:(id)value // NSString *

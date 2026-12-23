@@ -4080,6 +4080,54 @@ static unsigned binary_heap_smoke(void) {
 - (void)setValue:(id)value forHTTPHeaderField:(id)key;
 - (void)addValue:(id)value forHTTPHeaderField:(id)key;
 @end
+extern id const NSURLErrorDomain;
+@interface NSURLConnection : NSObject
++ (id)sendSynchronousRequest:(id)request returningResponse:(id *)response error:(id *)error;
++ (id)connectionWithRequest:(id)request delegate:(id)delegate;
+- (id)initWithRequest:(id)request delegate:(id)delegate startImmediately:(BOOL)now;
+- (NSURLRequest *)currentRequest;
+- (NSURLRequest *)originalRequest;
+- (void)start;
+- (void)cancel;
+@end
+@interface OfflineRequestProbe : NSObject { @public unsigned failed,errors; }
+@end
+@implementation OfflineRequestProbe
+- (void)connection:(NSURLConnection *)connection didFailWithError:(NSError *)error {
+    failed++;
+    errors += !connection || [error code]!=-1009 || ![[error domain] isEqualToString:NSURLErrorDomain];
+    [connection cancel];
+}
+@end
+static unsigned offline_request_smoke(void) {
+    unsigned failures=0;
+    OfflineRequestProbe *probe=[[OfflineRequestProbe alloc] init];
+    id url=[NSURL URLWithString:@"https://example.invalid/"];
+    NSMutableURLRequest *edit=[NSMutableURLRequest requestWithURL:url];
+    [edit setTimeoutInterval:7.25];
+    [edit setValue:@"first" forHTTPHeaderField:@"X-Test"];
+    id response=probe;
+    id error=0;
+    failures += !edit || [NSURLConnection sendSynchronousRequest:edit returningResponse:&response error:&error]!=0;
+    failures += response!=0 || [error code]!=-1009 || ![[error domain] isEqualToString:NSURLErrorDomain];
+    NSURLConnection *later=[[NSURLConnection alloc] initWithRequest:edit delegate:probe startImmediately:0];
+    [edit setValue:@"second" forHTTPHeaderField:@"X-Test"];
+    failures += !later || [[later originalRequest] timeoutInterval]!=7.25;
+    failures += ![[[later currentRequest] valueForHTTPHeaderField:@"x-test"] isEqualToString:@"first"];
+    NSURLConnection *dropped=[NSURLConnection connectionWithRequest:edit delegate:probe];
+    [dropped cancel]; [dropped start];
+    NSURLConnection *automatic=[NSURLConnection connectionWithRequest:edit delegate:probe];
+    failures += !dropped || !automatic || probe->failed!=0;
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += probe->failed!=1;
+    [later start]; [later start];
+    [later release];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    failures += probe->failed!=2 || probe->errors;
+    [probe release];
+    printf("S5LBOX-HLE-OFFLINE-REQUEST %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 @interface UIWebView : UIView
 - (void)setDelegate:(id)delegate;
 - (BOOL)isLoading;
@@ -5419,7 +5467,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=loader_and_mask_smoke()+invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=loader_and_mask_smoke()+invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_request_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();
