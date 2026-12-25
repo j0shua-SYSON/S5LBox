@@ -79,7 +79,6 @@ jobs:
   # arm64 and verify its architecture independently of the Mac runner.
   ios-library:
     name: Interpreter library for iOS arm64
-    needs: interpreter-runtime
     runs-on: macos-26-intel
     timeout-minutes: 50
     env:
@@ -100,7 +99,11 @@ jobs:
       - name: Install the iOS Rust target
         run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios
       - name: Build the static library without code signing or JIT
-        run: cargo +stable build --release --locked --manifest-path third_party/touchhle/Cargo.toml --target aarch64-apple-ios --lib
+        run: |
+          mkdir -p work
+          cargo +stable build --release --locked --manifest-path third_party/touchhle/Cargo.toml \
+            --target aarch64-apple-ios --lib --message-format=json-render-diagnostics \
+            > work/touchhle-ios-cargo.jsonl
       - name: Verify the library architecture
         run: |
           set -euo pipefail
@@ -131,11 +134,31 @@ jobs:
           name: touchhle-ios-host-probe
           path: work/ios-hle-probe/hle-host-probe
 
-      - name: Get the verified guest fixture
-        uses: actions/download-artifact@v4
-        with:
-          name: touchhle-interpreter-smoke
-          path: work/ios-hle-fixture
+      # Build from the same pinned sources in parallel with the runtime checks.
+      - &community-sdk
+        name: Fetch the pinned community test SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work/hle-sdk
+          gh release download v0.3.7 --repo touchHLE/common-3.0-sdk --pattern common-3.0.sdk-macOS-universal.tar.gz --dir work/hle-sdk --clobber
+          tar -xzf work/hle-sdk/common-3.0.sdk-macOS-universal.tar.gz -C work/hle-sdk
+
+      - &interpreter-fixtures
+        name: Build the ARM and Thumb test app
+        shell: pwsh
+        run: |
+          $clang=(xcrun --find clang).Trim()
+          ./integrations/touchhle-cpu/fixtures/build.ps1 -Clang $clang -SDK work/hle-sdk/common-3.0.sdk -OutputDirectory (Join-Path $PWD 'work/hle-smoke')
+
+      - &launch-guard
+        name: Build the guest launch-guard package
+        shell: pwsh
+        run: |
+          $clang=(xcrun --find clang).Trim()
+          $python=(Get-Command python3).Source
+          ./tools/build_guest_hle.ps1 -Clang $clang -SDK work/hle-sdk/common-3.0.sdk -BuildDirectory (Join-Path $PWD 'work/hle-guest-package') -Python $python
 
       - name: Package an ordinary UIKit runtime test host
         run: |
@@ -158,8 +181,8 @@ jobs:
             -framework OpenGLES -framework QuartzCore -framework UIKit -framework Metal \
             -o "$app/HLEProbe"
           cp integrations/touchhle-cpu/fixtures/ios-probe.plist "$app/Info.plist"
-          cp -R work/ios-hle-fixture/hle-smoke/InterpreterSmoke.app "$app/"
-          cp -R work/ios-hle-fixture/hle-smoke/HLEVisual.app "$app/"
+          cp -R work/hle-smoke/InterpreterSmoke.app "$app/"
+          cp -R work/hle-smoke/HLEVisual.app "$app/"
           cp -R third_party/touchhle/touchHLE_dylibs third_party/touchhle/touchHLE_fonts "$app/"
           cp third_party/touchhle/touchHLE_default_options.txt "$app/"
           xcrun strip -S "$app/HLEProbe"
@@ -175,11 +198,6 @@ jobs:
         with:
           name: touchhle-ios-test-app
           path: work/ios-hle-app/HLEProbe.ipa
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: touchhle-guest-launch-package
-          path: work/hle-guest-package
 
       - name: Build S5LBox and package both app identities
         env:
@@ -275,27 +293,9 @@ jobs:
             tools/guest_hle_setup.c -framework CoreFoundation -o work/hle-launch-tests/guest-setup
           sudo python3 tools/test_guest_hle_setup.py work/hle-launch-tests/guest-setup work/hle-launch-tests/SpringBoard.plist
 
-      - name: Fetch the pinned community test SDK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p work/hle-sdk
-          gh release download v0.3.7 --repo touchHLE/common-3.0-sdk --pattern common-3.0.sdk-macOS-universal.tar.gz --dir work/hle-sdk --clobber
-          tar -xzf work/hle-sdk/common-3.0.sdk-macOS-universal.tar.gz -C work/hle-sdk
-
-      - name: Build the ARM and Thumb test app
-        shell: pwsh
-        run: |
-          $clang=(xcrun --find clang).Trim()
-          ./integrations/touchhle-cpu/fixtures/build.ps1 -Clang $clang -SDK work/hle-sdk/common-3.0.sdk -OutputDirectory (Join-Path $PWD 'work/hle-smoke')
-
-      - name: Build the guest launch-guard package
-        shell: pwsh
-        run: |
-          $clang=(xcrun --find clang).Trim()
-          $python=(Get-Command python3).Source
-          ./tools/build_guest_hle.ps1 -Clang $clang -SDK work/hle-sdk/common-3.0.sdk -BuildDirectory (Join-Path $PWD 'work/hle-guest-package') -Python $python
+      - *community-sdk
+      - *interpreter-fixtures
+      - *launch-guard
 
       - name: Verify repeated input releases event resources
         working-directory: third_party/touchhle

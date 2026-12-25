@@ -65,6 +65,28 @@ def rust_notices(dependencies, destination):
     print(f"Collected {len(texts)} notice texts for {len(rows)} Rust packages")
 
 
+def dependency_list():
+    # Cargo may place intermediates in a separate build directory. Its JSON
+    # messages report the exact build script output, including cached builds.
+    messages = WORK / "touchhle-ios-cargo.jsonl"
+    if messages.is_file():
+        outputs = set()
+        for line in messages.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("{"):
+                continue
+            event = json.loads(line)
+            if event.get("reason") == "build-script-executed":
+                path = Path(event["out_dir"]) / "rust_dependencies.txt"
+                if path.is_file():
+                    outputs.add(path.resolve())
+    else:
+        # Direct local packaging following an ordinary cargo build.
+        build = WORK / "touchhle-ios-target/aarch64-apple-ios/release"
+        outputs = set(build.rglob("rust_dependencies.txt"))
+    check(len(outputs) == 1, f"Expected one Cargo license inventory, found {len(outputs)}")
+    return outputs.pop()
+
+
 def add_notices(app):
     folder = app / "Notices"
     folder.mkdir()
@@ -87,8 +109,7 @@ def add_notices(app):
         "See touchHLE_dylibs and touchHLE_fonts for library and font notices.\n",
         encoding="utf-8",
     )
-    build = WORK / "touchhle-ios-target/aarch64-apple-ios/release/build"
-    dependencies, = build.glob("touchHLE-*/out/rust_dependencies.txt")
+    dependencies = dependency_list()
     rust_notices(dependencies, folder / "Rust-licenses.txt")
     for name, source in {
         "S5LBox": ROOT / "LICENSE",
