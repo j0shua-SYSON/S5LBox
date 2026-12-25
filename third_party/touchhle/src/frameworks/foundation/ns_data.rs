@@ -23,12 +23,16 @@ pub(super) struct NSDataHostObject {
 }
 impl HostObject for NSDataHostObject {}
 
-fn read_failure(env: &mut Environment, this: id, error: MutPtr<id>, code: NSInteger) -> id {
+fn set_error(env: &mut Environment, error: MutPtr<id>, code: NSInteger) {
     if !error.is_null() {
         let domain = super::ns_string::get_static_str(env, super::ns_error::NSCocoaErrorDomain);
         let failure: id = msg_class![env; NSError errorWithDomain:domain code:code userInfo:nil];
         env.mem.write(error, failure);
     }
+}
+
+fn read_failure(env: &mut Environment, this: id, error: MutPtr<id>, code: NSInteger) -> id {
+    set_error(env, error, code);
     release(env, this);
     nil
 }
@@ -214,20 +218,57 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this initWithContentsOfFile:path]
 }
 
-// FIXME: writes should be atomic
-- (bool)writeToFile:(id)path // NSString*
-         atomically:(bool)_use_aux_file {
-    let file = to_rust_string(env, path);
-    log_dbg!("[(NSData*){:?} writeToFile:{:?} atomically:_]", this, file);
-    let host_object = env.objc.borrow::<NSDataHostObject>(this);
-    // Mem::bytes_at() panics when the pointer is NULL, but NSData's pointer can
-    // be NULL if the length is 0.
-    let slice = if host_object.length == 0 {
-        &[]
+- (bool)writeToURL:(id)url atomically:(bool)atomic {
+    msg![env; this writeToURL:url options:(atomic as u32) error:(MutPtr::<id>::null())]
+}
+- (bool)writeToURL:(id)url options:(NSUInteger)options error:(MutPtr<id>)error {
+    if url == nil || !msg![env; url isFileURL] {
+        set_error(env, error, 518); // NSFileWriteUnsupportedSchemeError
+        return false;
+    }
+    let path: id = msg![env; url path];
+    msg![env; this writeToFile:path options:options error:error]
+}
+- (bool)writeToFile:(id)path atomically:(bool)atomic {
+    msg![env; this writeToFile:path options:(atomic as u32) error:(MutPtr::<id>::null())]
+}
+- (bool)writeToFile:(id)path options:(NSUInteger)options error:(MutPtr<id>)error {
+    if path == nil {
+        set_error(env, error, 514);
+        return false;
+    }
+    let name = to_rust_string(env, path).into_owned();
+    if name.is_empty() || name.ends_with('/') || name.contains('\0') {
+        set_error(env, error, 514);
+        return false;
+    }
+    let file = GuestPath::new(&name);
+    let object = env.objc.borrow::<NSDataHostObject>(this);
+    let bytes = if object.length == 0 {
+        &[][..]
     } else {
-        env.mem.bytes_at(host_object.bytes.cast(), host_object.length)
+        env.mem.bytes_at(object.bytes.cast(), object.length)
     };
-    env.fs.write(GuestPath::new(&file), slice).is_ok()
+    let result = match options {
+        0 => env.fs.write(file, bytes),
+        1 => env.fs.write_atomically(file, bytes),
+        2 => env.fs.write_new(file, bytes),
+        // Do not silently drop exclusive creation or data-protection flags.
+        _ => { set_error(env, error, 512); return false; }
+    };
+    if let Err(reason) = result {
+        let code = match reason {
+            FsError::AccessDenied => 513,
+            FsError::AlreadyExist => 516,
+            FsError::ReadonlyParentDir => 642,
+            FsError::IsDirectory | FsError::InvalidParentDir => 514,
+            FsError::DoesNotExist | FsError::NonexistentParentDir => 4,
+            _ => 512,
+        };
+        set_error(env, error, code);
+        return false;
+    }
+    true
 }
 
 - (())dealloc {
@@ -392,7 +433,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 pub fn to_rust_slice(env: &mut Environment, data: id) -> &[u8] {
     let borrowed_data = env.objc.borrow::<NSDataHostObject>(data);
-    if borrowed_data.length == 0 { return &[]; }
+    if borrowed_data.length == 0 {
+        return &[];
+    }
     assert!(!borrowed_data.bytes.is_null());
     env.mem
         .bytes_at(borrowed_data.bytes.cast(), borrowed_data.length)

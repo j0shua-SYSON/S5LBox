@@ -1298,7 +1298,44 @@ impl Fs {
     pub fn write<P: AsRef<GuestPath>>(&mut self, path: P, data: &[u8]) -> Result<(), FsError> {
         let mut options = GuestOpenOptions::new();
         options.write().create().truncate();
-        let mut file = self.open_with_options(path, options)?;
+        let file = self.open_with_options(path, options)?;
+        Self::finish_write(file, data)
+    }
+
+    /// Create a separate guest file alongside the original and publish it only
+    /// after the guest service acknowledges close. Never expose a host path.
+    pub(crate) fn write_atomically(
+        &mut self,
+        path: &GuestPath,
+        data: &[u8],
+    ) -> Result<(), FsError> {
+        let raw = path.as_str();
+        let (parent, leaf) = raw
+            .rsplit_once('/')
+            .map_or(("", raw), |(p, s)| (&raw[..p.len() + 1], s));
+        if matches!(leaf, "" | "." | "..") {
+            return Err(FsError::InvalidParentDir);
+        }
+        let name = format!("{}.tmp-{}", parent, uuid::Uuid::new_v4().simple());
+        let temp = GuestPath::new(&name);
+        let mut options = GuestOpenOptions::new();
+        options.write().create().exclusive();
+        let file = self.open_with_options(temp, options)?;
+        let result = Self::finish_write(file, data).and_then(|_| self.rename(temp, path));
+        if result.is_err() {
+            let _ = self.remove(temp);
+        }
+        result
+    }
+
+    pub(crate) fn write_new(&mut self, path: &GuestPath, data: &[u8]) -> Result<(), FsError> {
+        let mut options = GuestOpenOptions::new();
+        options.write().create().exclusive();
+        let file = self.open_with_options(path, options)?;
+        Self::finish_write(file, data)
+    }
+
+    fn finish_write(mut file: GuestFile, data: &[u8]) -> Result<(), FsError> {
         file.write_all(data).map_err(FsError::IoError)?;
         if let GuestFile::Live(file) = file {
             file.close().map_err(Self::live_error)?;
@@ -1375,7 +1412,9 @@ impl Fs {
         let FileLocation::Path(to_host_path) = to_location else {
             return Err(FsError::AccessDenied);
         };
-        assert!(to_writeable); // TODO: return errno
+        if !to_writeable {
+            return Err(FsError::AccessDenied);
+        }
         let res = fs::rename(from_host_path, to_host_path);
         if res.is_ok() {
             // Remove reference to the old from node

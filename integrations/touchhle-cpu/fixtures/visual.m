@@ -72,6 +72,9 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 - (void)release;
 - (void)dealloc;
 - (unsigned)retainCount;
+- (id)description;
+- (id)debugDescription;
+- (BOOL)isProxy;
 - (id)valueForKey:(id)key;
 - (id)valueForKeyPath:(id)path;
 - (id)valueForUndefinedKey:(id)key;
@@ -820,6 +823,9 @@ extern id CFBundleCreate(void *,id);
 + (id)dataWithBytes:(const void *)bytes length:(unsigned)length;
 + (id)dataWithContentsOfURL:(id)url options:(unsigned)options error:(id *)error;
 + (id)dataWithContentsOfFile:(id)path options:(unsigned)options error:(id *)error;
+- (BOOL)writeToURL:(id)url atomically:(BOOL)atomic;
+- (BOOL)writeToURL:(id)url options:(unsigned)options error:(id *)error;
+- (BOOL)writeToFile:(id)path options:(unsigned)options error:(id *)error;
 - (unsigned)length;
 - (const void *)bytes;
 @end
@@ -5458,6 +5464,26 @@ static unsigned stream_smoke(NSData *data,unsigned format) {
     stream=CFReadStreamCreateWithFile(0,url);
     failures += CFReadStreamOpen(stream) || CFReadStreamGetStatus(stream)!=7 || ![stream streamError];
     CFRelease(stream);
+    NSObject *plain=[[NSObject alloc] init];
+    id desc=[plain description];
+    failures += [plain isProxy] || !desc || strncmp([desc UTF8String],"<NSObject: 0x",13)!=0;
+    failures += ![[plain debugDescription] isEqualToString:desc];
+    [plain release];
+
+    NSData *empty=[NSData dataWithBytes:"" length:0];
+    error=0;
+    failures += ![empty writeToFile:path options:2 error:&error];
+    failures += ![data writeToURL:url atomically:1];
+    failures += [empty writeToURL:url options:2 error:&error] || [error code]!=516;
+    NSData *readback=[NSData dataWithContentsOfURL:url options:0 error:0];
+    failures += [readback length]!=[data length] || memcmp([readback bytes],[data bytes],[data length])!=0;
+    error=0;
+    failures += [data writeToURL:[NSURL URLWithString:@"fixture:unsupported"] options:0 error:&error] || [error code]!=518;
+    failures += ![empty writeToURL:url atomically:1];
+    readback=[NSData dataWithContentsOfURL:url options:0 error:0];
+    failures += !readback || [readback length]!=0;
+    failures += ![fm removeItemAtPath:path error:0];
+
     NSInputStream *bytes=[NSInputStream inputStreamWithData:data];
     [bytes open];
     plist=CFPropertyListCreateFromStream(0,bytes,(int)[data length],0,0,0);

@@ -181,11 +181,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     this == other
 }
 
-// TODO: Instance description and debugDescription.
-// This is not hard to add, but before adding a fallback implementation of it,
-// we should make sure all the Foundation classes' overrides of it are there,
-// to prevent weird behavior.
-// TODO: localized description methods also? (not sure if NSObject has them)
+// Use the guest isa and address even for HostObjects. A subclass' own
+// description wins as usual and is also used by the default debug variant.
+- (id)description {
+    let class = ObjC::read_isa(this, &env.mem);
+    let text = format!("<{}: 0x{:x}>", env.objc.get_class_name(class), this.to_bits());
+    let description = from_rust_string(env, text);
+    autorelease(env, description)
+}
+- (id)debugDescription {
+    msg![env; this description]
+}
+- (bool)isProxy { false }
 
 // Helper for NSCopying
 - (id)copy {
