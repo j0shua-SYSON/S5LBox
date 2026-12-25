@@ -321,7 +321,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)pathForResource:(id)name // NSString*
                ofType:(id)extension // NSString*
           inDirectory:(id)directory { // NSString*
-    if name == nil {
+    // A zero-length name searches by type, or across all resources
+    // when the type is empty as well. Returning the directory itself
+    // makes -stringByDeletingLastPathComponent escape the bundle.
+    if name == nil || to_rust_string(env, name).is_empty() {
         let list: id = msg![env; this pathsForResourcesOfType:extension inDirectory:directory];
         let count: NSUInteger = msg![env; list count];
         if count == 0 { return nil; }
@@ -574,7 +577,7 @@ fn path_for_resource_helper(
         path = msg![env; path stringByAppendingPathComponent:directory];
     }
     path = msg![env; path stringByAppendingPathComponent:name];
-    if extension != nil {
+    if extension != nil && !to_rust_string(env, extension).is_empty() {
         path = msg![env; path stringByAppendingPathExtension:extension];
     }
     let file_manager: id = msg_class![env; NSFileManager defaultManager];

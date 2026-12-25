@@ -4485,6 +4485,12 @@ static unsigned bridge_smoke(void) {
     id ownedBundle=CFBundleCreate(NULL,location);
     failures += ownedBundle!=main || [NSBundle bundleWithURL:location]!=main;
     failures += ![[main pathsForResourcesOfType:@"plist" inDirectory:0] count];
+    id firstResource=[main pathForResource:@"" ofType:0];
+    failures += !firstResource || [firstResource isEqualToString:[main bundlePath]];
+    failures += ![firstResource isEqualToString:[main pathForResource:0 ofType:0]];
+    failures += ![[main pathForResource:@"" ofType:@"plist"] isEqualToString:[main pathForResource:0 ofType:@"plist"]];
+    failures += ![[main pathForResource:@"Info.plist" ofType:@""] isEqualToString:[main pathForResource:@"Info" ofType:@"plist"]];
+    failures += [main pathForResource:@"" ofType:@"__no_such_resource_type__"]!=0;
     failures += [[main pathsForResourcesOfType:@"plist" inDirectory:@".."] count]!=0;
     if (ownedBundle) CFRelease(ownedBundle);
     failures += CFBundleCreate(NULL,[NSURL URLWithString:@"https://example.invalid/Bundle"])!=0;
