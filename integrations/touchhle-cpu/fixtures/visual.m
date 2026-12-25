@@ -282,6 +282,8 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (void)appendString:(id)text;
 @end
 @interface NSDictionary : NSObject
++ (id)dictionaryWithDictionary:(id)source;
+- (id)initWithDictionary:(id)source;
 - (unsigned)count;
 + (id)dictionary;
 + (id)dictionaryWithObject:(id)value forKey:(id)key;
@@ -615,6 +617,8 @@ extern void OSSpinLockLock(volatile int *);
 extern void OSSpinLockUnlock(volatile int *);
 extern int OSAtomicAdd32(int,volatile int *);
 extern int OSAtomicOr32Barrier(unsigned,volatile unsigned *);
+extern _Bool OSAtomicTestAndSet(unsigned,volatile void *);
+extern _Bool OSAtomicTestAndClearBarrier(unsigned,volatile void *);
 extern int OSAtomicAnd32(unsigned,volatile unsigned *);
 extern int OSAtomicXor32Barrier(unsigned,volatile unsigned *);
 @interface SpinProbe : NSObject {
@@ -663,6 +667,11 @@ static unsigned spinlock_smoke(void) {
     OSSpinLockUnlock(&p->lock);
     for (unsigned i=0;i<1000 && ![worker isFinished];i++) [NSThread sleepForTimeInterval:0.001];
     failures+=![worker isFinished] || !p->entered || p->lock;
+    volatile unsigned char bitset[]={0,1,0};
+    failures += OSAtomicTestAndSet(8,bitset) || bitset[1]!=0x81;
+    failures += !OSAtomicTestAndSet(8,bitset);
+    failures += !OSAtomicTestAndClearBarrier(15,bitset) || bitset[1]!=0x80;
+    failures += OSAtomicTestAndClearBarrier(15,bitset) || bitset[0]!=0 || bitset[2]!=0;
     volatile unsigned bits=0x12;
     failures += (unsigned)OSAtomicOr32Barrier(0x80000021,&bits)!=0x80000033u || bits!=0x80000033u;
     failures += OSAtomicAnd32(0x73,&bits)!=0x33 || bits!=0x33;
@@ -976,6 +985,12 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (CGRect)frame;
 - (CGRect)bounds;
 - (void)layoutSubviews;
+- (void)setNeedsLayout;
+- (void)layoutIfNeeded;
+- (unsigned)autoresizingMask;
+- (void)setAutoresizingMask:(unsigned)mask;
+- (BOOL)autoresizesSubviews;
+- (void)setAutoresizesSubviews:(BOOL)enabled;
 - (void)setBackgroundColor:(id)color;
 - (id)backgroundColor;
 - (void)addSubview:(id)view;
@@ -2682,9 +2697,37 @@ static unsigned text_input_smoke(void) {
     return failures;
 }
 @interface UISwitch : UIControl @end
+@interface LayoutProbe : UIView { @public unsigned layouts; }
+@end
+@implementation LayoutProbe
+- (void)layoutSubviews { layouts++; [self layoutIfNeeded]; }
+@end
+static unsigned layout_smoke(void) {
+    unsigned failures=0;
+    UIView *parent=[[UIView alloc] initWithFrame:(CGRect){{0,0},{100,80}}];
+    LayoutProbe *child=[[LayoutProbe alloc] initWithFrame:(CGRect){{10,10},{30,20}}];
+    [parent addSubview:child];
+    failures += ![parent autoresizesSubviews] || [child autoresizingMask]!=0;
+    [child setAutoresizingMask:2|8];
+    failures += [child autoresizingMask]!=(2|8);
+    [parent setFrame:(CGRect){{0,0},{125,95}}];
+    CGRect current=[child frame];
+    failures += current.origin.x!=10 || current.origin.y!=25 || current.size.width!=55 || current.size.height!=20;
+    [parent setAutoresizesSubviews:0];
+    [parent setBounds:(CGRect){{0,0},{140,120}}];
+    failures += [child frame].size.width!=55 || [child frame].origin.y!=25;
+    [child setNeedsLayout]; [child setNeedsLayout];
+    [parent layoutIfNeeded]; [parent layoutIfNeeded];
+    failures += child->layouts!=1;
+    [child setNeedsLayout]; [child layoutIfNeeded];
+    failures += child->layouts!=2;
+    [child release]; [parent release];
+    return failures;
+}
 static unsigned view_order_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
+    failures += layout_smoke();
     CGRect frame={{0,0},{40,40}};
     UIView *parent=[[UIView alloc] initWithFrame:frame];
     UIView *other=[[UIView alloc] initWithFrame:frame];
@@ -3296,9 +3339,21 @@ static unsigned sort_smoke(void) {
     printf("S5LBOX-HLE-SORT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+extern id const kCFBundleIdentifierKey, NSBundleDidLoadNotification, NSLoadedClasses;
+extern id const UIApplicationWillChangeStatusBarOrientationNotification;
+extern const double kCLLocationAccuracyHundredMeters;
 static unsigned geometry_dictionary_smoke(void) {
     unsigned failures=0;
     NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
+    failures += ![kCFBundleIdentifierKey isEqualToString:@"CFBundleIdentifier"];
+    failures += ![NSBundleDidLoadNotification isEqualToString:@"NSBundleDidLoadNotification"];
+    failures += ![NSLoadedClasses isEqualToString:@"NSLoadedClasses"];
+    failures += !UIApplicationWillChangeStatusBarOrientationNotification;
+    failures += kCLLocationAccuracyHundredMeters!=100.0;
+    NSDictionary *empty=[NSDictionary dictionaryWithDictionary:0];
+    NSMutableDictionary *copy=[[NSMutableDictionary alloc] initWithDictionary:0];
+    failures += !empty || !copy || [empty count]!=0 || [copy count]!=0;
+    [copy release];
     id point=CGPointCreateDictionaryRepresentation((CGPoint){1.25f,-2.5f});
     id size=CGSizeCreateDictionaryRepresentation((CGSize){3.5f,-4.25f});
     id rect=CGRectCreateDictionaryRepresentation((CGRect){{-12.5f,6.25f},{-3,4}});

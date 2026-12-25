@@ -314,6 +314,11 @@ pub fn init_with_objects_and_keys(
 
 /// Helper function to share `initWithDictionary:` implementations
 fn init_with_dictionary_common(env: &mut Environment, this: id, other_dict: id) -> id {
+    // A missing source is common when restoring settings on first launch.
+    // The newly allocated dictionary is already empty.
+    if other_dict == nil || other_dict == this {
+        return this;
+    }
     let other_host_object: DictionaryHostObject = std::mem::take(env.objc.borrow_mut(other_dict));
 
     let mut host_object = <DictionaryHostObject as Default>::default();
@@ -822,12 +827,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setDictionary:(id)other { // NSDictionary *
+    if other == this { return; }
     () = msg![env; this removeAllObjects];
     () = msg![env; this addEntriesFromDictionary:other];
 }
 
 - (())addEntriesFromDictionary:(id)other { // NSDictionary *
-    if other == nil  {
+    if other == nil || other == this {
         return
     }
     let host_obj: DictionaryHostObject = std::mem::take(env.objc.borrow_mut(other));

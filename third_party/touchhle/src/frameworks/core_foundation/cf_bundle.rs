@@ -25,6 +25,26 @@ const kCFBundleExecutableKey: &str = "CFBundleExecutable";
 
 pub const CONSTANTS: ConstantExports = &[
     (
+        "_kCFBundleIdentifierKey",
+        HostConstant::NSString("CFBundleIdentifier"),
+    ),
+    (
+        "_kCFBundleNameKey",
+        HostConstant::NSString("CFBundleName"),
+    ),
+    (
+        "_kCFBundleDevelopmentRegionKey",
+        HostConstant::NSString("CFBundleDevelopmentRegion"),
+    ),
+    (
+        "_kCFBundleInfoDictionaryVersionKey",
+        HostConstant::NSString("CFBundleInfoDictionaryVersion"),
+    ),
+    (
+        "_kCFBundleLocalizationsKey",
+        HostConstant::NSString("CFBundleLocalizations"),
+    ),
+    (
         "_kCFBundleVersionKey",
         HostConstant::NSString(kCFBundleVersionKey),
     ),

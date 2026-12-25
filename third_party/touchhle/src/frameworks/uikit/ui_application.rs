@@ -542,6 +542,38 @@ const UIApplicationDidReceiveMemoryWarningNotification: &str =
 /// (Both types are strings)
 pub const CONSTANTS: ConstantExports = &[
     (
+        "_UIApplicationWillChangeStatusBarOrientationNotification",
+        HostConstant::NSString("UIApplicationWillChangeStatusBarOrientationNotification"),
+    ),
+    (
+        "_UIApplicationDidChangeStatusBarOrientationNotification",
+        HostConstant::NSString("UIApplicationDidChangeStatusBarOrientationNotification"),
+    ),
+    (
+        "_UIApplicationStatusBarOrientationUserInfoKey",
+        HostConstant::NSString("UIApplicationStatusBarOrientationUserInfoKey"),
+    ),
+    (
+        "_UIApplicationWillChangeStatusBarFrameNotification",
+        HostConstant::NSString("UIApplicationWillChangeStatusBarFrameNotification"),
+    ),
+    (
+        "_UIApplicationDidChangeStatusBarFrameNotification",
+        HostConstant::NSString("UIApplicationDidChangeStatusBarFrameNotification"),
+    ),
+    (
+        "_UIApplicationStatusBarFrameUserInfoKey",
+        HostConstant::NSString("UIApplicationStatusBarFrameUserInfoKey"),
+    ),
+    (
+        "_UIKeyboardAnimationCurveUserInfoKey",
+        HostConstant::NSString("UIKeyboardAnimationCurveUserInfoKey"),
+    ),
+    (
+        "_UIKeyboardAnimationDurationUserInfoKey",
+        HostConstant::NSString("UIKeyboardAnimationDurationUserInfoKey"),
+    ),
+    (
         "_UIApplicationLaunchOptionsURLKey",
         HostConstant::NSString("UIApplicationLaunchOptionsURLKey"),
     ),

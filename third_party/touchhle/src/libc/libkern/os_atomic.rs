@@ -45,6 +45,24 @@ fn OSAtomicXor32(env: &mut Environment, mask: u32, value: MutPtr<u32>) -> i32 {
     result as i32
 }
 
+// These routines number bits from the high bit of the first byte. Operating
+// on that byte also allows an unaligned base and preserves neighboring bits.
+fn OSAtomicTestAndSet(env: &mut Environment, bit: u32, base: MutPtr<u8>) -> bool {
+    let address = base + (bit >> 3);
+    let mask = 0x80u8 >> (bit & 7);
+    let old = env.mem.read(address);
+    env.mem.write(address, old | mask);
+    old & mask != 0
+}
+
+fn OSAtomicTestAndClear(env: &mut Environment, bit: u32, base: MutPtr<u8>) -> bool {
+    let address = base + (bit >> 3);
+    let mask = 0x80u8 >> (bit & 7);
+    let old = env.mem.read(address);
+    env.mem.write(address, old & !mask);
+    old & mask != 0
+}
+
 fn OSAtomicCompareAndSwap32(
     env: &mut Environment,
     old_value: i32,
@@ -127,6 +145,10 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func_aliased!("OSAtomicAnd32Barrier", OSAtomicAnd32(_, _)),
     export_c_func!(OSAtomicXor32(_, _)),
     export_c_func_aliased!("OSAtomicXor32Barrier", OSAtomicXor32(_, _)),
+    export_c_func!(OSAtomicTestAndSet(_, _)),
+    export_c_func_aliased!("OSAtomicTestAndSetBarrier", OSAtomicTestAndSet(_, _)),
+    export_c_func!(OSAtomicTestAndClear(_, _)),
+    export_c_func_aliased!("OSAtomicTestAndClearBarrier", OSAtomicTestAndClear(_, _)),
     export_c_func!(OSAtomicAdd32(_, _)),
     export_c_func!(OSAtomicAdd32Barrier(_, _)),
     export_c_func!(OSAtomicCompareAndSwap32(_, _, _)),

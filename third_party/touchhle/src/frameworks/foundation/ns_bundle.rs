@@ -7,6 +7,7 @@
 
 use super::{ns_array, ns_string, NSNotFound, NSRange, NSUInteger};
 use crate::bundle::Bundle;
+use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_foundation::cf_bundle::{
     CFBundleCopyBundleLocalizations, CFBundleCopyPreferredLocalizationsFromArray,
 };
@@ -21,6 +22,17 @@ use crate::objc::{
 };
 use crate::Environment;
 use std::collections::{HashMap, HashSet};
+
+pub const CONSTANTS: ConstantExports = &[
+    (
+        "_NSBundleDidLoadNotification",
+        HostConstant::NSString("NSBundleDidLoadNotification"),
+    ),
+    (
+        "_NSLoadedClasses",
+        HostConstant::NSString("NSLoadedClasses"),
+    ),
+];
 
 // Should be ISO 639-1 (or ISO 639-2) compliant
 // Legacy projects use language names while newer ones use language code lprojs

@@ -71,6 +71,7 @@ const UIViewAnimationCurveLinear: UIViewAnimationCurve = 3;
 pub struct State {
     /// List of views for internal purposes. Non-retaining!
     pub(super) views: Vec<id>,
+    pending_layout: Vec<id>,
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
     pub animations_disabled: bool,
@@ -89,6 +90,10 @@ pub(super) struct UIViewHostObject {
     clears_context_before_drawing: bool,
     user_interaction_enabled: bool,
     multiple_touch_enabled: bool,
+    autoresizing_mask: NSUInteger,
+    autoresizes_subviews: bool,
+    needs_layout: bool,
+    laying_out: bool,
 }
 impl HostObject for UIViewHostObject {}
 impl Default for UIViewHostObject {
@@ -104,6 +109,10 @@ impl Default for UIViewHostObject {
             clears_context_before_drawing: true,
             user_interaction_enabled: true,
             multiple_touch_enabled: false,
+            autoresizing_mask: 0,
+            autoresizes_subviews: true,
+            needs_layout: false,
+            laying_out: false,
         }
     }
 }
@@ -146,6 +155,108 @@ fn init_common(env: &mut Environment, this: id) -> id {
     env.framework_state.uikit.ui_view.views.push(this);
 
     this
+}
+
+// Divide the change among flexible margins and the flexible extent. When all
+// flexible segments start at zero, distribute the space equally.
+fn resized_axis(origin: CGFloat, extent: CGFloat, parent: CGFloat, delta: CGFloat, mask: NSUInteger) -> (CGFloat, CGFloat) {
+    let mask = mask & 7;
+    if mask == 0 || delta == 0.0 {
+        return (origin, extent);
+    }
+    let parts = [origin, extent, parent - origin - extent];
+    let weights = std::array::from_fn::<_, 3, _>(|n| {
+        if mask & (1 << n) == 0 { 0.0 } else { parts[n].max(0.0) }
+    });
+    let total: CGFloat = weights.iter().sum();
+    let change = |n: usize| {
+        if mask & (1 << n) == 0 {
+            0.0
+        } else if total > 0.0 {
+            delta * weights[n] / total
+        } else {
+            delta / mask.count_ones() as CGFloat
+        }
+    };
+    (origin + change(0), (extent + change(1)).max(0.0))
+}
+
+fn resize_children(env: &mut Environment, view: id, old: CGRect, new: CGRect) {
+    if old.size == new.size {
+        return;
+    }
+    let parent = env.objc.borrow::<UIViewHostObject>(view);
+    if parent.subviews.is_empty() {
+        return;
+    }
+    let children = if parent.autoresizes_subviews {
+        parent.subviews.iter().copied()
+            .filter(|&child| env.objc.borrow::<UIViewHostObject>(child).autoresizing_mask != 0)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    // A custom setFrame: can remove a sibling during this pass.
+    for &child in &children {
+        retain(env, child);
+    }
+    for child in children {
+        let state = env.objc.borrow::<UIViewHostObject>(child);
+        if state.superview == view {
+            let mask = state.autoresizing_mask;
+            let mut frame: CGRect = msg![env; child frame];
+            let (x, w) = resized_axis(frame.origin.x - old.origin.x, frame.size.width, old.size.width, new.size.width - old.size.width, mask);
+            let (y, h) = resized_axis(frame.origin.y - old.origin.y, frame.size.height, old.size.height, new.size.height - old.size.height, mask >> 3);
+            frame.origin = CGPoint { x: x + old.origin.x, y: y + old.origin.y };
+            frame.size = CGSize { width: w, height: h };
+            () = msg![env; child setFrame:frame];
+        }
+        release(env, child);
+    }
+    invalidate_layout(env, view);
+}
+
+fn invalidate_layout(env: &mut Environment, view: id) {
+    let state = env.objc.borrow_mut::<UIViewHostObject>(view);
+    if !state.needs_layout {
+        state.needs_layout = true;
+        env.framework_state.uikit.ui_view.pending_layout.push(view);
+    }
+}
+
+fn layout_view(env: &mut Environment, view: id) {
+    let state = env.objc.borrow_mut::<UIViewHostObject>(view);
+    if state.laying_out || !std::mem::take(&mut state.needs_layout) {
+        return;
+    }
+    state.laying_out = true;
+    () = msg![env; view layoutSubviews];
+    env.objc.borrow_mut::<UIViewHostObject>(view).laying_out = false;
+}
+
+fn layout_subtree(env: &mut Environment, view: id) {
+    layout_view(env, view);
+    let children = env.objc.borrow::<UIViewHostObject>(view).subviews.clone();
+    for &child in &children {
+        retain(env, child);
+    }
+    for child in children {
+        layout_subtree(env, child);
+        release(env, child);
+    }
+}
+
+// Drain a snapshot once per pass. Further invalidation during layout is
+// deferred, even if the same view requests another pass from its callback.
+pub(crate) fn layout_pending_views(env: &mut Environment) {
+    let pending = std::mem::take(&mut env.framework_state.uikit.ui_view.pending_layout);
+    for &view in &pending {
+        retain(env, view);
+    }
+    for view in pending {
+        layout_view(env, view);
+        release(env, view);
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -409,6 +520,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UIBackgroundColor");
     let bg_color: id = msg![env; coder decodeObjectForKey:key_ns_string];
 
+    let key = get_static_str(env, "UIAutoresizingMask");
+    let mask: NSInteger = msg![env; coder decodeIntegerForKey:key];
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizing_mask = mask as NSUInteger;
+    let key = get_static_str(env, "UIAutoresizesSubviews");
+    if msg![env; coder containsValueForKey:key] {
+        let enabled: bool = msg![env; coder decodeBoolForKey:key];
+        env.objc.borrow_mut::<UIViewHostObject>(this).autoresizes_subviews = enabled;
+    }
+
     let key_ns_string = get_static_str(env, "UITag");
     let tag: NSInteger = msg![env; coder decodeIntegerForKey:key_ns_string];
 
@@ -494,6 +614,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setExclusiveTouch:(bool)exclusive {
     log!("TODO: ignoring setExclusiveTouch:{} for view {:?}", exclusive, this);
+}
+
+- (())setNeedsLayout {
+    invalidate_layout(env, this);
+}
+- (())layoutIfNeeded {
+    layout_subtree(env, this);
 }
 
 - (())layoutSubviews {
@@ -708,12 +835,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         superview,
         subviews,
         view_controller,
-        tag: _,
-        clears_context_before_drawing: _,
-        user_interaction_enabled: _,
-        multiple_touch_enabled: _,
+        ..
     } = std::mem::take(env.objc.borrow_mut(this));
 
+    env.framework_state.uikit.ui_view.pending_layout.retain(|&view| view != this);
     release(env, layer);
     assert!(view_controller == nil);
     assert!(superview == nil);
@@ -820,8 +945,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; layer bounds]
 }
 - (())setBounds:(CGRect)bounds {
-    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
-    msg![env; layer setBounds:bounds]
+    let state = env.objc.borrow::<UIViewHostObject>(this);
+    let layer = state.layer;
+    if state.subviews.is_empty() {
+        return msg![env; layer setBounds:bounds];
+    }
+    let old: CGRect = msg![env; layer bounds];
+    () = msg![env; layer setBounds:bounds];
+    let current: CGRect = msg![env; layer bounds];
+    resize_children(env, this, old, current);
 }
 - (CGPoint)center {
     // FIXME: what happens if [layer anchorPoint] isn't (0.5, 0.5)?
@@ -837,8 +969,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; layer frame]
 }
 - (())setFrame:(CGRect)frame {
-    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
-    msg![env; layer setFrame:frame]
+    let state = env.objc.borrow::<UIViewHostObject>(this);
+    let layer = state.layer;
+    if state.subviews.is_empty() {
+        return msg![env; layer setFrame:frame];
+    }
+    let old: CGRect = msg![env; layer bounds];
+    () = msg![env; layer setFrame:frame];
+    let current: CGRect = msg![env; layer bounds];
+    resize_children(env, this, old, current);
 }
 - (CGAffineTransform)transform {
     let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -990,11 +1129,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this_layer convertRect:rect toLayer:other_layer]
 }
 
+- (NSUInteger)autoresizingMask {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizing_mask
+}
 - (())setAutoresizingMask:(NSUInteger)mask {
-    todo_objc_setter!(this, mask);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizing_mask = mask;
+}
+- (bool)autoresizesSubviews {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizes_subviews
 }
 - (())setAutoresizesSubviews:(bool)enabled {
-    todo_objc_setter!(this, enabled);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizes_subviews = enabled;
 }
 
 - (CGSize)sizeThatFits:(CGSize)_size {
