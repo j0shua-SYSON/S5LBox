@@ -66,6 +66,8 @@ quick-xml = "0.38.4"
 digest = "0.10.7"
 md-5 = "0.10.6"
 sha1 = "0.10.6"
+sha2 = "0.10.9"
+hmac = "0.12.1"
 encoding_rs = "0.8.35"
 unicode-segmentation = "=1.12.0"
 # We currently use a fork of rust-sdl2 because we need a fix for Android builds

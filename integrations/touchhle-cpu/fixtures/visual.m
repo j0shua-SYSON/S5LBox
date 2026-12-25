@@ -3857,6 +3857,32 @@ extern void CFRelease(id);
     [call invokeWithTarget:destination];
 }
 @end
+extern void CCHmac(unsigned,const void *,unsigned,const void *,unsigned,void *);
+static unsigned hmac_smoke(void) {
+    // RFC 2202 and 4231, case 1. Check both ends and the exact write length.
+    static const unsigned char sizes[]={20,16,32,48,64,28};
+    static const unsigned char ends[][8]={
+        {0xb6,0x17,0x31,0x86,0xf1,0x46,0xbe,0x00},
+        {0x92,0x94,0x72,0x7a,0x15,0x8b,0xfc,0x9d},
+        {0xb0,0x34,0x4c,0x61,0x2e,0x32,0xcf,0xf7},
+        {0xaf,0xd0,0x39,0x44,0xb2,0xfa,0x9c,0xb6},
+        {0x87,0xaa,0x7c,0xde,0x3a,0x12,0x68,0x54},
+        {0x89,0x6f,0xb1,0x12,0x53,0x68,0x4b,0x22}
+    };
+    unsigned failures=0;
+    unsigned char key[20],tag[65];
+    memset(key,0x0b,sizeof(key));
+    for (unsigned i=0;i<sizeof(sizes);++i) {
+        memset(tag,0xab,sizeof(tag));
+        memcpy(tag,"Hi There",8);
+        CCHmac(i,key,i==1?16:20,tag,8,tag);
+        failures += memcmp(tag,ends[i],4)!=0 || memcmp(tag+sizes[i]-4,ends[i]+4,4)!=0;
+        failures += tag[sizes[i]]!=0xab;
+    }
+    CCHmac(0,0,0,0,0,tag);
+    failures += memcmp(tag,"\xfb\xdb\x1d\x1b",4)!=0;
+    return failures;
+}
 static unsigned invocation_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
@@ -5640,7 +5666,7 @@ static unsigned foundation_compat_smoke(void) {
         bounds.size.width!=size.width || bounds.size.height!=size.height || [mode pixelAspectRatio]!=1;
     [screen setCurrentMode:mode];
     screenFailures += [screen currentMode]!=mode || [[screen availableModes] count]!=1;
-    unsigned failures=loader_and_mask_smoke()+invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_request_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
+    unsigned failures=loader_and_mask_smoke()+hmac_smoke()+invocation_smoke()+system_symbol_smoke()+image_context_smoke()+bitmap_format_smoke()+offset_smoke()+offline_request_smoke()+offline_service_smoke()+picker_smoke()+number_formatter_smoke()+object_copy_smoke()+byte_conversion_smoke()+navigation_smoke()+gradient_smoke()+document_smoke()+slider_smoke()+segment_smoke()+tab_smoke()+path_smoke()+pattern_smoke()+sized_text_smoke()+text_input_smoke()+calendar_smoke()+glyph_smoke();
     failures += serialization_smoke()+quartz_paint_smoke();
     failures += observation_smoke();
     failures += number_storage_smoke()+positional_format_smoke()+rounding_smoke()+decimal_smoke()+keyframe_smoke();

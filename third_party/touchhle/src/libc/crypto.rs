@@ -70,7 +70,53 @@ fn CC_SHA1(env: &mut Environment, data: ConstVoidPtr, len: u32, md: MutPtr<u8>) 
     md
 }
 
+// CommonCrypto's one-shot HMAC uses size_t lengths. On the guest ABI the
+// last two arguments are passed on the stack. Consume the inputs before
+// borrowing the output so that in-place callers do not alias mutable memory.
+fn CCHmac(
+    env: &mut Environment,
+    algorithm: u32,
+    key: ConstVoidPtr,
+    key_len: u32,
+    data: ConstVoidPtr,
+    data_len: u32,
+    result: MutPtr<u8>,
+) {
+    use hmac::{Hmac, Mac};
+    let key = if key_len == 0 {
+        &[][..]
+    } else {
+        env.mem.bytes_at(key.cast(), key_len)
+    };
+    let data = if data_len == 0 {
+        &[][..]
+    } else {
+        env.mem.bytes_at(data.cast(), data_len)
+    };
+    macro_rules! authenticate {
+        ($digest:ty) => {{
+            let mut mac =
+                Hmac::<$digest>::new_from_slice(key).expect("HMAC accepts any key length");
+            mac.update(data);
+            let tag = mac.finalize().into_bytes();
+            env.mem
+                .bytes_at_mut(result, tag.len() as u32)
+                .copy_from_slice(&tag);
+        }};
+    }
+    match algorithm {
+        0 => authenticate!(Sha1),
+        1 => authenticate!(Md5),
+        2 => authenticate!(sha2::Sha256),
+        3 => authenticate!(sha2::Sha384),
+        4 => authenticate!(sha2::Sha512),
+        5 => authenticate!(sha2::Sha224),
+        _ => log_once!("Unknown CCHmacAlgorithm {algorithm}"),
+    }
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CCHmac(_, _, _, _, _, _)),
     export_c_func!(CC_MD5_Init(_)),
     export_c_func!(CC_MD5_Update(_, _, _)),
     export_c_func!(CC_MD5_Final(_, _)),
