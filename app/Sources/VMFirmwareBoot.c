@@ -57,6 +57,7 @@ struct vm_firmware_boot {
     unsigned                   restart_option_count;
     bool                       restart_plan_ready;
     bool                       restart_in_progress;
+    bool                       cold_start;
     uint64_t                   restart_count;
 #if defined(S5LBOX_IOS3_HLE_EXPERIMENT)
     /* Pointer identity only. VMEngine frees the machine before this owner;
@@ -537,6 +538,14 @@ vm_firmware_boot_t *vm_firmware_boot_create(void) {
 
 uint64_t vm_firmware_boot_restart_count(const vm_firmware_boot_t *boot) {
     return boot ? boot->restart_count : 0u;
+}
+
+bool vm_firmware_boot_can_cancel_startup(const vm_firmware_boot_t *boot) {
+    /* A restored guest can already own dirty buffers before its first
+     * write in this host session. Only abandon a new, untouched boot. */
+    return boot && boot->cold_start && boot->bridges && boot->bridges->installed &&
+           !boot->bridges->strategy.stats.failures && !boot->bridges->raw.stats.failures &&
+           file_block_is_unwritten(boot->media);
 }
 
 bool vm_firmware_boot_arm_overlay(vm_firmware_boot_t *boot,
@@ -1936,6 +1945,7 @@ bool vm_firmware_boot_start(vm_firmware_boot_t *boot,
         return false;
     }
 
+    boot->cold_start = !restored;
     /* Consume only the request, not the checkpoint.  The state remains useful
      * for a controlled repeat, but it cannot roll a disk forward or backward a
      * second time unless the caller explicitly re-arms it after reinstalling

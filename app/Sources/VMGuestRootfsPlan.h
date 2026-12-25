@@ -51,6 +51,10 @@ extern "C" {
     "/private/etc/apt/sources.list.d/s5lbox-ios3-party.list"
 #define VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE \
     "deb http://ios3.party/ ./\n"
+#define VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_PATH \
+    "/private/etc/apt/sources.list.d/s5lbox-invoxiplaygames.list"
+#define VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_LINE \
+    "deb http://cydia.invoxiplaygames.uk/ ./\n"
 #define VM_GUEST_ROOTFS_APT_COMPAT_DIRECTORY \
     "/private/etc/apt/apt.conf.d"
 #define VM_GUEST_ROOTFS_APT_COMPAT_PATH \

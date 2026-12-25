@@ -11,6 +11,7 @@
 #import "VMGuest.h"
 #import "VMTouchMap.h"
 @class VMUSBTransport;
+@class VMPackageSourceSession;
 
 /* The iPhone 3G's physical inputs, in the order the control bar shows them.
  * The ringer is a sliding switch rather than a button on the real device; it is
@@ -90,10 +91,11 @@ typedef void (^VMEngineStopCompletion)(void);
 - (void)saveCheckpointAndStopWithCompletion:
     (VMEngineCheckpointCompletion)completion;
 
-/* Drive the guest's own Power/slide sequence, require PMU full power-off,
- * then save its durable shutdown witness and close the disk. Failure leaves
- * the guest running; it never converts a timeout into a forced stop. */
-- (void)shutDownAndStopWithCompletion:(VMEngineCheckpointCompletion)completion;
+/* Ask the guest to stop services and power off. Only a real PMU shutdown
+ * can authorize maintenance. An ordinary close/restart can also cancel a
+ * fresh boot before its first disk write. Never force on timeout. */
+- (void)shutDownAllowingStartupCancellation:(BOOL)allow
+                               completion:(VMEngineCheckpointCompletion)completion;
 
 /* Suspend interpretation (used when the app leaves the foreground: burning a
  * core in the background is the fastest way to be terminated). */
@@ -114,6 +116,8 @@ typedef void (^VMEngineStopCompletion)(void);
 - (BOOL)isStarting;
 /* Service clients run off-main; this transport never accesses the guest disk. */
 - (VMUSBTransport *)usbTransport;
+/* A kernel restart replaces the catalog session. USB reconnects keep it. */
+@property (atomic, strong, readonly) VMPackageSourceSession *packageSources;
 
 /* Stop after this many retired instructions, 0 for no limit. Checked between
  * chunks on the emulator thread, so a change takes effect within a few tens of

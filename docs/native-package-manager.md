@@ -86,10 +86,11 @@ wake/unlock and inspection; this is not a minimum boot-time measurement.
 All 83 local CTests, all nine core CI jobs, and the iOS build/API baseline passed.
 No original user machine was changed; physical host coverage is iOS 15.8.5 only.
 
-The Controls restart path now requests guest shutdown and waits for the PMU
-power-off witness before replacing the machine, instead of resetting a running
-kernel during filesystem writes. Force Power Off remains available if a guest
-cannot complete shutdown; it is not claimed to be a clean unmount.
+Restart asks the guest to stop services, sync its disk and power off. Once
+the guest has written to disk, Restart waits for PMU confirmation before
+starting a new boot. A fresh boot can be canceled during its initial read-only
+disk check. Neither startup cancellation nor Force Power Off supplies proof of
+a clean shutdown for maintenance.
 
 An interrupted first-boot installation exposed two separate HFS consistency
 problems: a stale nextCatalogID/directory counts, and referenced file blocks

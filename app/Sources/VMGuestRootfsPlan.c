@@ -17,12 +17,25 @@
 #define PLAN_SCRIPT_CAPACITY 24576u
 #define PLAN_PATH_CAPACITY 1400u
 
-static const char CYDIA_SOURCE_LIST[] =
-    VM_GUEST_ROOTFS_SAURIK_SOURCE_LINE;
-static const char BIGBOSS_SOURCE_LIST[] =
-    VM_GUEST_ROOTFS_BIGBOSS_SOURCE_LINE;
-static const char IOS3_PARTY_SOURCE_LIST[] =
-    VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE;
+/* Fresh stock installs only. The same ordered list drives the disk contents
+ * and the plan digest. Existing guests keep their own source choices. */
+static const struct {
+    const char *path;
+    const char *line;
+    const char *packages;
+} CYDIA_SOURCES[] = {
+    { VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH, VM_GUEST_ROOTFS_SAURIK_SOURCE_LINE,
+      "apt.saurik.com_cydia_._Packages" },
+    { VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH, VM_GUEST_ROOTFS_BIGBOSS_SOURCE_LINE,
+      "apt.thebigboss.org_repofiles_cydia_dists_stable_main_binary-iphoneos-arm_Packages" },
+    { VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH, VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_LINE,
+      "ios3.party_._Packages" },
+    { VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_PATH,
+      VM_GUEST_ROOTFS_INVOXIPLAYGAMES_SOURCE_LINE,
+      "cydia.invoxiplaygames.uk_._Packages" }
+};
+#define CYDIA_SOURCE_COUNT (sizeof CYDIA_SOURCES / sizeof CYDIA_SOURCES[0])
+
 static const char APT_COMPAT_CONFIGURATION[] =
     VM_GUEST_ROOTFS_APT_COMPAT_CONTENT;
 
@@ -458,6 +471,23 @@ static bool plan_script_package(vm_guest_rootfs_plan_t *plan,
            plan_script_append(plan, "\" || exit 1\n");
 }
 
+/* An interrupted update can leave valid caches for just the smallest repos.
+ * Only skip the first-boot refresh when each enabled default has an index.
+ * After the bounded attempt, publish whatever is usable, even offline. */
+static bool plan_script_retained_lists(vm_guest_rootfs_plan_t *plan) {
+    if (!plan_script_append(plan, "retained_lists_complete() {\n"))
+        return false;
+    for (size_t i = 0u; i < CYDIA_SOURCE_COUNT; i++) {
+        if (!plan_script_append(plan, "    [ ! -s ") ||
+            !plan_script_append(plan, CYDIA_SOURCES[i].path) ||
+            !plan_script_append(plan, " ] || [ -s /private/var/lib/apt/lists/") ||
+            !plan_script_append(plan, CYDIA_SOURCES[i].packages) ||
+            !plan_script_append(plan, " ] || return 1\n"))
+            return false;
+    }
+    return plan_script_append(plan, "    return 0\n}\n");
+}
+
 static bool plan_script_apt_cache_tool(
     vm_guest_rootfs_plan_t *plan,
     const vm_guest_package_t *package) {
@@ -564,9 +594,12 @@ static bool plan_script_apt_cache_tool(
                "    kill -TERM \"$watchdog_pid\" >/dev/null 2>&1 || true\n"
                "    wait \"$watchdog_pid\" >/dev/null 2>&1 || true\n"
                "    return \"$apt_status\"\n"
-               "}\n"
+               "}\n") &&
+           plan_script_retained_lists(plan) &&
+           plan_script_append(
+               plan,
                "cache_ready=0\n"
-               "if generate_caches; then\n"
+               "if retained_lists_complete && generate_caches; then\n"
                "    if publish_caches; then\n"
                "        cache_ready=1\n"
                "        echo 'retained repository lists produced valid Cydia caches'\n"
@@ -691,20 +724,16 @@ static bool plan_add_runtime_entries(
     if (!plan_add_file(plan, "/private/var/lib/dpkg/status", NULL, 0u, 0644u,
                        detail, detail_capacity) ||
         !plan_add_file(plan, "/private/var/lib/dpkg/available", NULL, 0u, 0644u,
-                       detail, detail_capacity) ||
-        !plan_add_file(plan, VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH,
-                       (const uint8_t *)CYDIA_SOURCE_LIST,
-                       sizeof CYDIA_SOURCE_LIST - 1u, 0644u,
-                       detail, detail_capacity) ||
-        !plan_add_file(plan, VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH,
-                       (const uint8_t *)BIGBOSS_SOURCE_LIST,
-                       sizeof BIGBOSS_SOURCE_LIST - 1u, 0644u,
-                       detail, detail_capacity) ||
-        !plan_add_file(plan, VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH,
-                       (const uint8_t *)IOS3_PARTY_SOURCE_LIST,
-                       sizeof IOS3_PARTY_SOURCE_LIST - 1u, 0644u,
-                       detail, detail_capacity) ||
-        !plan_add_file(plan, VM_GUEST_ROOTFS_APT_COMPAT_PATH,
+                       detail, detail_capacity))
+        return false;
+    for (size_t i = 0u; i < CYDIA_SOURCE_COUNT; i++) {
+        if (!plan_add_file(plan, CYDIA_SOURCES[i].path,
+                           (const uint8_t *)CYDIA_SOURCES[i].line,
+                           strlen(CYDIA_SOURCES[i].line), 0644u,
+                           detail, detail_capacity))
+            return false;
+    }
+    if (!plan_add_file(plan, VM_GUEST_ROOTFS_APT_COMPAT_PATH,
                        (const uint8_t *)APT_COMPAT_CONFIGURATION,
                        sizeof APT_COMPAT_CONFIGURATION - 1u, 0644u,
                        detail, detail_capacity) ||
@@ -749,26 +778,19 @@ static bool plan_compute_manifest(vm_guest_rootfs_plan_t *plan,
                                   size_t input_count) {
     ios3_sha256_context_t context;
     if (!ios3_sha256_init(&context) ||
-        !plan_hash_text(&context, "s5lbox-guest-rootfs-plan 10\n") ||
+        !plan_hash_text(&context, "s5lbox-guest-rootfs-plan 11\n") ||
         !ios3_sha256_update(&context, GUEST_BOOTSTRAP, sizeof GUEST_BOOTSTRAP) ||
         !plan_hash_text(&context,
-                        "aliases /etc=/private/etc /var=/private/var\n") ||
-        !plan_hash_text(
-            &context,
-            "source " VM_GUEST_ROOTFS_SAURIK_SOURCE_PATH "\n") ||
-        !ios3_sha256_update(&context, CYDIA_SOURCE_LIST,
-                            sizeof CYDIA_SOURCE_LIST - 1u) ||
-        !plan_hash_text(
-            &context,
-            "source " VM_GUEST_ROOTFS_BIGBOSS_SOURCE_PATH "\n") ||
-        !ios3_sha256_update(&context, BIGBOSS_SOURCE_LIST,
-                            sizeof BIGBOSS_SOURCE_LIST - 1u) ||
-        !plan_hash_text(
-            &context,
-            "source " VM_GUEST_ROOTFS_IOS3_PARTY_SOURCE_PATH "\n") ||
-        !ios3_sha256_update(&context, IOS3_PARTY_SOURCE_LIST,
-                            sizeof IOS3_PARTY_SOURCE_LIST - 1u) ||
-        !plan_hash_text(
+                        "aliases /etc=/private/etc /var=/private/var\n"))
+        return false;
+    for (size_t i = 0u; i < CYDIA_SOURCE_COUNT; i++) {
+        if (!plan_hash_text(&context, "source ") ||
+            !plan_hash_text(&context, CYDIA_SOURCES[i].path) ||
+            !plan_hash_text(&context, "\n") ||
+            !plan_hash_text(&context, CYDIA_SOURCES[i].line))
+            return false;
+    }
+    if (!plan_hash_text(
             &context,
             "apt-config " VM_GUEST_ROOTFS_APT_COMPAT_PATH "\n") ||
         !ios3_sha256_update(&context, APT_COMPAT_CONFIGURATION,

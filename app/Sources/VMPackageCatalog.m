@@ -105,8 +105,27 @@ static BOOL IsInstalled(NSDictionary *p) { return [p[@"Status"] isEqual:@"instal
 
 @implementation VMPackageCatalog {
     NSUInteger _planningSteps;
+    NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *_candidates;
 }
 - (instancetype)init { self = [super init]; if (self) { _packages = @[]; _installed = @[]; } return self; }
+- (void)setPackages:(NSArray<NSDictionary *> *)packages {
+    _packages = [packages copy];
+    _candidates = nil;
+}
+- (NSArray<NSDictionary *> *)candidatesForName:(NSString *)name {
+    if (!_candidates) _candidates = [NSMutableDictionary dictionary];
+    if (_candidates[name]) return _candidates[name];
+    // Only rank versions of this dependency, including virtual providers.
+    // A recursive plan may try the same name with different constraints.
+    NSArray *unversioned = @[name, @"", @""];
+    NSMutableArray *matches = [NSMutableArray array];
+    for (NSDictionary *p in _packages) if (Satisfies(p, unversioned)) [matches addObject:p];
+    [matches sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return VMPackageVersionCompare(b[@"Version"], a[@"Version"]);
+    }];
+    _candidates[name] = matches;
+    return matches;
+}
 + (NSArray<NSDictionary *> *)parse:(NSData *)data error:(NSError **)error {
     return [self parseRepository:data skipped:NULL error:error];
 }
@@ -181,11 +200,38 @@ static BOOL IsInstalled(NSDictionary *p) { return [p[@"Status"] isEqual:@"instal
     }
     return NO;
 }
+- (BOOL)checkFirmware:(NSArray *)groups package:(NSDictionary *)p error:(NSError **)error {
+    for (NSArray *group in groups) {
+        // A firmware alternative can still be satisfied by another package.
+        if (group.count != 1) continue;
+        NSArray *r = group.firstObject;
+        if (![r[0] isEqual:@"firmware"] || ![r[1] length]) continue;
+        for (NSDictionary *installed in self.installed) {
+            if (![installed[@"Package"] isEqual:@"firmware"] || !IsInstalled(installed)) continue;
+            NSString *current = installed[@"Version"];
+            if (VersionMatches(current, r)) break;
+            NSString *required = r[2];
+            if ([r[1] isEqual:@">="]) required = [required stringByAppendingString:@" or later"];
+            if ([r[1] isEqual:@"<="]) required = [required stringByAppendingString:@" or earlier"];
+            if ([r[1] isEqual:@">>"]) required = [@"later than " stringByAppendingString:required];
+            if ([r[1] isEqual:@"<<"]) required = [@"earlier than " stringByAppendingString:required];
+            if (error) *error = VMPackageError([NSString stringWithFormat:
+                @"%@ needs iPhone OS %@. This machine runs %@.", p[@"Name"] ?: p[@"Package"], required, current]);
+            return NO;
+        }
+    }
+    return YES;
+}
 - (BOOL)visit:(NSDictionary *)p selected:(NSMutableDictionary *)selected
         active:(NSMutableSet *)active order:(NSMutableArray *)order error:(NSError **)error depth:(NSUInteger)depth {
     NSString *name = p[@"Package"];
     if (++_planningSteps > 4096 || depth > 64 || selected.count >= 128) { if (error) *error = VMPackageError(@"Dependency plan is too large. Use Cydia for this plan."); return NO; }
-    if ([active containsObject:name]) { if (error) *error = VMPackageError(@"This dependency cycle requires Cydia. No changes were made."); return NO; }
+    if ([active containsObject:name]) {
+        if (error) *error = VMPackageError([NSString stringWithFormat:
+            @"Packages can't resolve a dependency loop involving %@. Try this install in Cydia inside the machine.",
+            p[@"Name"] ?: name]);
+        return NO;
+    }
     if (selected[name]) return [selected[name][@"Version"] isEqual:p[@"Version"]];
     for (NSDictionary *old in self.installed) if ([old[@"Package"] isEqual:name]) {
         if (IsInstalled(old) && [old[@"Version"] isEqual:p[@"Version"]]) return YES;
@@ -197,9 +243,18 @@ static BOOL IsInstalled(NSDictionary *p) { return [p[@"Status"] isEqual:@"instal
     if (![@[@"iphoneos-arm",@"all"] containsObject:p[@"Architecture"] ?: @""]) {
         if (error) *error = VMPackageError(@"This package is not for the guest's architecture."); return NO;
     }
+    // A mandatory OS version cannot be changed by the planner. Check both
+    // fields before exploring unrelated dependencies or reporting a cycle.
+    NSMutableDictionary *requirements = [NSMutableDictionary dictionary];
+    NSArray *fields = @[@"Pre-Depends", @"Depends"];
+    for (NSString *field in fields) {
+        NSArray *groups = Relations(p[field], error);
+        if (!groups || ![self checkFirmware:groups package:p error:error]) return NO;
+        requirements[field] = groups;
+    }
     selected[name] = p; [active addObject:name];
-    for (NSString *field in @[@"Pre-Depends",@"Depends"]) {
-        NSArray *groups = Relations(p[field], error); if (!groups) return NO;
+    for (NSString *field in fields) {
+        NSArray *groups = requirements[field];
         for (NSArray *group in groups) {
             NSMutableArray *effective = [NSMutableArray arrayWithArray:selected.allValues];
             for (NSDictionary *old in self.installed) if (IsInstalled(old) && !selected[old[@"Package"]]) [effective addObject:old];
@@ -211,10 +266,7 @@ static BOOL IsInstalled(NSDictionary *p) { return [p[@"Status"] isEqual:@"instal
             if (GroupSatisfied(group,effective)) continue;
             BOOL found = NO; NSError *lastError = nil;
             for (NSArray *relation in group) {
-                NSArray *candidates = [self.packages sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-                    return -VMPackageVersionCompare(a[@"Version"], b[@"Version"]);
-                }];
-                for (NSDictionary *candidate in candidates) {
+                for (NSDictionary *candidate in [self candidatesForName:relation[0]]) {
                     if (!Satisfies(candidate,relation)) continue;
                     NSMutableDictionary *trial = [selected mutableCopy]; NSMutableSet *visiting = [active mutableCopy];
                     NSMutableArray *trialOrder = [order mutableCopy];

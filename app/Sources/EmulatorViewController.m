@@ -228,6 +228,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
     BOOL               _savingCheckpoint;
     BOOL               _restarting;
     BOOL               _shuttingDown;
+    BOOL               _restartAfterShutdown;
+    NSTimeInterval     _shutdownStarted;
     BOOL               _forcePowerOffRequested;
     BOOL               _forcePoweringOff;
     BOOL               _homeOnlyInterface;
@@ -672,6 +674,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
 - (void)shutDownGuestAndRestart:(BOOL)restart {
     if (_savingCheckpoint || _restarting || _shuttingDown || _forcePowerOffRequested) return;
     _shuttingDown = YES;
+    _restartAfterShutdown = restart;
+    _shutdownStarted = NSProcessInfo.processInfo.systemUptime;
     _userPaused = NO;
     [self applyPauseState];
     [self setCheckpointSaving:NO]; /* update all busy controls and overlay */
@@ -680,7 +684,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
     _restoreIdleTimer = YES;
     [UIApplication sharedApplication].idleTimerDisabled = YES;
     __weak EmulatorViewController *weakSelf = self;
-    [_engine shutDownAndStopWithCompletion:^(BOOL finished, NSString *message) {
+    [_engine shutDownAllowingStartupCancellation:self.guestShutdownCompletion == nil
+        completion:^(BOOL finished, NSString *message) {
         EmulatorViewController *screen = weakSelf;
         if (!screen || screen->_forcePowerOffRequested) return;
         void (^finish)(void) = ^{
@@ -692,8 +697,7 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
             [screen setCheckpointSaving:NO];
             if (finished) {
                 if (restart) {
-                    /* The shutdown completion owns no disk or CPU anymore.
-                     * Keep its powered-off witness for cold-boot recovery. */
+                    /* The previous engine has released its CPU and disk. */
                     [screen appendConsole:[screen->_engine takePendingConsoleText]];
                     screen->_engine = nil;
                     screen->_lastBringUpNote = nil;
@@ -1034,7 +1038,7 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
      * running kernel here lost catalog updates during first-boot installation.
      * Keep the existing immediate path only for the demo or an already halted
      * engine, including the automatic transition after firmware preparation. */
-    if ([_engine isRunningFirmware] && [_engine isRunning]) {
+    if ([_engine isStarting] || ([_engine isRunningFirmware] && [_engine isRunning])) {
         [self shutDownGuestAndRestart:YES];
         return;
     }
@@ -1108,7 +1112,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
 - (void)openRuntimePackages {
     if (![self runtimeCanControlGuest] || [_engine isPaused] || self.presentedViewController) return;
     VMPackageManagerViewController *packages = [[VMPackageManagerViewController alloc]
-        initWithTransport:_engine.usbTransport instanceID:self.instanceID];
+        initWithTransport:_engine.usbTransport instanceID:self.instanceID
+        sourceSession:_engine.packageSources];
     packages.modalPresentationStyle = UIModalPresentationFullScreen;
     __weak EmulatorViewController *weakSelf = self;
     __weak VMPackageManagerViewController *weakPackages = packages;
@@ -1404,7 +1409,8 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
     if (!_dock || _legacyInterface) return;
     _homeButton.enabled = ![self deviceButtonUnavailableReason].length && ![_engine isPaused];
     NSString *status = _forcePowerOffRequested ? @"Powering off"
-        : _savingCheckpoint ? @"Saving" : _shuttingDown ? @"Shutting down"
+        : _savingCheckpoint ? @"Saving"
+        : _shuttingDown ? (_restartAfterShutdown ? @"Restarting" : @"Shutting down")
         : _restarting ? @"Restarting" : [_engine isPreparingRootFilesystem] ? @"Preparing"
         : !_engine || [_engine isStarting] ? @"Starting" : [_engine isPaused] ? @"Paused"
         : [_engine isRunning] ? @"Running" : @"Stopped";
@@ -1477,7 +1483,9 @@ static UIGestureRecognizer *VMContentPopGestureRecognizer(
     if (_shuttingDown) {
         _prepareScrim.hidden = NO;
         _prepareBar.hidden = YES;
-        _prepareLabel.text = @"Shutting down iPhone OS...\nNot responding? Use Back for Force Power Off.";
+        NSString *action = _restartAfterShutdown ? @"Restarting iPhone OS…" : @"Shutting down iPhone OS…";
+        _prepareLabel.text = NSProcessInfo.processInfo.systemUptime - _shutdownStarted < 6
+            ? action : [action stringByAppendingString:@"\nUse Back for Force Power Off."];
         return;
     }
     if (_savingCheckpoint) {

@@ -130,6 +130,8 @@ static void test_owner_lifetime(void) {
         return;
     CHECK(!file_block_is_open(adapter) && file_block_get(adapter) == NULL,
           "new owner unexpectedly held a session");
+    CHECK(!file_block_is_unwritten(NULL) && !file_block_is_unwritten(adapter),
+          "missing or closed media counted as an unwritten boot");
     CHECK(file_block_close(adapter) == FILE_BLOCK_STATUS_NOT_OPEN,
           "new owner close did not report not-open");
     CHECK(file_block_flush(adapter) == FILE_BLOCK_STATUS_NOT_OPEN,
@@ -207,10 +209,12 @@ static void test_random_io_and_guards(void) {
           "random exact read failed after %zu bytes", completed);
     CHECK(memcmp(observed, initial + 5, 17) == 0,
           "random exact read returned incorrect data");
+    CHECK(file_block_is_unwritten(adapter), "reads disqualified an unwritten disk");
     CHECK(vm_block_write_exact(block, 23, replacement, sizeof replacement,
                                NULL, NULL, &completed) == VM_BLOCK_STATUS_OK &&
           completed == sizeof replacement,
           "random exact write failed after %zu bytes", completed);
+    CHECK(!file_block_is_unwritten(adapter), "first write left the session pristine");
     memcpy(expected + 23, replacement, sizeof replacement);
 
     /* Descriptor-level positioned I/O must tolerate every direction change. */
@@ -271,6 +275,7 @@ static void test_random_io_and_guards(void) {
           file_block_last_system_error(adapter));
     CHECK(vm_block_flush(block, NULL, NULL) == VM_BLOCK_STATUS_OK,
           "vm_block durable flush failed");
+    CHECK(!file_block_is_unwritten(adapter), "flush reset write history");
     CHECK(file_block_close(adapter) == FILE_BLOCK_STATUS_OK,
           "random fixture close failed");
     CHECK(!file_block_is_open(adapter) && file_block_get(adapter) == NULL,
@@ -385,6 +390,7 @@ static void test_bounded_read_cache_and_control(void) {
     CHECK(file_block_open(adapter, path, sizeof initial) ==
               FILE_BLOCK_STATUS_OK,
           "cache-off fixture did not reopen");
+    CHECK(file_block_is_unwritten(adapter), "reopen inherited write history");
     block = file_block_get(adapter);
     CHECK(block != NULL, "cache-off fixture exposed no block");
     if (block) {

@@ -75,9 +75,9 @@ checks use private firmware and are separate from synthetic public CI fixtures.
 Physical-device testing of the Whited00r Normal profile covered strict import,
 an 8 GB machine reaching SpringBoard, touch navigation, Settings, guest unlock,
 and an automatic Restart returning to a usable guest. The restart test confirmed
-guest power-off before saving, followed by a fresh boot. Both observed variants
-of Whited00r's themed power-off screen are recognized; stock shutdown detection
-remains covered separately.
+guest power-off before saving, followed by a fresh boot. Shut down and Restart
+now use the virtual power switch on both supported kernels. Changes to fonts,
+themes or the lock screen do not affect how the switch is delivered.
 
 The same test installation retained three stock machines. Changing the default
 did not change their firmware pins; duplicating a stock machine while Whited00r

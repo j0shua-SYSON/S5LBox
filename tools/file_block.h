@@ -137,6 +137,9 @@ file_block_status_t file_block_close(file_block_t *adapter);
 file_block_status_t file_block_destroy(file_block_t **adapter_address);
 
 bool file_block_is_open(const file_block_t *adapter);
+/* True only for a healthy open session which has never attempted a media
+ * write. Flushing the file does not reset this per-open property. */
+bool file_block_is_unwritten(const file_block_t *adapter);
 /* errno-style host errors, or a native Win32 error from handle identity I/O. */
 int file_block_last_system_error(const file_block_t *adapter);
 const char *file_block_strerror(file_block_status_t status);

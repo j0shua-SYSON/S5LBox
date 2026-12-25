@@ -1,161 +1,218 @@
+/* S5LBox virtual power switch for the emulated 7E18 board.
+ * Copyright (c) 2026 j0shua-SYSON. MIT licensed.
+ *
+ * XNU must stop userspace, sync the volume and command the PMU. Deliver
+ * the switch through the guest's deferred work queue, then let launchd
+ * perform its ordinary shutdown. Starting a second shutdown in parallel
+ * races launchd (especially during startup fsck) and can reboot the board.
+ * No new guest instructions, on-disk driver, USB service or display input.
+ */
 #include "VMGuestShutdown.h"
+#include "bringup.h"
+#include "sha256.h"
 #include <string.h>
 
-enum { WAKE, HOME_HELD, WAKE_WAIT, POWER_START, POWER_HELD,
-       SLIDER_WAIT, DRAG_BEGIN, DRAGGING, DRAG_RELEASE, POWER_OFF_WAIT };
+/* Stock 7E18 and Whited00r 7.1 Normal share these live Thumb windows.
+ * Check the guest's actual mappings even for restored/custom images. */
+#define CLOCK_RETURN    UINT32_C(0xc006b5d4)
+#define DEFER_WORK      UINT32_C(0xc002aec0)
+#define WORKER_RETURN   UINT32_C(0xc002ad09)
+#define POWER_CALLBACK  UINT32_C(0xc0153f8c)
+#define SIGNAL_INIT     UINT32_C(0xc0127278)
+#define SHUTDOWN_ENTRY  UINT32_C(0xc0125cd8)
+#define REBOOT_RETURN   UINT32_C(0xc012df8f)
+#define INIT_PROC       UINT32_C(0xc023677c)
+#define GUEST_SIGTERM   15u
+#define GUEST_RB_BOOT   1u
+#define GUEST_RB_HALT   8u
 
-void vm_guest_shutdown_init(vm_guest_shutdown_t *s, uint64_t now) {
+static const uint8_t *mapped(s5l8900_t *m, uint32_t va, arm_access_t access) {
+    uint32_t pa;
+    if (!m->ram || arm_mmu_translate(&m->cpu, va, access, true, &pa) ||
+        pa < m->ram_base || (uint64_t)(pa - m->ram_base) + 4u > m->ram_size)
+        return NULL;
+    return m->ram + (pa - m->ram_base);
+}
+
+static bool board_supported(s5l8900_t *m) {
+    static const uint32_t windows[] = {
+        0xc002ac00, 0xc006b400, 0xc0125c00, 0xc0126000,
+        0xc0127000, 0xc012dc00, 0xc0153c00
+    };
+    static const uint8_t expected[32] = {
+        0xe3,0x92,0x35,0xca,0x86,0xe6,0xf4,0xa3,
+        0xd3,0x4f,0x88,0x36,0x51,0x15,0x0c,0xfb,
+        0x91,0xe0,0x46,0x8d,0xd0,0x33,0xb7,0xc4,
+        0xcd,0x55,0x12,0x41,0x77,0x8f,0xc4,0x9b
+    };
+    ios3_sha256_context_t hash;
+    uint8_t digest[32];
+    if (!m->ram || m->ram_base != S5L_BRINGUP_PHYS_BASE ||
+        m->ram_size != S5L_BRINGUP_RAM_SIZE ||
+        m->cpu.arch != ARM_ARCH_V6_ARM1176 || !ios3_sha256_init(&hash))
+        return false;
+    for (unsigned i = 0; i < sizeof windows / sizeof *windows; ++i) {
+        uint32_t va = windows[i];
+        const uint8_t *code = mapped(m, va, ARM_ACCESS_FETCH);
+        if (code != m->ram + (va - 0xc0000000u) ||
+            !ios3_sha256_update(&hash, code, 1024u)) return false;
+    }
+    return ios3_sha256_final(&hash, digest) &&
+           !memcmp(digest, expected, sizeof digest);
+}
+
+static uint32_t kernel_word(s5l8900_t *m, uint32_t va) {
+    const uint8_t *p = mapped(m, va, ARM_ACCESS_READ);
+    if (!p) return 0u;
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static bool is_init(s5l8900_t *m, uint32_t proc) {
+    /* proc_pid reads the word at +8 on this kernel. */
+    return proc >= 0xc0000000u && proc <= UINT32_MAX - 12u && !(proc & 3u) &&
+           proc == kernel_word(m, INIT_PROC) && kernel_word(m, proc + 8u) == 1u;
+}
+
+static bool power_event(void *opaque) {
+    vm_guest_shutdown_t *s = opaque;
+    s5l8900_t *m = s->machine;
+    arm_cpu_t *cpu = &m->cpu;
+    uint32_t *r = cpu->r;
+    uint32_t mode = cpu->cpsr & ARM_CPSR_MODE_MASK;
+    if (!(cpu->cpsr & ARM_CPSR_T)) return false;
+    if (r[15] == CLOCK_RETURN && mode == ARM_MODE_IRQ &&
+        (cpu->cpsr & ARM_CPSR_I) && !s->queued &&
+        s->state == VM_SHUTDOWN_WAITING) {
+        if (!board_supported(m) || !is_init(m, s->init_proc)) {
+            s->state = VM_SHUTDOWN_UNAVAILABLE;
+            return false;
+        }
+        /* rtclock_intr has finished etimer_intr. Its caller return address
+         * is stacked, the argument registers are dead, and the epilogue
+         * remains intact. Only queue work here, never block in the IRQ.
+         * The board's md_prepare_for_shutdown callback is a no-op (bx lr)
+         * on this profile. Late work after a canceled request stays inert. */
+        s->queued = true;
+        r[0] = POWER_CALLBACK | 1u;
+        r[1] = s->tag;
+        r[2] = 1u;
+        r[14] = CLOCK_RETURN | 1u;
+        r[15] = DEFER_WORK;
+        return true;
+    }
+    if (mode != ARM_MODE_SVC || (cpu->cpsr & ARM_CPSR_I)) return false;
+    if (r[15] == POWER_CALLBACK && r[14] == WORKER_RETURN &&
+        s->state == VM_SHUTDOWN_WAITING && s->queued &&
+        r[0] == s->tag && r[1] == 0u) {
+        if (!board_supported(m) || !is_init(m, s->init_proc)) {
+            s->state = VM_SHUTDOWN_UNAVAILABLE;
+            return false;
+        }
+        /* launchd owns service ordering. In particular, it can finish a
+         * filesystem check before entering the kernel's shutdown path. */
+        r[0] = s->init_proc;
+        r[1] = GUEST_SIGTERM;
+        r[15] = SIGNAL_INIT;
+        s->state = VM_SHUTDOWN_NOTIFIED;
+        return true;
+    }
+    if (r[15] == SHUTDOWN_ENTRY && r[14] == REBOOT_RETURN &&
+        s->state == VM_SHUTDOWN_NOTIFIED && r[0] == GUEST_RB_BOOT &&
+        (r[1] == 0u || r[1] == GUEST_RB_HALT)) {
+        /* launchd defaults to auto-reboot after SIGTERM. Select a full
+         * power-off instead. Execute boot() itself, including normal sync
+         * and unmount. Only the PMU can confirm that shutdown completed. */
+        if (!board_supported(m)) {
+            s->state = VM_SHUTDOWN_UNAVAILABLE;
+            return false;
+        }
+        r[1] = GUEST_RB_HALT;
+        s->state = VM_SHUTDOWN_HALTING;
+    }
+    return false;
+}
+
+void vm_guest_shutdown_init(vm_guest_shutdown_t *s, s5l8900_t *machine,
+                            uint64_t now_ms) {
     memset(s, 0, sizeof *s);
-    s->began_ms = s->phase_ms = now;
+    s->machine = machine;
+    s->started_ms = now_ms;
+    s->tag = 0x53000000u | ((uint32_t)now_ms & 0x00ffffffu);
 }
 
-void vm_guest_shutdown_resume(vm_guest_shutdown_t *s, uint64_t pause) {
-    s->began_ms += pause;
-    s->phase_ms += pause;
-    if (s->slider_ms) s->slider_ms += pause;
+void vm_guest_shutdown_resume(vm_guest_shutdown_t *s, uint64_t paused_ms) {
+    s->started_ms += paused_ms;
 }
 
-vm_shutdown_action_t vm_guest_shutdown_step(
-    vm_guest_shutdown_t *s, uint64_t now, bool idle, bool held,
-    bool off, bool slider) {
-    if (off) return VM_SHUTDOWN_COMPLETE; /* PMU witness, never pixel darkness */
-    if (now < s->began_ms || now - s->began_ms >= 180000u)
-        return VM_SHUTDOWN_TIMEOUT;
-    if (!idle) return VM_SHUTDOWN_NONE;
-    switch (s->phase) {
-    case WAKE:
-        s->phase = HOME_HELD;
-        s->phase_ms = now;
-        return VM_SHUTDOWN_HOME_DOWN;
-    case HOME_HELD:
-        if (now - s->phase_ms < 250u) break;
-        s->phase = WAKE_WAIT;
-        s->phase_ms = now;
-        return VM_SHUTDOWN_HOME_UP;
-    case WAKE_WAIT:
-        if (now - s->phase_ms < 1200u) break;
-        s->phase = POWER_START;
-        return VM_SHUTDOWN_POWER_DOWN;
-    case POWER_START:
-        if (!held) break;
-        s->phase = POWER_HELD;
-        s->phase_ms = now;
-        break;
-    case POWER_HELD:
-        if (!slider && now - s->phase_ms < 3000u) break;
-        s->phase = SLIDER_WAIT;
-        s->phase_ms = now;
-        s->slider_ms = 0u;
-        return VM_SHUTDOWN_POWER_UP;
-    case SLIDER_WAIT:
-        if (held) break;
-        if (slider) {
-            if (!s->slider_ms) s->slider_ms = now;
-            if (now - s->slider_ms >= 200u) s->phase = DRAG_BEGIN;
-        } else {
-            s->slider_ms = 0u;
-            if (now - s->phase_ms >= 8000u) s->phase = WAKE;
-        }
-        break;
-    case DRAG_BEGIN:
-        if (!slider) { s->phase = SLIDER_WAIT; s->slider_ms = 0u; break; }
-        s->drag_step = 0u;
-        s->phase = DRAGGING;
-        s->phase_ms = now;
-        return VM_SHUTDOWN_TOUCH_DOWN;
-    case DRAGGING:
-        if (now - s->phase_ms < 80u) break;
-        s->phase_ms = now;
-        if (++s->drag_step == 20u) s->phase = DRAG_RELEASE;
-        return VM_SHUTDOWN_TOUCH_MOVE;
-    case DRAG_RELEASE:
-        if (now - s->phase_ms < 100u) break;
-        s->phase = POWER_OFF_WAIT;
-        return VM_SHUTDOWN_TOUCH_UP;
-    case POWER_OFF_WAIT:
-        break;
+static void release_switch(vm_guest_shutdown_t *s) {
+    s5l8900_t *m = s->machine;
+    if (s->armed && m->pre_step_hook == power_event && m->pre_step_ctx == s) {
+        s5l8900_set_pre_step_hook(m, s->previous_hook, s->previous_context,
+            s->previous_hook ? s->previous_targets : NULL, s->previous_count);
+        m->pre_step_matches = s->previous_matches;
+        m->pre_step_handled = s->previous_handled;
     }
-    return VM_SHUTDOWN_NONE;
+    s->armed = false;
 }
 
-int vm_guest_shutdown_touch_x(const vm_guest_shutdown_t *s) {
-    /* Finish near the right edge. The flat Whited00r track is wider than
-     * the stock thumb's travel; stopping at x=275 can cancel its slide. */
-    return 55 + (int)s->drag_step * 13;
+void vm_guest_shutdown_detach(vm_guest_shutdown_t *s) {
+    release_switch(s);
+    if (s->previous_sleep && !s->machine->wfi_host_sleep)
+        s5l8900_set_wfi_host_pacing(s->machine, s->previous_sleep,
+                                    s->previous_sleep_context);
+    s->previous_sleep = NULL;
 }
 
-static bool red(const uint8_t *p) {
-    return p[2] > 110u && p[2] > (unsigned)p[1] + 45u &&
-           p[2] > (unsigned)p[0] + 45u;
+static bool arm_switch(vm_guest_shutdown_t *s) {
+    static const uint32_t targets[] = { CLOCK_RETURN, POWER_CALLBACK, SHUTDOWN_ENTRY };
+    s5l8900_t *m = s->machine;
+    if (!board_supported(m) || m->pre_step_target_count > S5L_PRE_STEP_TARGET_MAX)
+        return false;
+    s->init_proc = kernel_word(m, INIT_PROC);
+    if (!is_init(m, s->init_proc)) return false;
+    s->previous_hook = m->pre_step_hook;
+    s->previous_context = m->pre_step_ctx;
+    s->previous_count = m->pre_step_target_count;
+    memcpy(s->previous_targets, m->pre_step_target, sizeof s->previous_targets);
+    s->previous_matches = m->pre_step_matches;
+    s->previous_handled = m->pre_step_handled;
+    s->armed = s5l8900_set_pre_step_hook(m, power_event, s, targets,
+                                         sizeof targets / sizeof *targets);
+    return s->armed;
 }
-static bool gray(const uint8_t *p) {
-    unsigned low = p[0], high = p[0];
-    for (unsigned i = 1u; i < 3u; i++) {
-        if (p[i] < low) low = p[i];
-        if (p[i] > high) high = p[i];
+
+vm_shutdown_action_t vm_guest_shutdown_step(vm_guest_shutdown_t *s,
+                                            uint64_t now_ms) {
+    s5l8900_t *m = s->machine;
+    if (!m || !m->ram) s->state = VM_SHUTDOWN_UNAVAILABLE;
+    else if (s5l_pcf50635_in_standby(&m->pmu)) s->state = VM_SHUTDOWN_COMPLETE;
+    else if (s->armed && (m->pre_step_ctx != s || m->pre_step_hook != power_event))
+        s->state = VM_SHUTDOWN_UNAVAILABLE;
+    else if (now_ms < s->started_ms || now_ms - s->started_ms >= 30000u)
+        s->state = VM_SHUTDOWN_TIMEOUT;
+    else if (s->state == VM_SHUTDOWN_WAITING && !s->armed) {
+        /* Never signal PID 1 between its creation and its first exec.
+         * Waiting for userspace also keeps a suspended guest out of the
+         * handler until the retained-RAM wake path is complete. */
+        if (s5l_pcf50635_in_hibernation(&m->pmu)) {
+            if (!s->woke && s5l8900_hibernation_ready(m)) {
+                s->woke = true;
+                if (!s5l8900_wake_from_hibernation(m)) s->state = VM_SHUTDOWN_UNAVAILABLE;
+            }
+        } else if ((m->cpu.cpsr & ARM_CPSR_MODE_MASK) == ARM_MODE_USR &&
+                   !arm_switch(s)) s->state = VM_SHUTDOWN_UNAVAILABLE;
     }
-    return low > 100u && high - low < 25u;
-}
-
-static bool dark(const uint8_t *p) {
-    return p[0] <= 95u && p[1] <= 95u && p[2] <= 95u;
-}
-
-static bool flat_cancel(const uint8_t *p, unsigned stride) {
-    /* Whited00r can replace the Cancel button with centered blue text over a
-     * dimmed screen. Require ink in all three parts of the word and dark
-     * surroundings; an isolated blue icon or a blue toolbar is insufficient. */
-    unsigned ink[3] = {0u, 0u, 0u};
-    for (unsigned y = 424u; y <= 446u; y += 2u)
-        for (unsigned x = 120u; x <= 200u; x += 2u) {
-            const uint8_t *q = p + (size_t)y * stride + x * 4u;
-            if (q[0] > 110u && q[1] > 50u &&
-                q[0] > (unsigned)q[2] + 50u && q[0] > (unsigned)q[1] + 20u)
-                ink[(x - 120u) / 28u]++;
-        }
-    if (ink[0] < 6u || ink[1] < 6u || ink[2] < 6u) return false;
-    for (unsigned x = 35u; x <= 285u; x += 25u) {
-        if (x >= 110u && x <= 210u) continue;
-        if (!dark(p + (size_t)420u * stride + x * 4u) ||
-            !dark(p + (size_t)448u * stride + x * 4u)) return false;
+    /* As soon as launchd is notified, a service may spend its full exit
+     * timeout waiting for a timer. Use normal unpaced WFI for that wait
+     * too. The CPU still runs every instruction, and the board advances
+     * only to the next hardware event while the CPU is idle. */
+    if ((s->state == VM_SHUTDOWN_NOTIFIED || s->state == VM_SHUTDOWN_HALTING) &&
+        !s->previous_sleep && m->wfi_host_sleep) {
+        s->previous_sleep = m->wfi_host_sleep;
+        s->previous_sleep_context = m->wfi_host_sleep_ctx;
+        s5l8900_set_wfi_host_pacing(m, NULL, NULL);
     }
-    return true;
-}
-
-bool vm_guest_shutdown_power_slider(const uint8_t *p, size_t size,
-                                     unsigned w, unsigned h, unsigned stride) {
-    if (!p || w != 320u || h != 480u || stride < 1280u ||
-        (size_t)stride > size / h) return false;
-    unsigned red_count = 0u, red_samples = 0u;
-    /* Red thumb, excluding the white arrow through its middle. */
-    for (unsigned y = 48u; y <= 84u; y += 6u)
-        for (unsigned x = 28u; x <= 84u; x += 7u) {
-            red_samples++;
-            if (red(p + (size_t)y * stride + x * 4u)) red_count++;
-        }
-    if (red_count * 100u < red_samples * 55u) return false;
-    /* Cancel is a wide neutral button at the bottom, not the unlock thumb. */
-    bool neutral_cancel = true;
-    for (unsigned x = 35u; x <= 285u; x += 25u) {
-        if (!gray(p + (size_t)420u * stride + x * 4u) ||
-            !gray(p + (size_t)448u * stride + x * 4u)) neutral_cancel = false;
-    }
-    /* The stock track beside the red thumb is dark. Whited00r uses a flat
-     * red track instead: require its full height, inset black edges and the
-     * black gap underneath as well as the separate Cancel button above.
-     * A single red navigation-bar row must never trigger a swipe. */
-    bool stock_track = true, flat_track = true;
-    for (unsigned x = 105u; x <= 280u; x += 25u) {
-        const uint8_t *q = p + (size_t)48u * stride + x * 4u;
-        if (!dark(q)) stock_track = false;
-        if (!red(q) || !red(p + (size_t)84u * stride + x * 4u)) flat_track = false;
-    }
-    if (stock_track) return neutral_cancel;
-    if (!flat_track) return false;
-    for (unsigned y = 48u; y <= 84u; y += 12u)
-        if (!dark(p + (size_t)y * stride) ||
-            !dark(p + (size_t)y * stride + 319u * 4u)) return false;
-    for (unsigned x = 35u; x <= 285u; x += 25u)
-        if (!dark(p + (size_t)108u * stride + x * 4u)) return false;
-    return neutral_cancel || flat_cancel(p, stride);
+    if (s->state == VM_SHUTDOWN_HALTING) release_switch(s);
+    else if (s->state > VM_SHUTDOWN_HALTING) vm_guest_shutdown_detach(s);
+    return s->state;
 }

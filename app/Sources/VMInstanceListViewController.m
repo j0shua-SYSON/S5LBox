@@ -262,7 +262,7 @@ static NSString *const kAutomationMachinePrefix = @"s5lbox.machine.";
         };
         /* Machines owns no running engine: every exit waits for disk teardown.
          * Jailbreak explicitly discards saved CPU state and strictly validates
-         * the stopped disk. Do not boot it just to drive a guest Power slider. */
+         * the stopped disk. A machine that is already off can stay off. */
         [navigation pushViewController:install animated:YES];
 }
 

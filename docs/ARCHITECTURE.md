@@ -273,18 +273,31 @@ CNID, extents, dates, Finder metadata, and resource fork remain untouched. A
 separate marker records this migration because disk capacity and executable
 privileges are independent version axes.
 
-Fresh guest plans seed two period-compatible APT sources as exact root:root
-`0644` files: Saurik's flat archive in `saurik.list` and BigBoss's `stable main`
-distribution in the installer-owned `s5lbox-bigboss.list`. Both paths and byte
-strings participate in the plan digest. Older committed guests receive only the
-missing installer-owned BigBoss file through the same unpublished-clone and
-atomic-replacement machinery used by storage and Cydia-permission maintenance.
+Fresh stock jailbreaks configure four sources in guest Cydia. Saurik, iOS 3
+Party and InvoxiPlayGames use flat archives. BigBoss uses `stable main`.
+Each source has its own root-owned `0644` file in `/etc/apt/sources.list.d`.
+The installer uses the same list of paths and contents to build the disk and
+compute the plan digest. InvoxiPlayGames uses its regular archive and is
+added only on fresh installs. Existing guests keep their source selections.
+The guest uses HTTP for compatibility with its legacy APT client. Adding a
+source does not grant it trusted status or install any of its packages.
+When first boot resumes after an interruption, the installer checks for a
+nonempty package list for each enabled default before it skips the network.
+If any list is missing, it attempts one bounded refresh and can still build
+the cache from the available lists when a repository is offline.
+
+The host Packages browser keeps repository records for one guest boot.
+Opening it again reads the guest's installed packages over USB and reuses
+the source catalog. A cable reconnect preserves the catalog. Starting a
+new engine or rebooting the guest resets the automatic refresh. Manual
+refresh remains available, and adding a source fetches only its index.
+
+The BigBoss migration adds a missing `s5lbox-bigboss.list` to older guests.
+It edits a private disk clone and replaces the live disk atomically, just
+as the storage and Cydia permission repairs do.
 The migration explicitly creates or reuses the two APT parent directories,
 refuses a non-directory parent or unexpected existing file, and publishes an
-independent recovery marker. It never rewrites arbitrary user APT files. Both
-sources use HTTP because the pinned iPhone OS 3-era APT stack cannot negotiate
-the available modern HTTPS endpoints; host PPP/NAT remains the transport
-boundary.
+independent recovery marker. It never rewrites arbitrary user APT files.
 
 That APT build also hard-codes one `/etc/apt/trusted.gpg`; it does not scan the
 modern `trusted.gpg.d` directory. Rootfs plan identity version 5 therefore
@@ -297,6 +310,28 @@ The dynamic maintenance owner scan includes this journal before firmware opens
 the shared live image. Signature checks remain enabled; the separate one-shot
 guest helper removes only failed BigBoss index caches after publication.
 
+Shut down and Restart share a virtual power switch for the two supported 7E18
+kernels. The engine verifies the live kernel mappings and code fingerprints,
+waits for user mode and delivers a deferred request to signal PID 1. This
+lets launchd stop services before XNU syncs and unmounts the disk. The switch
+selects halt at the normal reboot call so the engine can observe PMU standby.
+It never synthesizes touches or waits for SpringBoard. An unknown kernel or a
+timeout leaves the machine open. Force Power Off requires a separate action.
+
+The compact ARM engine keeps executing unrelated code while the switch is
+armed. It hands the entire 1 KiB instruction window containing each target
+back to the interpreter, including on branches and window refills. From
+delivery of the shutdown signal through the kernel's final sync, an idle CPU
+advances to each device event without making the host thread sleep for the
+same interval. This preserves guest service deadlines. Interactive pacing
+is restored when the request ends.
+
+A fresh boot can be canceled while the disk is still untouched. The block
+adapter records the first attempted write, including a partial or failed one.
+Only a healthy, unwritten cold start is eligible. A restored checkpoint may
+already have dirty buffers, and maintenance always needs real power-off evidence.
+Canceling startup releases the disk without publishing a shutdown checkpoint.
+
 `OOCSHDWN.GO_STANDBY` is full guest power-off, not an ordinary suspend point.
 The quiesced CPU deliberately loops, so restoring its CPU/RAM and preserving the
 instruction timeline only reproduces a black powered-off machine. The retained-
@@ -308,6 +343,11 @@ two billion additional instructions (about 4.85 guest seconds). Forcing a stale
 host Power release also left PMU `INT2=0x01`, GPIO line 85 disabled, and the CLCD
 frame counter frozen. That experiment improved interrupt fidelity; it did not
 produce a defensible wake path.
+
+After PMU standby, automatic saves record the board and its disk sidecar with
+unpowered RAM encoded as ordinary zero pages. The same format and checksum
+checks apply to older full-RAM records. Running and hibernating sessions keep
+all RAM bytes, as do explicit full snapshots.
 
 Firmware restore therefore loads and validates the snapshot and external-media
 sidecar long enough to identify `GO_STANDBY`, then destroys the powered-off
