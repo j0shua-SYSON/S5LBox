@@ -7,9 +7,9 @@
 
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::fs::GuestPath;
-use crate::libc::errno::{set_errno, EACCES, EINVAL, ENOENT, EROFS};
+use crate::libc::errno::{set_errno, EACCES, EINVAL, ENOENT, ENOMEM, EROFS};
 use crate::libc::posix_io::{FileDescriptor, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
-use crate::mem::{ConstPtr, GuestISize, GuestUSize, MutPtr, PAGE_SIZE};
+use crate::mem::{ConstPtr, GuestISize, GuestUSize, MutPtr, MutVoidPtr, PAGE_SIZE};
 use crate::Environment;
 use std::time::Duration;
 
@@ -189,7 +189,42 @@ fn sysconf(_env: &mut Environment, name: i32) -> i32 {
     }
 }
 
+// Darwin emulates sbrk with one fixed, zero-filled VM allocation.
+// Non-positive increments just report the current break. The region
+// belongs to this guest for its lifetime and must never move on growth.
+const BREAK_CAPACITY: u32 = 4 * 1024 * 1024;
+
+pub(super) struct ProgramBreak {
+    base: MutVoidPtr,
+    used: u32,
+}
+
+fn sbrk(env: &mut Environment, increment: GuestISize) -> MutVoidPtr {
+    let step = increment.max(0) as u32;
+    let failure = MutVoidPtr::from_bits(u32::MAX);
+    if env.libc_state.program_break.is_none() {
+        if step > BREAK_CAPACITY {
+            set_errno(env, ENOMEM);
+            return failure;
+        }
+        let Some(base) = env.mem.try_alloc_in_heap(None, BREAK_CAPACITY) else {
+            set_errno(env, ENOMEM);
+            return failure;
+        };
+        env.libc_state.program_break = Some(ProgramBreak { base, used: 0 });
+    }
+    let region = env.libc_state.program_break.as_mut().unwrap();
+    if step > BREAK_CAPACITY - region.used {
+        set_errno(env, ENOMEM);
+        return failure;
+    }
+    let previous = region.base.to_bits() + region.used;
+    region.used += step;
+    MutVoidPtr::from_bits(previous)
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(sbrk(_)),
     export_c_func!(sleep(_)),
     export_c_func!(usleep(_)),
     export_c_func!(getpid()),

@@ -16,4 +16,20 @@ fn sched_yield(env: &mut Environment) -> i32 {
     0 // success
 }
 
-pub const FUNCTIONS: FunctionExports = &[export_c_func!(sched_yield())];
+// Darwin uses the same bounds for every policy, centered on the
+// default user priority. These values describe the guest scheduler.
+const DEFAULT_PRIORITY: i32 = 31;
+
+fn sched_get_priority_min(_env: &mut Environment, _policy: i32) -> i32 {
+    DEFAULT_PRIORITY - 16
+}
+
+fn sched_get_priority_max(_env: &mut Environment, _policy: i32) -> i32 {
+    DEFAULT_PRIORITY + 16
+}
+
+pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(sched_yield()),
+    export_c_func!(sched_get_priority_min(_)),
+    export_c_func!(sched_get_priority_max(_)),
+];

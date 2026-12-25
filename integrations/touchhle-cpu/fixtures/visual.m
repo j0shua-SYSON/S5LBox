@@ -623,8 +623,29 @@ extern int OSAtomicAdd32(int,volatile int *);
     OSSpinLockUnlock(&lock);
 }
 @end
-static unsigned spinlock_smoke(void) {
+extern int sched_get_priority_min(int);
+extern int sched_get_priority_max(int);
+extern void *sbrk(int);
+extern int *__error(void);
+static unsigned process_api_smoke(void) {
     unsigned failures=0;
+    for(int policy=1;policy<=4;policy++) {
+        failures += sched_get_priority_min(policy)!=15;
+        failures += sched_get_priority_max(policy)!=47;
+    }
+    unsigned char *base=sbrk(0);
+    if (base==(void *)-1 || !base) return failures+1;
+    failures += sbrk(33)!=base;
+    if (sbrk(0)!=base+33) return failures+1;
+    failures += base[0]!=0 || base[32]!=0;
+    base[32]=0xa5;
+    failures += sbrk(-1)!=base+33;
+    failures += sbrk(4*1024*1024)!=(void *)-1 || *__error()!=12;
+    failures += sbrk(17)!=base+33 || sbrk(0)!=base+50 || base[32]!=0xa5;
+    return failures;
+}
+static unsigned spinlock_smoke(void) {
+    unsigned failures=process_api_smoke();
     SpinProbe *p=[[SpinProbe alloc] init];
     failures+=!OSSpinLockTry(&p->lock) || OSSpinLockTry(&p->lock);
     NSThread *worker=[[NSThread alloc] initWithTarget:p selector:@selector(worker:) object:0];
