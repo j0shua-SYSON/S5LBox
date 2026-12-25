@@ -1044,6 +1044,7 @@ static unsigned ordinaryManagerDeallocations;
 extern id NSTemporaryDirectory(void);
 extern id const NSFilePosixPermissions;
 extern id const NSFileOwnerAccountName,NSFileOwnerAccountID,NSFileGroupOwnerAccountName,NSFileGroupOwnerAccountID;
+extern int chmod(const char *, unsigned short);
 static unsigned permissions_smoke(BOOL unavailable) {
     unsigned failures=0;
     NSFileManager *fm=[NSFileManager defaultManager];
@@ -1054,6 +1055,9 @@ static unsigned permissions_smoke(BOOL unavailable) {
     id later=[base stringByAppendingPathComponent:@"later"];
     [fm removeItemAtPath:leaf error:0]; [fm removeItemAtPath:child error:0];
     [fm removeItemAtPath:later error:0]; [fm removeItemAtPath:base error:0];
+    failures += chmod([child UTF8String],0700)!=-1 || *__error()!=2;
+    failures += chmod("",0700)!=-1 || *__error()!=2;
+    failures += chmod([child UTF8String],04777)!=-1 || *__error()!=22;
     id mode750=[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0750] forKey:NSFilePosixPermissions];
     id error=0;
     BOOL created=[fm createDirectoryAtPath:child withIntermediateDirectories:1 attributes:mode750 error:&error];
@@ -1070,6 +1074,9 @@ static unsigned permissions_smoke(BOOL unavailable) {
     failures += [[attrs objectForKey:NSFilePosixPermissions] unsignedLongValue]!=0750 || error!=0;
     attrs=[fm attributesOfItemAtPath:child error:&error];
     failures += [[attrs objectForKey:NSFilePosixPermissions] unsignedLongValue]!=0750;
+    failures += chmod([child UTF8String],0740)!=0;
+    attrs=[fm attributesOfItemAtPath:child error:&error];
+    failures += [[attrs objectForKey:NSFilePosixPermissions] unsignedLongValue]!=0740;
     id mode700=[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions];
     failures += ![fm setAttributes:mode700 ofItemAtPath:child error:&error] || error!=0;
     attrs=[fm attributesOfItemAtPath:child error:&error];

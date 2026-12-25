@@ -59,6 +59,33 @@ pub struct stat {
 }
 unsafe impl SafeRead for stat {}
 
+// Resolve the path through the guest filesystem, just as NSFileManager does.
+fn chmod(env: &mut Environment, path: ConstPtr<u8>, mode: mode_t) -> i32 {
+    if path.is_null() {
+        set_errno(env, EINVAL);
+        return -1;
+    }
+    let Ok(name) = env.mem.cstr_at_utf8(path) else {
+        set_errno(env, EINVAL);
+        return -1;
+    };
+    if name.is_empty() {
+        set_errno(env, crate::libc::errno::ENOENT);
+        return -1;
+    }
+    if mode & 0o7000 != 0 {
+        set_errno(env, EINVAL);
+        return -1;
+    }
+    match env.fs.set_permissions(GuestPath::new(name), u32::from(mode & 0o777)) {
+        Ok(()) => 0,
+        Err(error) => {
+            set_errno(env, super::fs_errno(error));
+            -1
+        }
+    }
+}
+
 fn mkdir(env: &mut Environment, path: ConstPtr<u8>, mode: mode_t) -> i32 {
     set_errno(env, 0);
     let Ok(path_str) = env.mem.cstr_at_utf8(path) else {
@@ -173,6 +200,7 @@ fn lstat(env: &mut Environment, path: ConstPtr<u8>, buf: MutPtr<stat>) -> i32 {
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(mkdir(_, _)),
+    export_c_func!(chmod(_, _)),
     export_c_func!(fstat(_, _)),
     export_c_func!(stat(_, _)),
     export_c_func!(lstat(_, _)),
