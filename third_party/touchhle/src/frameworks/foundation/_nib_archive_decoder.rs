@@ -29,6 +29,43 @@ struct NIBArchiveDecoderHostObject {
 }
 impl HostObject for NIBArchiveDecoderHostObject {}
 
+// A NIB can store a numeric value more compactly than the type requested
+// by the view. In particular a float-valued progress or font key can be
+// encoded as an integer or a double.
+fn number(value: &ValueVariant) -> f64 {
+    match value {
+        ValueVariant::Int8(i) => f64::from(*i),
+        ValueVariant::Int16(i) => f64::from(*i),
+        ValueVariant::Int32(i) => f64::from(*i),
+        ValueVariant::Int64(i) => *i as f64,
+        ValueVariant::Bool(b) => f64::from(u8::from(*b)),
+        ValueVariant::Float(f) => f64::from(*f),
+        ValueVariant::Double(d) => *d,
+        _ => 0.0,
+    }
+}
+
+fn decode_number(env: &mut Environment, coder: id, key: id) -> f64 {
+    get_value_to_decode_for_key(env, coder, key).map_or(0.0, |val| number(val.value()))
+}
+
+fn geometry<const N: usize>(env: &mut Environment, coder: id, key: id) -> [f32; N] {
+    let Some(ValueVariant::Data(data)) =
+        get_value_to_decode_for_key(env, coder, key).map(Value::value)
+    else {
+        return [0.0; N];
+    };
+    match data.first() {
+        Some(6) if data.len() == 1 + 4 * N => std::array::from_fn(|i| {
+            f32::from_le_bytes(data[1 + 4 * i..5 + 4 * i].try_into().unwrap())
+        }),
+        Some(7) if data.len() == 1 + 8 * N => std::array::from_fn(|i| {
+            f64::from_le_bytes(data[1 + 8 * i..9 + 8 * i].try_into().unwrap()) as f32
+        }),
+        _ => [0.0; N],
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -113,42 +150,27 @@ pub const CLASSES: ClassExports = objc_classes! {
 // They are all from the NSCoder abstract class and they return default values
 // if the key is unknown.
 
-- (bool)decodeBoolForKey:(id)key { // NSString *
-    get_value_to_decode_for_key(env, this, key).is_some_and(|value| {
-        let &ValueVariant::Bool(b) = value.value() else {
-            unreachable!()
-        };
-        b
-    })
+- (bool)decodeBoolForKey:(id)key {
+    decode_number(env, this, key) != 0.0
 }
-
-- (f32)decodeFloatForKey:(id)key { // NSString *
-    // TODO: Check bounds, raise NSRangeException if it doesn't fit
-    get_value_to_decode_for_key(env, this, key).map_or(
-        0.0,
-        |value| {
-            let &ValueVariant::Float(f) = value.value() else {
-                unreachable!()
-            };
-            f
-        }
-    )
+- (f32)decodeFloatForKey:(id)key {
+    decode_number(env, this, key) as f32
 }
-
-- (NSInteger)decodeIntegerForKey:(id)key { // NSString *
-    // TODO: Check bounds, raise NSRangeException if it doesn't fit
-    get_value_to_decode_for_key(env, this, key).map_or(
-        0,
-        |value| {
-            match value.value() {
-                ValueVariant::Int8(i) => (*i).into(),
-                ValueVariant::Int16(i) => (*i).into(),
-                ValueVariant::Int32(i) => *i,
-                ValueVariant::Int64(i) => (*i).try_into().unwrap(),
-                _ => unreachable!() // Not sure what should happen here?
-            }
-        }
-    )
+- (f64)decodeDoubleForKey:(id)key {
+    decode_number(env, this, key)
+}
+- (NSInteger)decodeIntegerForKey:(id)key {
+    decode_number(env, this, key) as NSInteger
+}
+- (i32)decodeInt32ForKey:(id)key {
+    decode_number(env, this, key) as i32
+}
+- (i64)decodeInt64ForKey:(id)key {
+    match get_value_to_decode_for_key(env, this, key).map(Value::value) {
+        Some(ValueVariant::Int64(n)) => *n,
+        Some(value) => number(value) as i64,
+        None => 0,
+    }
 }
 - (i32)decodeIntForKey:(id)key { // NSString *
     msg![env; this decodeIntegerForKey:key]
@@ -160,7 +182,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         return nil;
     };
     let &ValueVariant::ObjectRef(idx) = val.value() else {
-        unreachable!()
+        return nil;
     };
 
     let object = unarchive_obj(env, this, idx);
@@ -176,28 +198,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 // These come from a category in UIKit's UIGeometry.h
-- (CGPoint)decodeCGPointForKey:(id)key { // NSString*
-    let val = get_value_to_decode_for_key(env, this, key).unwrap();
-    let ValueVariant::Data(data) = val.value() else {
-        unreachable!()
-    };
-    assert_eq!(6, data[0]);
-    let x = f32::from_le_bytes(data[1..5].try_into().unwrap());
-    let y = f32::from_le_bytes(data[5..9].try_into().unwrap());
-    log_dbg!("decoded CGPoint {} {}", x, y);
+- (CGPoint)decodeCGPointForKey:(id)key {
+    let [x, y] = geometry(env, this, key);
     CGPoint { x, y }
 }
-- (CGRect)decodeCGRectForKey:(id)key { // NSString*
-    let val = get_value_to_decode_for_key(env, this, key).unwrap();
-    let ValueVariant::Data(data) = val.value() else {
-        unreachable!()
-    };
-    assert_eq!(6, data[0]);
-    let x = f32::from_le_bytes(data[1..5].try_into().unwrap());
-    let y = f32::from_le_bytes(data[5..9].try_into().unwrap());
-    let width = f32::from_le_bytes(data[9..13].try_into().unwrap());
-    let height = f32::from_le_bytes(data[13..17].try_into().unwrap());
-    log_dbg!("decoded CGRect {} {} {} {}", x, y, width, height);
+- (CGSize)decodeCGSizeForKey:(id)key {
+    let [width, height] = geometry(env, this, key);
+    CGSize { width, height }
+}
+- (CGRect)decodeCGRectForKey:(id)key {
+    let [x, y, width, height] = geometry(env, this, key);
     CGRect {
         origin: CGPoint { x, y },
         size: CGSize { width, height },
@@ -379,5 +389,18 @@ pub fn decode_current_number(env: &mut Environment, unarchiver: id) -> id {
             msg![env; num initWithInteger:int]
         }
         _ => unimplemented!("decode_current_number: {key}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn handles_compact_and_double_ui_values() {
+        assert_eq!(number(&ValueVariant::Double(0.625)) as f32, 0.625);
+        assert_eq!(number(&ValueVariant::Float(-1.25)), -1.25);
+        assert_eq!(number(&ValueVariant::Int8(7)), 7.0);
+        assert_eq!(number(&ValueVariant::Bool(true)), 1.0);
+        assert_eq!(number(&ValueVariant::Nil), 0.0);
     }
 }

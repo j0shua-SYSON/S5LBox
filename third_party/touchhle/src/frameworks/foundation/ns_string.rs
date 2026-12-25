@@ -1130,6 +1130,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)stringByAppendingPathComponent:(id)component { // NSString*
     // TODO: avoid copying
+    if component == nil { return nil; }
     let base_str = to_rust_string(env, this);
     let component_str = to_rust_string(env, component);
     let res = path_algorithms::string_by_appending_path_component(&base_str, &component_str);

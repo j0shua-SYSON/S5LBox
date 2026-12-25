@@ -1195,6 +1195,10 @@ extern id const kCAAnimationLinear,kCAAnimationDiscrete;
 - (id)encodedData;
 @end
 @interface NSKeyedUnarchiver : NSObject
++ (void)setClass:(Class)value forClassName:(id)name;
++ (Class)classForClassName:(id)name;
+- (void)setClass:(Class)value forClassName:(id)name;
+- (Class)classForClassName:(id)name;
 + (id)unarchiveObjectWithData:(id)data;
 - (id)initForReadingWithData:(id)data;
 - (BOOL)allowsKeyedCoding;
@@ -1243,6 +1247,8 @@ static unsigned archiveNodesReleased;
     [super dealloc];
 }
 @end
+@interface ArchiveSubstitute : ArchiveNode @end
+@implementation ArchiveSubstitute @end
 static unsigned archive_smoke(void) {
     unsigned failures=0;
     NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
@@ -1302,6 +1308,22 @@ static unsigned archive_smoke(void) {
     [reader setDelegate:0]; [finish release];
     [reader release]; [data release];
     id rootData=[NSKeyedArchiver archivedDataWithRootObject:parent];
+    NSAutoreleasePool *substitutionPool=[[NSAutoreleasePool alloc] init];
+    unsigned beforeSubstitution=archiveNodesReleased;
+    [NSKeyedUnarchiver setClass:[ArchiveSubstitute class] forClassName:@"ArchiveNode"];
+    failures += [NSKeyedUnarchiver classForClassName:@"ArchiveNode"]!=[ArchiveSubstitute class];
+    id remapped=[NSKeyedUnarchiver unarchiveObjectWithData:rootData];
+    failures += [remapped class]!=[ArchiveSubstitute class];
+    reader=[[NSKeyedUnarchiver alloc] initForReadingWithData:rootData];
+    [reader setClass:[ArchiveNode class] forClassName:@"ArchiveNode"];
+    failures += [reader classForClassName:@"ArchiveNode"]!=[ArchiveNode class];
+    failures += [[reader decodeObjectForKey:@"root"] class]!=[ArchiveNode class];
+    [reader finishDecoding]; [reader release];
+    [NSKeyedUnarchiver setClass:0 forClassName:@"ArchiveNode"];
+    failures += [NSKeyedUnarchiver classForClassName:@"ArchiveNode"]!=0;
+    [substitutionPool release];
+    // Two more decodes of the same graph. Each owns a parent and one child.
+    failures += archiveNodesReleased!=beforeSubstitution+4;
     reader=[[NSKeyedUnarchiver alloc] initForReadingWithData:rootData];
     finish=[[ArchiveFinishProbe alloc] init]; finish->clearDelegate=1;
     [reader setDelegate:finish]; [reader finishDecoding]; [reader finishDecoding];
@@ -1393,7 +1415,7 @@ static unsigned archive_smoke(void) {
     failures += ![copy->keyed isEqualToString:@"parent-keyed"];
     failures += ![rootCopy->keyed isEqualToString:@"parent-keyed"];
     [copy release]; [rootCopy release];
-    failures += archiveNodesReleased!=6;
+    failures += archiveNodesReleased!=10;
     printf("S5LBOX-HLE-ARCHIVE %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }

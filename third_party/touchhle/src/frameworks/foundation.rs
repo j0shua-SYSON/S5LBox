@@ -149,6 +149,7 @@ pub struct State {
     number_formatter_behavior: NSUInteger,
     ns_bundle: ns_bundle::State,
     ns_file_manager: ns_file_manager::State,
+    unarchive_classes: ns_keyed_unarchiver::Mappings,
     ns_locale: ns_locale::State,
     ns_notification_center: ns_notification_center::State,
     ns_null: ns_null::State,

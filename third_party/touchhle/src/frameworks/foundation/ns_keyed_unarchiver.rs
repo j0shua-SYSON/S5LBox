@@ -20,8 +20,8 @@ use crate::frameworks::uikit::ui_geometry::{
 };
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr};
 use crate::objc::{
-    autorelease, id, msg, msg_class, msg_send, nil, objc_classes, release, retain, ClassExports,
-    HostObject, NSZonePtr,
+    autorelease, id, msg, msg_class, msg_send, nil, objc_classes, release, retain, Class,
+    ClassExports, HostObject, NSZonePtr,
 };
 use crate::Environment;
 use plist::{Dictionary, Uid, Value};
@@ -34,7 +34,18 @@ pub const CONSTANTS: ConstantExports = &[(
     HostConstant::NSString(NSKeyedArchiveRootObjectKey),
 )];
 
+pub(super) type Mappings = std::collections::HashMap<String, Class>;
+
+fn register(mappings: &mut Mappings, name: String, class: Class) {
+    if class == nil {
+        mappings.remove(&name);
+    } else {
+        mappings.insert(name, class);
+    }
+}
+
 struct NSKeyedUnarchiverHostObject {
+    mappings: Mappings,
     plist: Dictionary,
     current_key: Option<Uid>,
     sequential_key: u64,
@@ -58,6 +69,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)allocWithZone:(NSZonePtr)_zone { // struct _NSZone*
     let unarchiver = Box::new(NSKeyedUnarchiverHostObject {
+        mappings: Mappings::new(),
         plist: Dictionary::new(),
         current_key: None,
         sequential_key: 0,
@@ -67,6 +79,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         temporary_buffers: Vec::new(),
     });
     env.objc.alloc_object(this, unarchiver, &mut env.mem)
+}
+
++ (())setClass:(Class)class forClassName:(id)name {
+    let name = to_rust_string(env, name).into_owned();
+    register(&mut env.framework_state.foundation.unarchive_classes, name, class);
+}
++ (Class)classForClassName:(id)name {
+    let name = to_rust_string(env, name);
+    env.framework_state.foundation.unarchive_classes.get(name.as_ref()).copied().unwrap_or(nil)
 }
 
 + (id)unarchiveObjectWithFile:(id)path { // NSString *
@@ -86,6 +107,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; new finishDecoding];
     release(env, new);
     autorelease(env, result)
+}
+
+- (())setClass:(Class)class forClassName:(id)name {
+    let name = to_rust_string(env, name).into_owned();
+    register(&mut borrow_host_obj(env, this).mappings, name, class);
+}
+- (Class)classForClassName:(id)name {
+    let name = to_rust_string(env, name);
+    borrow_host_obj(env, this).mappings.get(name.as_ref()).copied().unwrap_or(nil)
 }
 
 // TODO: other init methods.
@@ -362,8 +392,17 @@ fn unarchive_key(env: &mut Environment, unarchiver: id, key: Uid) -> id {
                     // get_known_class needs &mut ObjC, so we can't call it
                     // while holding a reference to the class name, since it
                     // is ultimately owned by ObjC via the host object
+                    let local = host_obj.mappings.get(class_name).copied();
                     let class_name = class_name.to_string();
-                    env.objc.get_known_class(&class_name, &mut env.mem)
+                    local
+                        .or_else(|| {
+                            env.framework_state
+                                .foundation
+                                .unarchive_classes
+                                .get(&class_name)
+                                .copied()
+                        })
+                        .unwrap_or_else(|| env.objc.get_known_class(&class_name, &mut env.mem))
                 };
                 let host_obj = borrow_host_obj(env, unarchiver); // reborrow
 
