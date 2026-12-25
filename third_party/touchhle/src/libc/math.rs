@@ -5,7 +5,7 @@
  */
 //! `math.h`
 
-use crate::dyld::{export_c_func, FunctionExports};
+use crate::dyld::{export_c_func, export_c_func_aliased, FunctionExports};
 use crate::libc::errno::set_errno;
 use crate::mem::{ConstPtr, MutPtr};
 use crate::Environment;
@@ -36,9 +36,6 @@ fn fabs(_env: &mut Environment, arg: f64) -> f64 {
 }
 
 // Trigonometric functions
-
-// TODO: These should also have `long double` variants, which can probably just
-// alias the `double` ones.
 
 fn sin(env: &mut Environment, arg: f64) -> f64 {
     // TODO: handle errno properly
@@ -540,6 +537,14 @@ fn nanf(_env: &mut Environment, _tag: ConstPtr<u8>) -> f32 {
     f32::NAN
 }
 
+fn remainder(_env: &mut Environment, x: f64, y: f64) -> f64 {
+    libm::remainder(x, y)
+}
+
+fn tgamma(_env: &mut Environment, x: f64) -> f64 {
+    libm::tgamma(x)
+}
+
 fn hypot(_env: &mut Environment, arg1: f64, arg2: f64) -> f64 {
     // Squaring first overflows/underflows even for representable results.
     arg1.hypot(arg2)
@@ -665,11 +670,55 @@ pub const FUNCTIONS: FunctionExports = &[
     // Other
     export_c_func!(nan(_)),
     export_c_func!(nanf(_)),
+    export_c_func!(remainder(_, _)),
+    export_c_func!(tgamma(_)),
     export_c_func!(hypot(_, _)),
     export_c_func!(hypotf(_, _)),
     export_c_func!(__fpclassifyf(_)),
     export_c_func!(__fpclassify(_)),
     // On ARM Darwin, long double has the same representation and ABI as double.
+    export_c_func_aliased!("fabsl", fabs(_)),
+    export_c_func_aliased!("sinl", sin(_)),
+    export_c_func_aliased!("cosl", cos(_)),
+    export_c_func_aliased!("tanl", tan(_)),
+    export_c_func_aliased!("asinl", asin(_)),
+    export_c_func_aliased!("acosl", acos(_)),
+    export_c_func_aliased!("atanl", atan(_)),
+    export_c_func_aliased!("atan2l", atan2(_, _)),
+    export_c_func_aliased!("sinhl", sinh(_)),
+    export_c_func_aliased!("coshl", cosh(_)),
+    export_c_func_aliased!("tanhl", tanh(_)),
+    export_c_func_aliased!("asinhl", asinh(_)),
+    export_c_func_aliased!("acoshl", acosh(_)),
+    export_c_func_aliased!("atanhl", atanh(_)),
+    export_c_func_aliased!("logl", log(_)),
+    export_c_func_aliased!("log1pl", log1p(_)),
+    export_c_func_aliased!("log2l", log2(_)),
+    export_c_func_aliased!("log10l", log10(_)),
+    export_c_func_aliased!("expl", exp(_)),
+    export_c_func_aliased!("expm1l", expm1(_)),
+    export_c_func_aliased!("exp2l", exp2(_)),
+    export_c_func_aliased!("ldexpl", ldexp(_, _)),
+    export_c_func_aliased!("frexpl", frexp(_, _)),
+    export_c_func_aliased!("powl", pow(_, _)),
+    export_c_func_aliased!("sqrtl", sqrt(_)),
+    export_c_func_aliased!("ceill", ceil(_)),
+    export_c_func_aliased!("floorl", floor(_)),
+    export_c_func_aliased!("roundl", round(_)),
+    export_c_func_aliased!("lroundl", lround(_)),
+    export_c_func_aliased!("llroundl", llround(_)),
+    export_c_func_aliased!("truncl", trunc(_)),
+    export_c_func_aliased!("modfl", modf(_, _)),
+    export_c_func_aliased!("nearbyintl", nearbyint(_)),
+    export_c_func_aliased!("rintl", rint(_)),
+    export_c_func_aliased!("lrintl", lrint(_)),
+    export_c_func_aliased!("llrintl", llrint(_)),
+    export_c_func_aliased!("fmodl", fmod(_, _)),
+    export_c_func_aliased!("remainderl", remainder(_, _)),
+    export_c_func_aliased!("fminl", fmin(_, _)),
+    export_c_func_aliased!("fmaxl", fmax(_, _)),
+    export_c_func_aliased!("hypotl", hypot(_, _)),
+    export_c_func_aliased!("tgammal", tgamma(_)),
     (
         "___fpclassifyl",
         &(__fpclassify as fn(&mut Environment, _) -> _),

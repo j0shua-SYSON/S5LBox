@@ -1120,6 +1120,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 + (BOOL)areAnimationsEnabled;
 + (void)setAnimationsEnabled:(BOOL)enabled;
 + (void)beginAnimations:(id)name context:(void *)context;
++ (void)setAnimationBeginsFromCurrentState:(BOOL)enabled;
 + (void)setAnimationTransition:(int)transition forView:(id)view cache:(BOOL)cache;
 + (void)commitAnimations;
 - (void)setBounds:(CGRect)bounds;
@@ -2080,6 +2081,8 @@ static unsigned text_shadow_smoke(void) {
 - (CGSize)size;
 - (float)scale;
 - (void)drawAtPoint:(CGPoint)point;
+- (void)drawInRect:(CGRect)rect blendMode:(int)mode alpha:(float)alpha;
+- (void)drawAtPoint:(CGPoint)point blendMode:(int)mode alpha:(float)alpha;
 @end
 extern NSData *UIImagePNGRepresentation(id image);
 @interface UIImageView : UIView
@@ -2618,6 +2621,16 @@ static unsigned tab_smoke(void) {
     failures += [bar isHidden];
     [detail release];
 
+    UIView *moving=[[UIView alloc] initWithFrame:(CGRect){{0,0},{10,10}}];
+    [UIView beginAnimations:@"first" context:0];
+    [moving setFrame:(CGRect){{5,5},{20,20}}];
+    [UIView commitAnimations];
+    [UIView beginAnimations:@"second" context:0];
+    [UIView setAnimationBeginsFromCurrentState:1];
+    [moving setFrame:(CGRect){{10,10},{30,30}}];
+    [UIView commitAnimations];
+    failures += [moving frame].origin.x!=10 || [moving frame].size.width!=30;
+    [[moving layer] removeAllAnimations]; [moving release];
     [UIView beginAnimations:@"turn" context:0];
     [UIView setAnimationTransition:1 forView:view cache:1];
     [UIView commitAnimations];
@@ -3180,6 +3193,9 @@ static volatile unsigned workerStarted,workerCancelled;
 - (void)setStatusBarHidden:(BOOL)hidden;
 - (BOOL)isIdleTimerDisabled;
 - (void)setIdleTimerDisabled:(BOOL)disabled;
+- (double)statusBarOrientationAnimationDuration;
+- (BOOL)isNetworkActivityIndicatorVisible;
+- (void)setNetworkActivityIndicatorVisible:(BOOL)visible;
 @end
 extern int UIApplicationMain(int argc,char **argv,id principal,id delegate);
 @interface TransitionProbeDelegate : NSObject {
@@ -5230,10 +5246,19 @@ static unsigned keyframe_smoke(void) {
     return failures;
 }
 
+extern long double floorl(long double);
+extern long double hypotl(long double,long double);
+extern long double remainderl(long double,long double);
+extern long double tgammal(long double);
 static unsigned rounding_smoke(void) {
     unsigned failures=0;
     int saved=fegetround();
     // Call the imported functions even when Clang can fold the operands.
+    long double (*volatile down)(long double)=floorl;
+    long double (*volatile triangle)(long double,long double)=hypotl;
+    long double (*volatile rem)(long double,long double)=remainderl;
+    long double (*volatile gammaValue)(long double)=tgammal;
+    failures += down(-1.25L)!=-2 || triangle(3,4)!=5 || rem(7,2)!=-1 || gammaValue(5)!=24;
     double (*volatile rounded)(double)=nearbyint;
     float (*volatile roundedFloat)(float)=nearbyintf;
     long long (*volatile wide)(double)=llrint;
@@ -5389,6 +5414,14 @@ static unsigned image_context_smoke(void) {
     [blue setFill];
     CGContextFillRect(outer,bottom);
     UIImage *pair=UIGraphicsGetImageFromCurrentImageContext();
+    ForwardingProbe *forwarder=[[ForwardingProbe alloc] init];
+    forwarder->destination=(InvocationProbe *)pair;
+    NSMethodSignature *imageSig=[pair methodSignatureForSelector:@selector(CGImage)];
+    failures+=!imageSig || [imageSig methodReturnLength]!=4 || [imageSig frameLength]!=8;
+    void *forwardedImage=[(UIImage *)forwarder CGImage];
+    failures+=forwardedImage!=[pair CGImage] || forwarder->forwards!=1;
+    failures+=[(UIImage *)forwarder scale]!=1 || forwarder->forwards!=2;
+    [forwarder release];
     failures += !pair || !first || [pair scale]!=1;
     UIImageView *animation=[[UIImageView alloc] initWithImage:pair];
     [animation setAnimationImages:[NSArray arrayWithObjects:first,pair,0]];
@@ -5412,6 +5445,20 @@ static unsigned image_context_smoke(void) {
     UIGraphicsEndImageContext();
     failures += UIGraphicsGetCurrentContext()!=outer;
 
+    UIGraphicsBeginImageContext((CGSize){3,2});
+    [pair drawInRect:(CGRect){{0,0},{1,2}} blendMode:17 alpha:0.5f];
+    [pair drawAtPoint:(CGPoint){1,0} blendMode:0 alpha:0.25f];
+    [pair drawAtPoint:(CGPoint){2,0}];
+    UIImage *blended=UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    failures += !blended;
+    if (blended) {
+        NSData *data=CGDataProviderCopyData(CGImageGetDataProvider([blended CGImage]));
+        const unsigned char *p=[data bytes];
+        failures += [data length]!=24 || p[3]<127 || p[3]>128 || p[7]<63 || p[7]>64 ||
+                    p[11]!=255 || p[15]!=p[3] || p[19]!=p[7] || p[23]!=255 || p[8]!=255 || p[22]!=255;
+        [data release];
+    }
     UIGraphicsBeginImageContextWithOptions((CGSize){1,2},0,2);
     void *inner=UIGraphicsGetCurrentContext();
     failures += !inner || inner==outer;
@@ -5463,8 +5510,95 @@ static unsigned image_context_smoke(void) {
 extern void *CGImageMaskCreate(unsigned,unsigned,unsigned,unsigned,unsigned,void *,const float *,BOOL);
 extern void *CGImageCreateWithMask(void *,void *);
 extern BOOL CGImageIsMask(void *);
+extern unsigned CGLayerGetTypeID(void);
+extern unsigned CGImageGetTypeID(void);
+extern unsigned CGFunctionGetTypeID(void);
+extern unsigned CGShadingGetTypeID(void);
+extern void *CGLayerCreateWithContext(void *, CGSize, void *);
+extern void *CGLayerGetContext(void *);
+extern CGSize CGLayerGetSize(void *);
+extern void *CGLayerRetain(void *);
+extern void CGLayerRelease(void *);
+extern void CGContextDrawLayerInRect(void *,CGRect,void *);
+extern void CGContextDrawLayerAtPoint(void *,CGPoint,void *);
+typedef struct {
+    unsigned version;
+    void (*evaluate)(void *, const float *, float *);
+    void (*releaseInfo)(void *);
+} FunctionCallbacks;
+extern void *CGFunctionCreate(void *,unsigned,const float *,unsigned,const float *,const FunctionCallbacks *);
+extern void CGFunctionRelease(void *);
+extern void *CGShadingCreateAxial(void *,CGPoint,CGPoint,void *,BOOL,BOOL);
+extern void CGShadingRelease(void *);
+extern void CGContextDrawShading(void *,void *);
+static void shade_color(void *info, const float *in, float *out) {
+    ++((unsigned *)info)[0];
+    out[0]=*in; out[1]=0; out[2]=1-*in; out[3]=1;
+}
+static void shade_release(void *info) { ++((unsigned *)info)[1]; }
+static unsigned shading_smoke(void) {
+    unsigned state[2]={0}, failures=0;
+    FunctionCallbacks callbacks={0,shade_color,shade_release};
+    const float range[]={0,0.5f,0,1,0,1,0,1};
+    unsigned char pixels[16]={0};
+    void *rgb=CGColorSpaceCreateDeviceRGB();
+    void *dst=CGBitmapContextCreate(pixels,4,1,8,16,rgb,1);
+    void *fn=CGFunctionCreate(state,1,0,4,range,&callbacks);
+    void *sh=CGShadingCreateAxial(rgb,(CGPoint){1,0},(CGPoint){3,0},fn,0,1);
+    failures+=!fn || CFGetTypeID((id)fn)!=CGFunctionGetTypeID();
+    failures+=!sh || CFGetTypeID((id)sh)!=CGShadingGetTypeID();
+    CGColorSpaceRelease(rgb);
+    CGFunctionRelease(fn);
+    failures+=!dst || !fn || !sh || state[1]!=0;
+    CGContextDrawShading(dst,sh);
+    failures+=state[0]==0 || state[1]!=0 || pixels[3]!=0 || pixels[7]!=255;
+    failures+=pixels[4]<62 || pixels[4]>65 || pixels[6]<190 || pixels[6]>193;
+    failures+=pixels[8]<126 || pixels[8]>129 || pixels[14]!=0 || pixels[15]!=255;
+    CGShadingRelease(sh);
+    CGContextRelease(dst);
+    failures+=state[1]!=1;
+    printf("S5LBOX-HLE-SHADING %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
+static unsigned layer_bitmap_smoke(void) {
+    unsigned char pixels[16]={0};
+    unsigned failures=0;
+    void *space=CGColorSpaceCreateDeviceRGB();
+    void *dst=CGBitmapContextCreate(pixels,2,2,8,8,space,1);
+    CGColorSpaceRelease(space);
+    if (!dst) return 1;
+    failures+=CGLayerCreateWithContext(dst,(CGSize){0,1},0)!=0;
+    void *layer=CGLayerCreateWithContext(dst,(CGSize){1,1},0);
+    if (!layer) { CGContextRelease(dst); return failures+1; }
+    CGSize size=CGLayerGetSize(layer);
+    failures+=CFGetTypeID((id)layer)!=CGLayerGetTypeID() || CGLayerGetTypeID()==CGImageGetTypeID();
+    void *snapshot=CGBitmapContextCreateImage(dst);
+    failures+=!snapshot || CFGetTypeID((id)snapshot)!=CGImageGetTypeID();
+    CGImageRelease(snapshot);
+    failures+=size.width!=1 || size.height!=1 || CGLayerRetain(layer)!=layer;
+    CGLayerRelease(layer);
+    void *drawing=CGLayerGetContext(layer);
+    failures+=!drawing || drawing==dst || CGLayerGetContext(layer)!=drawing;
+    CGContextSetRGBFillColor(drawing,1,0,0,1);
+    CGContextFillRect(drawing,(CGRect){{0,0},{1,1}});
+    CGContextDrawLayerInRect(dst,(CGRect){{0,0},{2,2}},layer);
+    for (int i=0;i<4;i++) failures+=pixels[4*i]!=255 || pixels[4*i+3]!=255;
+    CGContextSetRGBFillColor(drawing,0,1,0,1);
+    CGContextFillRect(drawing,(CGRect){{0,0},{1,1}});
+    CGContextDrawLayerAtPoint(dst,(CGPoint){1,0},layer);
+    unsigned green=0,red=0;
+    for (int i=0;i<4;i++) {
+        green+=pixels[4*i+1]==255;
+        red+=pixels[4*i]==255;
+    }
+    failures+=green!=1 || red!=3;
+    CGLayerRelease(layer); CGContextRelease(dst);
+    printf("S5LBOX-HLE-LAYER %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned bitmap_format_smoke(void) {
     unsigned failures=0;
+    failures+=layer_bitmap_smoke()+shading_smoke();
     // BGRA pixels with four bytes of row padding. Snapshots are independent
     // of later writes to the caller-owned buffer.
     unsigned char pixels[16]={20,10,5,64, 1,2,3,4, 35,25,15,255, 5,6,7,8};
@@ -5699,10 +5833,13 @@ static unsigned offset_smoke(void) {
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [defaults removeObjectForKey:@"OffsetTest"];
     [center addObserver:probe selector:@selector(changed:) name:NSUserDefaultsDidChangeNotification object:defaults];
+    NSMutableArray *pending=[NSMutableArray arrayWithObject:@"pending"];
+    [center addObserver:pending selector:@selector(removeAllObjects) name:NSUserDefaultsDidChangeNotification object:defaults];
     [defaults setInteger:7 forKey:@"OffsetTest"];
     [defaults removeObjectForKey:@"OffsetTest"];
     [center removeObserver:probe];
-    failures += probe->changes!=2;
+    [center removeObserver:pending];
+    failures += probe->changes!=2 || [pending count]!=0;
     NSMutableString *value=[@"one" mutableCopy];
     [defaults setObject:value forKey:@"SyncTest"];
     failures += ![defaults synchronize] || ![defaults synchronize];
@@ -6365,6 +6502,13 @@ int main(int argc,char **argv) {
     }
     if (argc>1 && !strcmp(argv[1],"--foundation-compat-smoke")) {
         unsigned failures=foundation_compat_smoke();
+        UIApplication *application=[[UIApplication alloc] init];
+        failures+=[application isNetworkActivityIndicatorVisible];
+        failures+=[application statusBarOrientationAnimationDuration]<=0;
+        [application setNetworkActivityIndicatorVisible:1];
+        failures+=![[UIApplication sharedApplication] isNetworkActivityIndicatorVisible];
+        [application setNetworkActivityIndicatorVisible:0];
+        failures+=[application isNetworkActivityIndicatorVisible];
         printf("S5LBOX-HLE-FOUNDATION-COMPAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
         return failures?1:0;
     }

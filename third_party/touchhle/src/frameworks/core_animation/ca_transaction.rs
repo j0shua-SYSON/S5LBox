@@ -95,6 +95,7 @@ impl ThreadLocalState {
 
 pub struct Transaction {
     disable_actions: bool,
+    pub(crate) begin_from_current_state: bool,
     animation_duration: CFTimeInterval,
     animation_timing_function: id, // CAMediaTimingFunction*
     data: HashMap<String, id>,
@@ -108,6 +109,7 @@ impl Transaction {
         retain(env, animation_timing_function);
         Self {
             disable_actions: false,
+            begin_from_current_state: false,
             animation_duration: 0.25,
             animation_timing_function,
             data: HashMap::default(),
@@ -128,6 +130,9 @@ impl Transaction {
             if !self.disable_actions {
                 () = msg![env; animation setDuration: (self.animation_duration)];
                 () = msg![env; animation setTimingFunction: (self.animation_timing_function)];
+                if self.begin_from_current_state {
+                    super::ca_layer::begin_from_current_state(env, layer, animation);
+                }
                 () = msg![env; layer addAnimation: animation forKey: nil];
             }
             release(env, layer);

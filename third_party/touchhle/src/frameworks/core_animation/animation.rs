@@ -43,6 +43,15 @@ impl State {
         env: &mut Environment,
         layer: id,
     ) -> (CALayerHostObject, Option<TransitionFrame>) {
+        self.sample(env, layer, true)
+    }
+
+    pub(super) fn sample(
+        &mut self,
+        env: &mut Environment,
+        layer: id,
+        record: bool,
+    ) -> (CALayerHostObject, Option<TransitionFrame>) {
         // Clone given layer
         let original = env.objc.borrow::<CALayerHostObject>(layer);
         let mut presentation = original.clone();
@@ -75,7 +84,7 @@ impl State {
             let just_started = current_time >= begin_time && start_time.is_none();
 
             if current_time >= begin_time {
-                if start_time.is_none() {
+                if record && start_time.is_none() {
                     // Animation started but isn't marked as such
                     start_time.replace(current_time);
                     self.started_animations.push(animation);
@@ -84,8 +93,8 @@ impl State {
                 continue;
             }
 
-            let effective_begin_time = start_time.unwrap_or(begin_time);
-            if just_started {
+            let effective_begin_time = start_time.unwrap_or(if just_started { current_time } else { begin_time });
+            if record && just_started {
                 retain(env, animation);
             }
 
@@ -142,7 +151,7 @@ impl State {
 
             if current_repeat >= effective_repeat_count {
                 let removed_on_completion: bool = msg![env; animation isRemovedOnCompletion];
-                if super::ca_animation::mark_finished(env, animation) {
+                if record && super::ca_animation::mark_finished(env, animation) {
                     retain(env, layer);
                     retain(env, animation);
                     self.finished_animations.push((

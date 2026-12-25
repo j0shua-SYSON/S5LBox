@@ -925,6 +925,50 @@ fn transform_for_conversion(env: &mut Environment, this: id, other: id) -> CGAff
     other_to_this
 }
 
+/// Interrupt only implicit animations affecting the same property. Reading the
+/// presentation state here must not send start/finish messages or advance
+/// other animations on this layer.
+pub(super) fn begin_from_current_state(env: &mut Environment, layer: id, animation: id) {
+    if !env.objc.object_has_method_named(&env.mem, animation, "setFromValue:") {
+        return;
+    }
+    let path: id = msg![env; animation keyPath];
+    if path == nil { return; }
+    let key = to_rust_string(env, path).into_owned();
+    if !matches!(key.as_str(), "bounds" | "position" | "anchorPoint" | "opacity" | "hidden" | "cornerRadius") {
+        return;
+    }
+    let mut previous: Vec<id> = env.objc.borrow::<CALayerHostObject>(layer)
+        .anonymous_animations.iter().copied().collect();
+    previous.retain(|&old| {
+        if !env.objc.object_has_method_named(&env.mem, old, "keyPath") {
+            return false;
+        }
+        let old_path: id = msg![env; old keyPath];
+        old_path != nil && to_rust_string(env, old_path) == key
+    });
+    if previous.is_empty() { return; }
+    let (current, _) = super::animation::State::default().sample(env, layer, false);
+    let value: id = match key.as_str() {
+        "bounds" => msg_class![env; NSValue valueWithCGRect:(current.bounds)],
+        "position" => msg_class![env; NSValue valueWithCGPoint:(current.position)],
+        "anchorPoint" => msg_class![env; NSValue valueWithCGPoint:(current.anchor_point)],
+        "opacity" => msg_class![env; NSNumber numberWithFloat:(current.opacity)],
+        "hidden" => msg_class![env; NSNumber numberWithBool:(current.hidden)],
+        "cornerRadius" => msg_class![env; NSNumber numberWithFloat:(current.corner_radius)],
+        _ => unreachable!(),
+    };
+    () = msg![env; animation setFromValue:value];
+    // Detach all replaced entries before calling any guest delegates.
+    for &old in &previous {
+        env.objc.borrow_mut::<CALayerHostObject>(layer).anonymous_animations.remove(&old);
+    }
+    for old in previous {
+        super::ca_animation::cancel(env, old);
+        release(env, old);
+    }
+}
+
 fn add_default_implied_basic_animation(
     env: &mut Environment,
     layer: id,

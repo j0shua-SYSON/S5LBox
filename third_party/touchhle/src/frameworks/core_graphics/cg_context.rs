@@ -421,6 +421,27 @@ pub fn CGContextTranslateCTM(
     host_obj.transform = host_obj.transform.translate(tx, ty);
 }
 
+/// Draw with UIKit's per-call opacity and blend mode. Only these two
+/// parameters change, so the current path and clip are left untouched.
+pub(crate) fn draw_ui_image(
+    env: &mut Environment,
+    context: CGContextRef,
+    rect: CGRect,
+    image: CGImageRef,
+    mode: CGBlendMode,
+    alpha: CGFloat,
+) {
+    if context.is_null() || !alpha.is_finite() { return; }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    let saved_mode = std::mem::replace(&mut state.blend_mode, mode);
+    let saved_alpha = state.paint.alpha;
+    state.paint.alpha *= alpha.clamp(0., 1.);
+    CGContextDrawImage(env, context, rect, image);
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.paint.alpha = saved_alpha;
+    state.blend_mode = saved_mode;
+}
+
 pub fn CGContextDrawImage(
     env: &mut Environment,
     context: CGContextRef,

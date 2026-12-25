@@ -289,6 +289,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.framework_state.uikit.ui_view.animations_disabled = !enabled;
 }
 
++ (())setAnimationBeginsFromCurrentState:(bool)enabled {
+    if let Some(transaction) = ca_transaction::ThreadLocalState::get_current_transaction_mut(env) {
+        transaction.begin_from_current_state = enabled;
+    }
+}
+
 + (())setAnimationDuration:(NSTimeInterval)duration {
     log_dbg!("[UIView setAnimationDuration:{:?}]", duration);
     () = msg_class![env; CATransaction setAnimationDuration:duration];

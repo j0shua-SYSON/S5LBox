@@ -31,6 +31,48 @@ use crate::objc::{
 use crate::Environment;
 use std::any::TypeId;
 
+/// Objective-C proxies ask both classes and instances for a signature before
+/// forwarding. Only synthesize encodings for exact, non-variadic host ABIs.
+fn method_signature(env: &mut Environment, class: Class, sel: SEL) -> id {
+    if let Some(&sig) = env.objc.class_get_method_signature(class, sel) {
+        if !sig.is_null() {
+            return msg_class![env; NSMethodSignature signatureWithObjCTypes:sig];
+        }
+    }
+    let Some(kind) = env.objc.class_get_host_method_signature(class, sel) else {
+        return nil;
+    };
+    let encoding: &[u8] = if kind == TypeId::of::<(id, (id, SEL))>() {
+        match sel.as_str(&env.mem) {
+            "CGImage" => b"^{CGImage=}8@0:4",
+            "CGColor" => b"^{CGColor=}8@0:4",
+            _ => b"@8@0:4",
+        }
+    } else if kind == TypeId::of::<((), (id, SEL))>() {
+        b"v8@0:4"
+    } else if kind == TypeId::of::<(f32, (id, SEL))>() {
+        b"f8@0:4"
+    } else if kind == TypeId::of::<(f64, (id, SEL))>() {
+        b"d8@0:4"
+    } else if kind == TypeId::of::<(bool, (id, SEL))>() {
+        b"c8@0:4"
+    } else if kind == TypeId::of::<(i32, (id, SEL))>() {
+        b"i8@0:4"
+    } else if kind == TypeId::of::<(u32, (id, SEL))>() {
+        b"I8@0:4"
+    } else if kind == TypeId::of::<((), (id, SEL, id))>() {
+        b"v12@0:4@8"
+    } else if kind == TypeId::of::<(id, (id, SEL, id))>() {
+        b"@12@0:4@8"
+    } else {
+        return nil;
+    };
+    let temp = env.mem.alloc_and_write_cstr(encoding);
+    let result: id = msg_class![env; NSMethodSignature signatureWithObjCTypes:(temp.cast_const())];
+    env.mem.free(temp.cast());
+    result
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -113,11 +155,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (id)instanceMethodSignatureForSelector:(SEL)sel {
-    // TODO: support `host` method signatures
-    let Some(&sig) = env.objc.class_get_method_signature(this, sel) else { return nil; };
-    if sig.is_null() { return nil; }
-    log_dbg!("instanceMethodSignatureForSelector: '{}' -> {:?}", sel.as_str(&env.mem), env.mem.cstr_at_utf8(sig));
-    msg_class![env; NSMethodSignature signatureWithObjCTypes:sig]
+    method_signature(env, this, sel)
 }
 
 + (())initialize {
@@ -361,11 +399,8 @@ forUndefinedKey:(id)key { // NSString*
 }
 
 - (id)methodSignatureForSelector:(SEL)selector {
-    let Some(&sig) = env.objc.object_get_method_signature(&env.mem, this, selector) else {
-        return nil;
-    };
-    if sig.is_null() { return nil; }
-    msg_class![env; NSMethodSignature signatureWithObjCTypes:sig]
+    let class = ObjC::read_isa(this, &env.mem);
+    method_signature(env, class, selector)
 }
 
 - (IMP)methodForSelector:(SEL)selector {

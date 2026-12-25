@@ -63,6 +63,17 @@ type_ids! {
     (CFDateFormatterGetTypeID, "NSDateFormatter", 21),
     (CFWriteStreamGetTypeID, "NSOutputStream", 22),
     (CFHostGetTypeID, "_touchHLE_CFHost", 23),
+    (CGImageGetTypeID, "_touchHLE_CGImage", 24),
+    (CGLayerGetTypeID, "_touchHLE_CGLayer", 25),
+    (CGGradientGetTypeID, "_touchHLE_CGGradient", 26),
+    (CGFunctionGetTypeID, "_touchHLE_CGFunction", 27),
+    (CGShadingGetTypeID, "_touchHLE_CGShading", 28),
+    (CGPathGetTypeID, "_touchHLE_CGPath", 29),
+    (CGColorGetTypeID, "_touchHLE_CGColor", 30),
+    (CGColorSpaceGetTypeID, "_touchHLE_CGColorSpace", 31),
+    (CGContextGetTypeID, "_touchHLE_CGContext", 32),
+    (CGFontGetTypeID, "_touchHLE_CGFont", 33),
+    (CGDataProviderGetTypeID, "_touchHLE_CGDataProvider", 34),
 }
 
 fn CFGetTypeID(env: &mut Environment, object: CFTypeRef) -> CFTypeID {

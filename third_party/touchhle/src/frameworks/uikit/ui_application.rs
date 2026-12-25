@@ -11,7 +11,7 @@ use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str}
 use crate::frameworks::foundation::{ns_array, ns_string, NSInteger, NSUInteger};
 use crate::mem::MutPtr;
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, todo_objc_setter,
+    autorelease, id, msg, msg_class, nil, objc_classes, release, retain,
     ClassExports, HostObject, NSZonePtr,
 };
 use crate::window::DeviceOrientation;
@@ -23,6 +23,7 @@ pub struct State {
     shared_application: Option<id>,
     pub(super) status_bar_hidden: bool,
     status_bar_style: UIStatusBarStyle,
+    network_activity_indicator_visible: bool,
 }
 
 struct UIApplicationHostObject {
@@ -127,6 +128,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this setStatusBarStyle:style]
 }
 
+- (f64)statusBarOrientationAnimationDuration {
+    // The embedded window rotates immediately. Guests use this duration
+    // when animating the layout of their own controls.
+    0.3
+}
+
 - (UIInterfaceOrientation)statusBarOrientation {
     match env.window().current_rotation() {
         DeviceOrientation::Portrait => UIDeviceOrientationPortrait,
@@ -161,8 +168,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.on_parent_stack_in_coroutine(|window, _| window.set_screen_saver_enabled(!disabled))
 }
 
+// Preserve the guest's status bar state without changing the host status bar.
+- (bool)isNetworkActivityIndicatorVisible {
+    env.framework_state.uikit.ui_application.network_activity_indicator_visible
+}
 - (())setNetworkActivityIndicatorVisible:(bool)visible {
-    todo_objc_setter!(this, visible);
+    env.framework_state.uikit.ui_application.network_activity_indicator_visible = visible;
 }
 
 - (bool)canOpenURL:(id)url {

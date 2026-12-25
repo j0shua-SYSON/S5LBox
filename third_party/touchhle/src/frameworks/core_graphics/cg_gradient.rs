@@ -12,9 +12,10 @@ use super::cg_color_space::{
 use super::cg_context::{CGContextHostObject, CGContextRef};
 use super::cg_path::Color;
 use super::CGPoint;
+use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::{CFRelease, CFRetain, CFTypeRef};
-use crate::mem::ConstPtr;
+use crate::mem::{ConstPtr, MutPtr, MutVoidPtr, SafeRead};
 use crate::objc::{id, msg, nil, objc_classes, ClassExports, HostObject};
 use crate::Environment;
 
@@ -22,6 +23,21 @@ type CGGradientRef = CFTypeRef;
 pub const CLASSES: ClassExports = objc_classes! {
     (env, this, _cmd);
     @implementation _touchHLE_CGGradient: NSObject
+    @end
+    @implementation _touchHLE_CGFunction: NSObject
+    - (())dealloc {
+        let f=*env.objc.borrow::<Function>(this);
+        let release=f.callbacks.release_info;
+        if !release.to_ptr().is_null(){()=release.call_from_host(env,(f.info,));}
+        env.objc.dealloc_object(this,&mut env.mem);
+    }
+    @end
+    @implementation _touchHLE_CGShading: NSObject
+    - (())dealloc {
+        let function=env.objc.borrow::<AxialShading>(this).function;
+        CGFunctionRelease(env,function);
+        env.objc.dealloc_object(this,&mut env.mem);
+    }
     @end
 };
 
@@ -197,7 +213,192 @@ fn CGContextDrawLinearGradient(
     }
 }
 
+// Axial shadings supply a guest callback in place of a fixed color table.
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct FunctionCallbacks {
+    version: u32,
+    evaluate: GuestFunction,
+    release_info: GuestFunction,
+}
+unsafe impl SafeRead for FunctionCallbacks {}
+
+#[derive(Clone, Copy)]
+struct Function {
+    info: MutVoidPtr,
+    callbacks: FunctionCallbacks,
+    domain: (f32, f32),
+    ranges: [(f32, f32); 4],
+    outputs: u32,
+}
+impl HostObject for Function {}
+
+#[derive(Clone, Copy)]
+struct AxialShading {
+    function: CFTypeRef,
+    start: CGPoint,
+    end: CGPoint,
+    options: u32,
+}
+impl HostObject for AxialShading {}
+
+fn bounds(env: &Environment, p: ConstPtr<f32>) -> Option<(f32, f32)> {
+    let low = env.mem.read(p);
+    let high = env.mem.read(p + 1);
+    (low.is_finite() && high.is_finite() && low <= high).then_some((low, high))
+}
+
+fn CGFunctionCreate(
+    env: &mut Environment,
+    info: MutVoidPtr,
+    inputs: u32,
+    domain: ConstPtr<f32>,
+    outputs: u32,
+    range: ConstPtr<f32>,
+    callbacks: ConstPtr<FunctionCallbacks>,
+) -> CFTypeRef {
+    if inputs != 1 || !matches!(outputs, 2 | 4) || callbacks.is_null() {
+        return nil;
+    }
+    let callbacks = env.mem.read(callbacks);
+    if callbacks.version != 0 || callbacks.evaluate.to_ptr().is_null() {
+        return nil;
+    }
+    let domain = if domain.is_null() {
+        (0., 1.)
+    } else {
+        let Some(pair) = bounds(env, domain) else {
+            return nil;
+        };
+        pair
+    };
+    let mut ranges = [(0., 1.); 4];
+    if !range.is_null() {
+        for i in 0..outputs {
+            let Some(pair) = bounds(env, range + i * 2) else {
+                return nil;
+            };
+            ranges[i as usize] = pair;
+        }
+    }
+    let class = env
+        .objc
+        .get_known_class("_touchHLE_CGFunction", &mut env.mem);
+    env.objc.alloc_object(
+        class,
+        Box::new(Function {
+            info,
+            callbacks,
+            domain,
+            ranges,
+            outputs,
+        }),
+        &mut env.mem,
+    )
+}
+fn CGFunctionRetain(env: &mut Environment, f: CFTypeRef) -> CFTypeRef {
+    if f != nil {
+        CFRetain(env, f);
+    }
+    f
+}
+fn CGFunctionRelease(env: &mut Environment, f: CFTypeRef) {
+    if f != nil {
+        CFRelease(env, f);
+    }
+}
+
+fn CGShadingCreateAxial(
+    env: &mut Environment,
+    space: CGColorSpaceRef,
+    start: CGPoint,
+    end: CGPoint,
+    function: CFTypeRef,
+    extend_start: bool,
+    extend_end: bool,
+) -> CFTypeRef {
+    if space == nil || function == nil {
+        return nil;
+    }
+    let channels = match CGColorSpaceGetModel(env, space) {
+        kCGColorSpaceModelRGB => 4,
+        kCGColorSpaceModelMonochrome => 2,
+        _ => return nil,
+    };
+    if env.objc.borrow::<Function>(function).outputs != channels {
+        return nil;
+    }
+    let options = u32::from(extend_start) | u32::from(extend_end) << 1;
+    let class = env
+        .objc
+        .get_known_class("_touchHLE_CGShading", &mut env.mem);
+    CGFunctionRetain(env, function);
+    env.objc.alloc_object(
+        class,
+        Box::new(AxialShading {
+            function,
+            start,
+            end,
+            options,
+        }),
+        &mut env.mem,
+    )
+}
+fn CGShadingRetain(env: &mut Environment, s: CFTypeRef) -> CFTypeRef {
+    if s != nil {
+        CFRetain(env, s);
+    }
+    s
+}
+fn CGShadingRelease(env: &mut Environment, s: CFTypeRef) {
+    if s != nil {
+        CFRelease(env, s);
+    }
+}
+
+fn CGContextDrawShading(env: &mut Environment, c: CGContextRef, s: CFTypeRef) {
+    if c == nil || s == nil {
+        return;
+    }
+    let sh = *env.objc.borrow::<AxialShading>(s);
+    let f = *env.objc.borrow::<Function>(sh.function);
+    // Sample once per 8-bit step rather than entering the interpreter per pixel.
+    // Re-evaluate for each draw because the callback's info can change.
+    let input: MutPtr<f32> = env.mem.alloc(20).cast();
+    let output = input + 1;
+    let sample_count = 257;
+    let gradient = create(env, sample_count, ConstPtr::null(), |env, i| {
+        let t = i as f32 / (sample_count - 1) as f32;
+        env.mem.write(input, t.clamp(f.domain.0, f.domain.1));
+        for j in 0..f.outputs {
+            env.mem.write(output + j, 0.);
+        }
+        let evaluate = f.callbacks.evaluate;
+        () = evaluate.call_from_host(env, (f.info, input.cast_const(), output));
+        let value = |j: u32| {
+            let (lo, hi) = f.ranges[j as usize];
+            env.mem.read(output + j).clamp(lo, hi).clamp(0., 1.)
+        };
+        let r = value(0);
+        Some(if f.outputs == 2 {
+            (r, r, r, value(1))
+        } else {
+            (r, value(1), value(2), value(3))
+        })
+    });
+    env.mem.free(input.cast());
+    CGContextDrawLinearGradient(env, c, gradient, sh.start, sh.end, sh.options);
+    CGGradientRelease(env, gradient);
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CGFunctionCreate(_, _, _, _, _, _)),
+    export_c_func!(CGFunctionRetain(_)),
+    export_c_func!(CGFunctionRelease(_)),
+    export_c_func!(CGShadingCreateAxial(_, _, _, _, _, _)),
+    export_c_func!(CGShadingRetain(_)),
+    export_c_func!(CGShadingRelease(_)),
+    export_c_func!(CGContextDrawShading(_, _)),
     export_c_func!(CGGradientCreateWithColors(_, _, _)),
     export_c_func!(CGGradientCreateWithColorComponents(_, _, _, _)),
     export_c_func!(CGGradientRetain(_)),

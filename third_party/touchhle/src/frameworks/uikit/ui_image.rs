@@ -6,7 +6,7 @@
 //! `UIImage`.
 
 use crate::dyld::{export_c_func, FunctionExports};
-use crate::frameworks::core_graphics::cg_context::CGContextDrawImage;
+use crate::frameworks::core_graphics::cg_context::{draw_ui_image, CGBlendMode, CGContextDrawImage};
 use crate::frameworks::core_graphics::cg_image::{self, CGImageRef, CGImageRelease, CGImageRetain};
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::get_static_str;
@@ -79,14 +79,17 @@ pub(super) fn from_scaled_image(env: &mut Environment, image: CGImageRef, scale:
     result
 }
 
-fn draw(env: &mut Environment, image: id, mut rect: CGRect) {
+fn draw(env: &mut Environment, image: id, mut rect: CGRect, style: Option<(CGBlendMode, CGFloat)>) {
     let context = UIGraphicsGetCurrentContext(env);
     let cg_image = env.objc.borrow::<UIImageHostObject>(image).cg_image;
     // UIImage uses top-to-bottom rows in UIKit coordinates. Reverse the
     // sampling direction of CGContextDrawImage without changing the caller's CTM.
     rect.origin.y += rect.size.height;
     rect.size.height = -rect.size.height;
-    CGContextDrawImage(env, context, rect, cg_image);
+    match style {
+        Some((mode, alpha)) => draw_ui_image(env, context, rect, cg_image, mode, alpha),
+        None => CGContextDrawImage(env, context, rect, cg_image),
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -217,12 +220,21 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())drawInRect:(CGRect)rect {
-    draw(env, this, rect);
+    draw(env, this, rect, None);
 }
 
 - (())drawAtPoint:(CGPoint)point {
     let size: CGSize = msg![env; this size];
-    draw(env, this, CGRect { origin: point, size });
+    draw(env, this, CGRect { origin: point, size }, None);
+}
+
+- (())drawInRect:(CGRect)rect blendMode:(CGBlendMode)mode alpha:(CGFloat)alpha {
+    draw(env, this, rect, Some((mode, alpha)));
+}
+
+- (())drawAtPoint:(CGPoint)point blendMode:(CGBlendMode)mode alpha:(CGFloat)alpha {
+    let size: CGSize = msg![env; this size];
+    draw(env, this, CGRect { origin: point, size }, Some((mode, alpha)));
 }
 
 @end

@@ -196,7 +196,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         // We need to retain it for correctness.
         retain(env, observer);
         // Signature should be `- (void)notification:(NSNotification *)notif`.
-        let _: () = msg_send(env, (observer, selector, notification));
+        // Older apps also register zero-argument actions such as
+        // setNeedsDisplay. Match the selector's ABI for host methods.
+        if selector.as_str(&env.mem).contains(':') {
+            let _: () = msg_send(env, (observer, selector, notification));
+        } else {
+            let _: () = msg_send(env, (observer, selector));
+        }
         release(env, observer);
     }
 }

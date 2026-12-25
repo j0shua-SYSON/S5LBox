@@ -18,6 +18,7 @@ pub mod cg_font;
 pub mod cg_geometry;
 mod cg_gradient;
 pub mod cg_image;
+mod cg_layer;
 mod cg_path;
 
 pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
@@ -31,6 +32,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         cg_font::CLASSES,
         cg_gradient::CLASSES,
         cg_image::CLASSES,
+        cg_layer::CLASSES,
         cg_path::CLASSES,
     ],
     constant_exports: &[
@@ -49,6 +51,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         cg_geometry::FUNCTIONS,
         cg_gradient::FUNCTIONS,
         cg_image::FUNCTIONS,
+        cg_layer::FUNCTIONS,
         cg_path::FUNCTIONS,
     ],
 };
