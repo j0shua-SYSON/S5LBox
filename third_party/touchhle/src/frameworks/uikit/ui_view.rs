@@ -73,6 +73,7 @@ pub struct State {
     /// List of views for internal purposes. Non-retaining!
     pub(super) views: Vec<id>,
     pending_layout: Vec<id>,
+    animating_images: Vec<id>, // weak until UIImageView deallocates
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
     pub animations_disabled: bool,
@@ -250,6 +251,7 @@ fn layout_subtree(env: &mut Environment, view: id) {
 // Drain a snapshot once per pass. Further invalidation during layout is
 // deferred, even if the same view requests another pass from its callback.
 pub(crate) fn layout_pending_views(env: &mut Environment) {
+    ui_image_view::update_animations(env);
     let pending = std::mem::take(&mut env.framework_state.uikit.ui_view.pending_layout);
     for &view in &pending {
         retain(env, view);

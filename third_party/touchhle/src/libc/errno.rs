@@ -39,6 +39,7 @@ pub const ENOTSUP: i32 = 45;
 pub const ECONNRESET: i32 = 54;
 pub const ETIMEDOUT: i32 = 60;
 pub const ENAMETOOLONG: i32 = 63;
+pub const ENOTEMPTY: i32 = 66;
 pub const EOVERFLOW: i32 = 84;
 
 #[derive(Default)]

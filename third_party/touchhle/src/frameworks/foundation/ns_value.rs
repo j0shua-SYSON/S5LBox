@@ -18,7 +18,7 @@ use crate::frameworks::core_foundation::cf_number::{
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_keyed_archiver::get_value_to_encode_for_current_key;
 use crate::frameworks::foundation::NSInteger;
-use crate::mem::{ConstVoidPtr, MutVoidPtr};
+use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
     HostObject, NSZonePtr,
@@ -73,6 +73,7 @@ impl HostObject for NSNumberHostObject {}
 #[derive(Default)]
 pub struct State {
     booleans: [Option<id>; 2],
+    encodings: std::collections::HashMap<&'static [u8], ConstPtr<u8>>,
 }
 
 /// Link-time CFBoolean constants must not dispatch guest +initialize methods.
@@ -155,6 +156,62 @@ impl NSNumberHostObject {
     impl_AsValue!(as_i128, i128);
 }
 
+// NSValue owns a copy of its type encoding and data. Reading the guest's
+// stack again after the caller returns is invalid.
+#[derive(Debug)]
+struct BoxedBytes {
+    encoding: ConstPtr<u8>,
+    data: Vec<u8>,
+}
+impl HostObject for BoxedBytes {}
+
+fn box_value(env: &mut Environment, data: ConstVoidPtr, ty: ConstPtr<u8>) -> id {
+    if data.is_null() || ty.is_null() {
+        return nil;
+    }
+    let encoding = env.mem.cstr_at(ty);
+    let Some((size, _)) = super::ns_method_signature::layout(encoding, 0) else {
+        return nil;
+    };
+    if size == 0 {
+        return nil;
+    }
+    // Keep the specialized accessors available for standard geometry.
+    let value = match encoding {
+        b"{CGPoint=ff}" => Some(NSValueHostObject::CGPoint(env.mem.read(data.cast()))),
+        b"{CGSize=ff}" => Some(NSValueHostObject::CGSize(env.mem.read(data.cast()))),
+        b"{CGRect={CGPoint=ff}{CGSize=ff}}" => {
+            Some(NSValueHostObject::CGRect(env.mem.read(data.cast())))
+        }
+        b"{CATransform3D=ffffffffffffffff}" => {
+            Some(NSValueHostObject::CATransform3D(env.mem.read(data.cast())))
+        }
+        _ => None,
+    };
+    if let Some(value) = value {
+        let class = env.objc.get_known_class("NSValue", &mut env.mem);
+        env.objc.alloc_object(class, Box::new(value), &mut env.mem)
+    } else {
+        let encoding = encoding.to_owned();
+        let data = env.mem.bytes_at(data.cast(), size).to_vec();
+        let class = env
+            .objc
+            .get_known_class("_touchHLE_BoxedBytes", &mut env.mem);
+        let encoding = env.mem.alloc_and_write_cstr(&encoding).cast_const();
+        env.objc
+            .alloc_object(class, Box::new(BoxedBytes { encoding, data }), &mut env.mem)
+    }
+}
+
+fn static_type(env: &mut Environment, ty: &'static [u8]) -> ConstPtr<u8> {
+    *env.framework_state
+        .foundation
+        .ns_value
+        .encodings
+        .entry(ty)
+        .or_insert_with(|| env.mem.alloc_and_write_cstr(ty).cast_const())
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -166,12 +223,48 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (NSUInteger)retainCount { u32::MAX }
 @end
 
-// NSValue is an abstract class. None of the things it should provide are
-// implemented here yet (TODO).
+@implementation _touchHLE_BoxedBytes: NSValue
+- (ConstPtr<u8>)objCType { env.objc.borrow::<BoxedBytes>(this).encoding }
+- (())getValue:(MutVoidPtr)out {
+    let bytes = &env.objc.borrow::<BoxedBytes>(this).data;
+    env.mem.bytes_at_mut(out.cast(), bytes.len() as u32).copy_from_slice(bytes);
+}
+- (MutVoidPtr)pointerValue {
+    let bytes = &env.objc.borrow::<BoxedBytes>(this).data;
+    MutVoidPtr::from_bits(bytes.as_slice().try_into().map(u32::from_le_bytes).unwrap_or(0))
+}
+- (bool)isEqual:(id)other {
+    if this == other { return true; }
+    if other == nil { return false; }
+    let Some(rhs) = env.objc.get_host_object(other).and_then(|obj| obj.as_any().downcast_ref::<BoxedBytes>()) else {
+        return false;
+    };
+    let lhs=env.objc.borrow::<BoxedBytes>(this);
+    lhs.data == rhs.data && env.mem.cstr_at(lhs.encoding) == env.mem.cstr_at(rhs.encoding)
+}
+- (NSUInteger)hash {
+    env.objc.borrow::<BoxedBytes>(this).data.iter()
+        .fold(0u32, |hash, byte| hash.wrapping_mul(31).wrapping_add(*byte as u32))
+}
+- (())dealloc {
+    let encoding = env.objc.borrow::<BoxedBytes>(this).encoding;
+    env.mem.free(encoding.cast_mut().cast());
+    env.objc.dealloc_object(this, &mut env.mem)
+}
+@end
+
 @implementation NSValue: NSObject
 
++ (id)value:(ConstVoidPtr)bytes withObjCType:(ConstPtr<u8>)ty {
+    let value = box_value(env, bytes, ty);
+    autorelease(env, value)
+}
++ (id)valueWithBytes:(ConstVoidPtr)bytes objCType:(ConstPtr<u8>)ty {
+    let value = box_value(env, bytes, ty);
+    autorelease(env, value)
+}
 + (id)valueWithPointer:(ConstVoidPtr)ptr {
-    // TODO: implement with `value:withObjCType:` instead
+    // Preserve numeric equality and hashing for existing pointer keys.
     msg_class![env; NSNumber numberWithUnsignedInt:(ptr.to_bits())]
 }
 
@@ -198,6 +291,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
     autorelease(env, new)
 }
+
+- (id)initWithBytes:(ConstVoidPtr)bytes objCType:(ConstPtr<u8>)ty {
+    let result = box_value(env, bytes, ty);
+    release(env, this);
+    result
+}
+- (ConstPtr<u8>)objCType {
+    let ty: &'static [u8] = match env.objc.borrow::<NSValueHostObject>(this) {
+        NSValueHostObject::CGPoint(_) => b"{CGPoint=ff}",
+        NSValueHostObject::CGSize(_) => b"{CGSize=ff}",
+        NSValueHostObject::CGRect(_) => b"{CGRect={CGPoint=ff}{CGSize=ff}}",
+        NSValueHostObject::CATransform3D(_) => b"{CATransform3D=ffffffffffffffff}",
+    };
+    static_type(env, ty)
+}
+- (())getValue:(MutVoidPtr)out {
+    match env.objc.borrow::<NSValueHostObject>(this) {
+        NSValueHostObject::CGPoint(v) => env.mem.write(out.cast(), *v),
+        NSValueHostObject::CGSize(v) => env.mem.write(out.cast(), *v),
+        NSValueHostObject::CGRect(v) => env.mem.write(out.cast(), *v),
+        NSValueHostObject::CATransform3D(v) => env.mem.write(out.cast(), *v),
+    }
+}
+- (bool)isEqualToValue:(id)other { msg![env; this isEqual:other] }
 
 - (CATransform3D)CATransform3DValue {
     match env.objc.borrow::<NSValueHostObject>(this) {
@@ -366,6 +483,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 // TODO: types other than booleans and long longs
 
 // NSCoding implementation
+- (ConstPtr<u8>)objCType {
+    use NSNumberHostObject::*;
+    let ty = match env.objc.borrow::<NSNumberHostObject>(this) {
+        Bool(_) | Char(_) => b"c", Short(_) => b"s", UnsignedShort(_) => b"S",
+        Int(_) => b"i", UnsignedInt(_) => b"I", LongLong(_) => b"q",
+        UnsignedLongLong(_) => b"Q", Float(_) => b"f", Double(_) => b"d",
+    };
+    static_type(env, ty)
+}
+- (())getValue:(MutVoidPtr)out {
+    use NSNumberHostObject::*;
+    match env.objc.borrow::<NSNumberHostObject>(this) {
+        Bool(v) => env.mem.write(out.cast(), *v as i8),
+        Char(v) => env.mem.write(out.cast(), *v),
+        Short(v) => env.mem.write(out.cast(), *v),
+        UnsignedShort(v) => env.mem.write(out.cast(), *v),
+        Int(v) => env.mem.write(out.cast(), *v),
+        UnsignedInt(v) => env.mem.write(out.cast(), *v),
+        LongLong(v) => env.mem.write(out.cast(), *v),
+        UnsignedLongLong(v) => env.mem.write(out.cast(), *v),
+        Float(v) => env.mem.write(out.cast(), *v),
+        Double(v) => env.mem.write(out.cast(), *v),
+    }
+}
+
 - (id)initWithCoder:(id)coder {
     let class: Class = msg![env; coder class];
     let keyed_unarch_class: Class = msg_class![env; NSKeyedUnarchiver class];

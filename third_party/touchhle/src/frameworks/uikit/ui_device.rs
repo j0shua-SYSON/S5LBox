@@ -149,6 +149,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+// Apps cannot turn off the host screen or access its proximity sensor.
+// As on devices without the sensor, enabling monitoring leaves it off.
+- (())setProximityMonitoringEnabled:(bool)_enabled {}
+- (bool)isProximityMonitoringEnabled { false }
+- (bool)proximityState { false }
+
 - (bool)isBatteryMonitoringEnabled {
     true
 }

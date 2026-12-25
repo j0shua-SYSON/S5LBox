@@ -7,7 +7,11 @@
 //! Row mutation controls, insertion animations and indexed navigation are not yet implemented.
 
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::{ns_array, ns_string::{get_static_str, to_rust_string}, NSInteger};
+use crate::frameworks::foundation::{
+    ns_array,
+    ns_string::{get_static_str, to_rust_string},
+    NSInteger,
+};
 use crate::objc::{
     autorelease, id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes,
     release, retain, ClassExports, NSZonePtr,
@@ -85,12 +89,17 @@ struct Cell {
     detail: id,
     image: id,
     selection: id,
-    background: id, // retained independently of the view hierarchy
+    background: id,          // retained independently of the view hierarchy
     selected_background: id, // retained even while deselected
-    separator: id, // subviews
+    separator: id,           // subviews
     selected: bool,
     highlighted: bool,
     selection_style: NSInteger,
+    accessory_kind: NSInteger,
+    editing_kind: NSInteger,
+    accessory_view: id,
+    editing_view: id,
+    accessory_mark: id,
     editing: bool,
 }
 impl_HostObject_with_superclass!(Cell);
@@ -126,27 +135,113 @@ fn child(env: &mut Environment, parent: id, class: &str) -> id {
     view
 }
 
-fn decoded_child(env: &mut Environment, coder: id, parent: id, key: &'static str, class: &str) -> id {
+fn decoded_child(
+    env: &mut Environment,
+    coder: id,
+    parent: id,
+    key: &'static str,
+    class: &str,
+) -> id {
     let key = get_static_str(env, key);
     let view: id = msg![env; coder decodeObjectForKey:key];
-    if view == nil { return child(env, parent, class); }
+    if view == nil {
+        return child(env, parent, class);
+    }
     let superview: id = msg![env; view superview];
-    if superview != parent { () = msg![env; parent addSubview:view]; }
+    if superview != parent {
+        () = msg![env; parent addSubview:view];
+    }
     view
+}
+
+fn update_accessory(env: &mut Environment, cell: id) {
+    let c = env.objc.borrow::<Cell>(cell);
+    let (kind, custom) = if c.editing {
+        (c.editing_kind, c.editing_view)
+    } else {
+        (c.accessory_kind, c.accessory_view)
+    };
+    let mut mark = c.accessory_mark;
+    for view in [c.accessory_view, c.editing_view] {
+        if view != nil && view != custom {
+            () = msg![env; view removeFromSuperview];
+        }
+    }
+    if custom != nil {
+        let parent: id = msg![env; custom superview];
+        if parent != cell {
+            () = msg![env; cell addSubview:custom];
+        }
+    }
+    let symbol = match kind {
+        1 => "›",
+        2 => "ⓘ",
+        3 => "✓",
+        _ => "",
+    };
+    if custom != nil || symbol.is_empty() {
+        if mark != nil {
+            () = msg![env; mark setHidden:true];
+        }
+    } else {
+        if mark == nil {
+            mark = child(env, cell, "UILabel");
+            let clear: id = msg_class![env; UIColor clearColor];
+            () = msg![env; mark setBackgroundColor:clear];
+            () = msg![env; mark setTextAlignment:1i32];
+            env.objc.borrow_mut::<Cell>(cell).accessory_mark = mark;
+        }
+        let color: id = if kind == 1 {
+            msg_class![env; UIColor grayColor]
+        } else {
+            msg_class![env; UIColor colorWithRed:0.18f32 green:0.35f32 blue:0.62f32 alpha:1.0f32]
+        };
+        let font: id = msg_class![env; UIFont boldSystemFontOfSize:(if kind == 1 { 24.0f32 } else { 18.0f32 })];
+        () = msg![env; mark setTextColor:color];
+        () = msg![env; mark setText:(get_static_str(env, symbol))];
+        () = msg![env; mark setFont:font];
+        () = msg![env; mark setHidden:false];
+    }
+    () = msg![env; cell setNeedsLayout];
+}
+
+fn set_accessory(env: &mut Environment, cell: id, view: id, editing: bool) {
+    let c = env.objc.borrow_mut::<Cell>(cell);
+    let slot = if editing {
+        &mut c.editing_view
+    } else {
+        &mut c.accessory_view
+    };
+    if view == cell || *slot == view {
+        return;
+    }
+    let old = std::mem::replace(slot, view);
+    retain(env, view);
+    () = msg![env; old removeFromSuperview];
+    release(env, old);
+    update_accessory(env, cell);
 }
 
 fn update_cell_selection(env: &mut Environment, cell: id) {
     let c = env.objc.borrow::<Cell>(cell);
-    let (selection, custom, content, visible) = (c.selection, c.selected_background,
-        c.content, c.selection_style != 0 && (c.selected || c.highlighted));
+    let (selection, custom, content, visible) = (
+        c.selection,
+        c.selected_background,
+        c.content,
+        c.selection_style != 0 && (c.selected || c.highlighted),
+    );
     () = msg![env; selection setHidden:(!visible || custom != nil)];
     if custom != nil {
         if visible {
             let parent: id = msg![env; custom superview];
-            if parent != cell { () = msg![env; cell insertSubview:custom belowSubview:content]; }
+            if parent != cell {
+                () = msg![env; cell insertSubview:custom belowSubview:content];
+            }
             let bounds: CGRect = msg![env; cell bounds];
             () = msg![env; custom setFrame:bounds];
-        } else { () = msg![env; custom removeFromSuperview]; }
+        } else {
+            () = msg![env; custom removeFromSuperview];
+        }
     }
 }
 
@@ -658,13 +753,33 @@ pub const CLASSES: ClassExports = objc_classes! {
     c.selection = selection;
     c.separator = separator;
     c.selection_style = selection_style;
+    let kind: NSInteger = msg![env; coder decodeIntegerForKey:(get_static_str(env, "UIAccessoryType"))];
+    let view: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIAccessoryView"))];
+    if kind != 0 { () = msg![env; this setAccessoryType:kind]; }
+    if view != nil { () = msg![env; this setAccessoryView:view]; }
     this
 }
 - (bool)isEditing { env.objc.borrow::<Cell>(this).editing }
 - (())setEditing:(bool)value { () = msg![env; this setEditing:value animated:false]; }
 - (())setEditing:(bool)value animated:(bool)_animated {
     env.objc.borrow_mut::<Cell>(this).editing = value;
+    update_accessory(env, this);
 }
+- (NSInteger)accessoryType { env.objc.borrow::<Cell>(this).accessory_kind }
+- (())setAccessoryType:(NSInteger)kind {
+    env.objc.borrow_mut::<Cell>(this).accessory_kind = kind;
+    update_accessory(env, this);
+}
+- (id)accessoryView { env.objc.borrow::<Cell>(this).accessory_view }
+- (())setAccessoryView:(id)view { set_accessory(env, this, view, false); }
+- (NSInteger)editingAccessoryType { env.objc.borrow::<Cell>(this).editing_kind }
+- (())setEditingAccessoryType:(NSInteger)kind {
+    env.objc.borrow_mut::<Cell>(this).editing_kind = kind;
+    update_accessory(env, this);
+}
+- (id)editingAccessoryView { env.objc.borrow::<Cell>(this).editing_view }
+- (())setEditingAccessoryView:(id)view { set_accessory(env, this, view, true); }
+
 - (id)reuseIdentifier { env.objc.borrow::<Cell>(this).identifier }
 - (id)contentView { env.objc.borrow::<Cell>(this).content }
 - (id)backgroundView { env.objc.borrow::<Cell>(this).background }
@@ -743,8 +858,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     let c = env.objc.borrow::<Cell>(this);
     let (content, text, detail, image, selection, separator, style, background, selected_background) = (c.content, c.text, c.detail, c.image, c.selection, c.separator, c.style, c.background, c.selected_background);
     if content == nil { return; }
+    let custom = if c.editing { c.editing_view } else { c.accessory_view };
+    let mark = c.accessory_mark;
     let bounds: CGRect = msg![env; this bounds];
-    () = msg![env; content setFrame:bounds];
+    let mut body = bounds;
+    let accessory = if custom != nil { custom } else { mark };
+    if accessory != nil && !msg![env; accessory isHidden] {
+        let mut frame: CGRect = msg![env; accessory bounds];
+        if custom == nil { frame.size = CGSize { width: 24.0, height: bounds.size.height }; }
+        let inset = if custom == nil { 4.0 } else { 10.0 };
+        body.size.width = (bounds.size.width - inset - frame.size.width).max(0.0);
+        frame.origin = CGPoint { x: bounds.origin.x + body.size.width,
+            y: bounds.origin.y + (bounds.size.height - frame.size.height) * 0.5 };
+        () = msg![env; accessory setFrame:frame];
+    }
+    () = msg![env; content setFrame:body];
     () = msg![env; selection setFrame:bounds];
     () = msg![env; background setFrame:bounds];
     () = msg![env; selected_background setFrame:bounds];
@@ -754,14 +882,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let image_frame = CGRect { origin: CGPoint { x: 8.0, y: (bounds.size.height-edge)/2.0 }, size: CGSize { width: edge, height: edge } };
     () = msg![env; image setFrame:image_frame];
     let x = if edge > 0.0 { edge + 16.0 } else { 10.0 };
-    let mut frame = CGRect { origin: CGPoint { x, y: 0.0 }, size: CGSize { width: (bounds.size.width-x-10.0).max(0.0), height: bounds.size.height } };
+    let mut frame = CGRect { origin: CGPoint { x, y: 0.0 }, size: CGSize { width: (body.size.width-x-10.0).max(0.0), height: bounds.size.height } };
     if style == 3 { frame.size.height *= 0.55; }
     else if style == 1 || style == 2 { frame.size.width = (frame.size.width * 0.36).floor(); }
     () = msg![env; text setFrame:frame];
     if style == 3 { frame.origin.y = frame.size.height; frame.size.height = bounds.size.height-frame.origin.y; }
     else {
         frame.origin.x += frame.size.width + 6.0;
-        frame.size.width = (bounds.size.width - frame.origin.x - 10.0).max(0.0);
+        frame.size.width = (body.size.width - frame.origin.x - 10.0).max(0.0);
     }
     () = msg![env; detail setFrame:frame];
     () = msg![env; detail setHidden:(style == 0)];
@@ -769,6 +897,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let c = env.objc.borrow::<Cell>(this);
     let (identifier, background, selected_background) = (c.identifier, c.background, c.selected_background);
+    let (accessory, editing) = (c.accessory_view, c.editing_view);
+    release(env, accessory);
+    release(env, editing);
     release(env, identifier);
     release(env, background);
     release(env, selected_background);

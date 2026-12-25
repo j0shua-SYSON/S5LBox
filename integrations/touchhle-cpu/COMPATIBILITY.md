@@ -9,8 +9,8 @@ for other builds, versions, devices or entire playthroughs.
 
 ### Games
 
-25 of 35 games responded to gameplay input. Two more reached a playable scene
-with limited input checks. Eight stopped, stalled or failed before sustained
+26 of 35 games responded to gameplay input. Two more reached a playable scene
+with limited input checks. Seven stopped, stalled or failed before sustained
 play. A short build ID identifies the test where recorded.
 
 | Game | Version | Build | Observed on the phone |
@@ -35,9 +35,9 @@ play. A short build ID identifies the test where recorded.
 | Labyrinth | 1.9.1 | `fe321321` | **Blocked.** Stayed on the intro. A button tap caused an error. |
 | Minigore | 7.0 | `462b6242` | Tested movement and fire separately, reached Game Over and returned to New Game. |
 | MONOPOLY | 1.1.13 | — | **Stalled.** The title animated, but no menu appeared after 90 seconds. |
-| Paper Toss | 1.0 | — | **Blocked.** Memory error after the publisher logo. |
+| Paper Toss | 1.0 | `6d1f49cd` | Two throws scored against changing wind on Easy. Best score 2 survived a relaunch. |
 | Pocket God | 1.0 | `462b6242` | Added and dragged characters, paused, resumed and added another. |
-| Plants vs. Zombies | 1.0 | `a965fb80` | **Blocked.** Stopped at a missing atomic operation during loading. |
+| Plants vs. Zombies | 1.0 | `6d1f49cd` | **Blocked.** The loading bar filled, then the game stopped on a directory creation error. |
 | R.Thunder | 1.0 | `fe321321` | Steered both ways in Quick Race. Rotation persisted after updating. |
 | Ragdoll Blaster 2 | 1.0 | — | **Blocked.** Memory error at startup. |
 | Rolando | 1.9 | — | **Blocked.** An unexpected notification caused an error at startup. |
@@ -56,20 +56,20 @@ play. A short build ID identifies the test where recorded.
 This sample uses the [Legacy Store Top Free iPhone chart](https://legacystore.app/charts)
 for June 1, 2010, in chart order among the available compatible archives
 selected for testing. Tests started on `fe321321` with follow-ups on
-`ed5c1f7c`. Tests ran offline with sound muted and no accounts. Opening
+`ed5c1f7c`, `6d1f49cd` and `cf7f071b`. Tests ran offline with sound muted and no accounts. Opening
 a screen does not verify the service.
 
 | App | Version | Observed on the phone |
 | --- | --- | --- |
 | Textfree | 1.01 | Stopped on a missing address book function at startup. |
 | Mirror in Your Pocket | 1.4.2 | Showed a framed dark mirror, accepted taps and reopened. No camera tested. |
-| Twitter | 2.0 | Memory error at startup. |
+| Twitter | 2.0 | Stopped while preparing the accounts table. |
 | Facebook | 1.0 | Opened the sign-in form, accepted typing and deletion, switched fields and reopened. |
 | Pandora Radio | 1.0 | Stopped while loading a search bar. |
-| PingChat! 2 | 2.0.2 | Memory error at startup. |
+| PingChat! 2 | 2.0.2 | Stopped on a missing address book function. |
 | Phone Security Theft Protection | 2.4 | Stopped while loading a settings table. |
 | Air Horn | 2.4 | Showed a horn, accepted taps and reopened. Sound unverified. |
-| Bing | 1.0.0.0 | Stopped before the search field appeared. |
+| Bing | 1.0.0.0 | Stopped while setting up proximity monitoring. |
 | Skype | 1.0.0 | Memory error at startup. |
 
 ### Earlier test plan and results

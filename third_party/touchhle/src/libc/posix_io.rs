@@ -223,18 +223,7 @@ pub fn open_direct(env: &mut Environment, path: ConstPtr<u8>, flags: i32) -> Fil
         }
         Err(error) => {
             log!("Warning: open({path:?}, {flags:#x}) failed with: {error:?}, returning -1");
-            let errno = match error {
-                FsError::AccessDenied => EACCES,
-                FsError::AlreadyExist => EEXIST,
-                FsError::DoesNotExist => ENOENT,
-                FsError::InvalidParentDir => ENOTDIR,
-                FsError::IsDirectory => EISDIR,
-                FsError::NonexistentParentDir => ENOENT,
-                FsError::ReadonlyParentDir => EACCES,
-                FsError::IoError(error) => crate::fs::live::guest_errno(&error).unwrap_or(EIO),
-                _ => unimplemented!(),
-            };
-            set_errno(env, errno);
+            set_errno(env, fs_errno(error));
             -1
         }
     };
@@ -260,6 +249,30 @@ pub fn open_direct(env: &mut Environment, path: ConstPtr<u8>, flags: i32) -> Fil
         res
     );
     res
+}
+
+// Both open and mkdir can receive failures from the mounted guest disk.
+// Map every filesystem result into guest Darwin errno values.
+fn fs_errno(error: FsError) -> i32 {
+    match error {
+        FsError::AccessDenied | FsError::ReadonlyParentDir => EACCES,
+        FsError::AlreadyExist => EEXIST,
+        FsError::DoesNotExist | FsError::NonexistentParentDir => ENOENT,
+        FsError::InvalidParentDir => ENOTDIR,
+        FsError::IsDirectory => EISDIR,
+        FsError::DirectoryNotEmpty => crate::libc::errno::ENOTEMPTY,
+        FsError::IoError(error) => io_errno(error),
+    }
+}
+
+#[test]
+fn mounted_filesystem_errors_reach_the_caller() {
+    use std::io::{Error, ErrorKind};
+    let invalid = Error::new(ErrorKind::InvalidInput, crate::fs::live::GuestError(EINVAL));
+    assert_eq!(fs_errno(FsError::IoError(invalid)), EINVAL);
+    assert_eq!(fs_errno(FsError::IoError(ErrorKind::Other.into())), EIO);
+    assert_eq!(fs_errno(FsError::AlreadyExist), EEXIST);
+    assert_eq!(fs_errno(FsError::InvalidParentDir), ENOTDIR);
 }
 
 fn io_errno(error: std::io::Error) -> i32 {

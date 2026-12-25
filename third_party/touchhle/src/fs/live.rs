@@ -751,8 +751,16 @@ mod tests {
         metadata[16..20].copy_from_slice(&0o040700u32.to_be_bytes());
         let files = scripted(vec![(1, reply(0, &metadata))]);
         let home = "/var/mobile/Applications/01234567-89AB-CDEF-0123-456789ABCDEF";
-        let fs = super::super::Fs::new_live(files, home).unwrap();
+        let mut fs = super::super::Fs::new_live(files, home).unwrap();
         assert_eq!(fs.home_directory().as_str(), home);
+        // Only the stat above is scripted. Existing mounts must be recognized
+        // without attempting to create a root via the disk transport.
+        for path in [home.to_owned(), format!("/private{home}/"), format!("{home}/.")] {
+            assert!(matches!(
+                fs.create_dir(super::super::GuestPath::new(&path)),
+                Err(super::super::FsError::AlreadyExist)
+            ));
+        }
         for path in [
             format!("{home}/Documents/save"),
             format!("/private{home}/Documents/save"),

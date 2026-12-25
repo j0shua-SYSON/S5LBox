@@ -295,6 +295,11 @@ extern Transform3D CATransform3DConcat(Transform3D,Transform3D);
 extern Transform3D CATransform3DScale(Transform3D,float,float,float);
 extern Transform3D CATransform3DRotate(Transform3D,float,float,float,float);
 @interface NSValue : NSObject
++ (id)value:(const void *)bytes withObjCType:(const char *)ty;
++ (id)valueWithBytes:(const void *)bytes objCType:(const char *)ty;
+- (const char *)objCType;
+- (void)getValue:(void *)bytes;
+- (BOOL)isEqualToValue:(id)other;
 + (id)valueWithCATransform3D:(Transform3D)value;
 - (Transform3D)CATransform3DValue;
 + (id)valueWithCGPoint:(CGPoint)point;
@@ -347,6 +352,7 @@ static void visitPair(const void *key,const void *value,void *context) {
     visits->errors+=!key || !value || [visits->dict objectForKey:(id)key]!=(id)value;
 }
 @interface NSNull : NSObject
+- (id)initWithCoder:(id)coder;
 + (id)null;
 @end
 @interface NSTimeZone : NSObject
@@ -1567,6 +1573,11 @@ extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAle
 - (int)compareObject:(id)left toObject:(id)right;
 @end
 @interface UITableViewCell : UIView
+- (void)setAccessoryView:(id)view;
+- (id)accessoryView;
+- (void)setAccessoryType:(int)kind;
+- (int)accessoryType;
+- (void)setEditing:(BOOL)value;
 - (id)initWithCoder:(id)coder;
 - (BOOL)isEditing;
 - (UILabel *)detailTextLabel;
@@ -1607,6 +1618,17 @@ static unsigned cell_background_smoke(void) {
     [cell setFrame:(CGRect){{0,0},{180,60}}]; [cell layoutSubviews];
     CGRect frame=[back frame]; failures += frame.size.width!=180 || frame.size.height!=60;
     frame=[selected frame]; failures += frame.size.width!=180 || frame.size.height!=60;
+    [cell setAccessoryType:3]; [cell layoutSubviews];
+    failures += [cell accessoryType]!=3 || [[cell contentView] frame].size.width>=180;
+    UIView *accessory=[[UIView alloc] initWithFrame:(CGRect){{0,0},{32,20}}];
+    [cell setAccessoryView:accessory]; [cell layoutSubviews];
+    failures += [cell accessoryView]!=accessory || [accessory superview]!=cell;
+    failures += [accessory frame].origin.y!=20 || [accessory frame].origin.x!=138;
+    [cell setEditing:1]; [cell layoutSubviews];
+    failures += [accessory superview]!=0 || [[cell contentView] frame].size.width!=180;
+    [cell setEditing:0]; [cell layoutSubviews];
+    failures += [accessory superview]!=cell;
+    [cell setAccessoryView:0]; [cell setAccessoryType:0]; [accessory release];
     [cell setSelected:0]; failures += [selected superview]!=0;
     [cell setHighlighted:1]; failures += [selected superview]!=cell;
     [cell setSelectionStyle:0]; failures += [selected superview]!=0;
@@ -1934,6 +1956,13 @@ static unsigned text_shadow_smoke(void) {
 @end
 extern NSData *UIImagePNGRepresentation(id image);
 @interface UIImageView : UIView
+- (id)image;
+- (void)setAnimationImages:(id)frames;
+- (int)animationRepeatCount;
+- (void)setAnimationRepeatCount:(int)count;
+- (void)startAnimating;
+- (void)stopAnimating;
+- (BOOL)isAnimating;
 - (id)initWithImage:(id)image;
 @end
 @interface InputReceiver : UIView { @public unsigned presses; }
@@ -2147,6 +2176,9 @@ static unsigned slider_smoke(void) {
     return failures;
 }
 @interface UIDevice : NSObject
+- (BOOL)isProximityMonitoringEnabled;
+- (void)setProximityMonitoringEnabled:(BOOL)enabled;
+- (BOOL)proximityState;
 + (id)currentDevice;
 - (id)systemVersion;
 @end
@@ -2214,6 +2246,8 @@ static unsigned slider_smoke(void) {
 static unsigned navigation_smoke(void) {
     unsigned failures=0;
     failures += ![[[UIDevice currentDevice] systemVersion] isEqualToString:@"3.1.3"];
+    [[UIDevice currentDevice] setProximityMonitoringEnabled:1];
+    failures += [[UIDevice currentDevice] isProximityMonitoringEnabled] || [[UIDevice currentDevice] proximityState];
     NavigationProbe *root=[[NavigationProbe alloc] init], *detail=[[NavigationProbe alloc] init];
     [root setTitle:@"Root"];
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:root];
@@ -4186,6 +4220,24 @@ static unsigned invocation_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
     InvocationProbe *target=[[InvocationProbe alloc] init];
+    NSNull *sentinel=[[NSNull alloc] initWithCoder:0];
+    failures += sentinel!=[NSNull null] || [sentinel copy]!=sentinel;
+    [sentinel release];
+    struct Pair { int a,b; } values={1,2},unboxed={0,0};
+    char encoding[]="{Pair=ii}";
+    NSValue *wrapper=[NSValue value:&values withObjCType:encoding];
+    NSValue *otherBox=[NSValue valueWithBytes:&values objCType:encoding];
+    encoding[1]='X'; values.a=10;
+    [wrapper getValue:&unboxed];
+    failures += ![wrapper isEqualToValue:otherBox] || unboxed.a!=1 || unboxed.b!=2;
+    failures += strcmp([wrapper objCType],"{Pair=ii}")!=0;
+    CGPoint point={0,0};
+    [[NSValue valueWithCGPoint:(CGPoint){3,4}] getValue:&point];
+    failures += point.x!=3 || point.y!=4;
+    int integer=0;
+    NSValue *number=(NSValue *)[NSNumber numberWithInt:-123];
+    [number getValue:&integer];
+    failures += integer!=-123 || strcmp([number objCType],"i")!=0;
     SEL sum=@selector(sum:wide:extra:);
     NSMethodSignature *signature=[target methodSignatureForSelector:sum];
     failures += [signature methodReturnLength]!=8 || [signature frameLength]!=24;
@@ -4512,6 +4564,9 @@ static unsigned offline_request_smoke(void) {
     return failures;
 }
 @interface UIWebView : UIView
+- (void)setDataDetectorTypes:(unsigned)types;
+- (unsigned)dataDetectorTypes;
+- (void)setDetectsPhoneNumbers:(BOOL)detect;
 - (void)setDelegate:(id)delegate;
 - (BOOL)isLoading;
 - (void)stopLoading;
@@ -4543,6 +4598,8 @@ static unsigned offline_request_smoke(void) {
 static unsigned document_smoke(void) {
     unsigned failures=0;
     UIWebView *web=[[UIWebView alloc] initWithFrame:(CGRect){{0,0},{240,60}}];
+    [web setDataDetectorTypes:3]; [web setDetectsPhoneNumbers:0];
+    failures += [web dataDetectorTypes]!=2;
     // Load a report after the initial blank view has already been drawn.
     // Neither the viewport nor its offset changes during the load.
     CALayer *page=[[web scrollView] layer];
@@ -5146,6 +5203,17 @@ static unsigned image_context_smoke(void) {
     CGContextFillRect(outer,bottom);
     UIImage *pair=UIGraphicsGetImageFromCurrentImageContext();
     failures += !pair || !first || [pair scale]!=1;
+    UIImageView *animation=[[UIImageView alloc] initWithImage:pair];
+    [animation setAnimationImages:[NSArray arrayWithObjects:first,pair,0]];
+    [animation setAnimationRepeatCount:2];
+    failures += [animation animationRepeatCount]!=2 || [animation isAnimating];
+    [animation startAnimating]; [animation startAnimating];
+    failures += ![animation isAnimating] || [animation image]!=pair;
+    [animation stopAnimating];
+    failures += [animation isAnimating] || [animation image]!=pair;
+    [animation startAnimating]; [animation setAnimationImages:0];
+    failures += [animation isAnimating];
+    [animation release];
     if (first) {
         NSData *data=CGDataProviderCopyData(CGImageGetDataProvider([first CGImage]));
         unsigned char expected[]={255,0,0,255, 0,0,0,0};

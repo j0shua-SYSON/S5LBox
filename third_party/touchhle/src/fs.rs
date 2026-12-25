@@ -1701,6 +1701,11 @@ impl Fs {
     pub fn create_dir<P: AsRef<GuestPath>>(&mut self, path: P) -> Result<(), FsError> {
         let path = path.as_ref();
         if let Some((fs, path)) = self.live_path(path) {
+            // new_live already verified the container root is a directory.
+            // Creating it again must not send a mutation of "/" to the mount.
+            if path == "/" {
+                return Err(FsError::AlreadyExist);
+            }
             return fs.mkdir(&path).map_err(Self::live_error);
         }
 

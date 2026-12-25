@@ -13,6 +13,8 @@ use crate::objc::{
     id, impl_HostObject_with_superclass, msg, msg_super, objc_classes, release, retain,
     ClassExports, NSZonePtr,
 };
+use crate::Environment;
+use std::time::Instant;
 
 #[derive(Default)]
 struct UIImageViewHostObject {
@@ -21,8 +23,81 @@ struct UIImageViewHostObject {
     image: id,
     frames: id, // copied animationImages array
     duration: NSTimeInterval,
+    count: u32,
+    repeats: i32,
+    started: Option<Instant>,
+    current: Option<u32>,
 }
 impl_HostObject_with_superclass!(UIImageViewHostObject);
+
+fn show_image(env: &mut Environment, this: id, image: id) {
+    let layer: id = msg![env; this layer];
+    let cg_image: CGImageRef = msg![env; image CGImage];
+    () = msg![env; layer setContents:cg_image];
+}
+
+fn frame_at(elapsed: f64, duration: f64, count: u32, repeats: i32) -> Option<u32> {
+    if count == 0 {
+        return None;
+    }
+    // UIImageView defaults to 30 frames per second. Zero repeats loops forever.
+    let cycles = if duration.is_finite() && duration > 0.0 {
+        elapsed / duration
+    } else {
+        elapsed * 30.0 / count as f64
+    };
+    if repeats > 0 && cycles >= repeats as f64 {
+        return None;
+    }
+    Some(((cycles.fract() * count as f64) as u32).min(count - 1))
+}
+
+fn advance(env: &mut Environment, this: id, now: Instant) {
+    let state = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    let Some(start) = state.started else {
+        return;
+    };
+    let elapsed = now.saturating_duration_since(start).as_secs_f64();
+    let Some(index) = frame_at(elapsed, state.duration, state.count, state.repeats) else {
+        () = msg![env; this stopAnimating];
+        return;
+    };
+    if state.current == Some(index) {
+        return;
+    }
+    state.current = Some(index);
+    let frames = state.frames;
+    let image: id = msg![env; frames objectAtIndex:index];
+    show_image(env, this, image);
+}
+
+// Share the compositor's clock. A paused or backgrounded game must not
+// accumulate a queue of timer firings. The registry holds weak references.
+pub(super) fn update_animations(env: &mut Environment) {
+    let active = &env.framework_state.uikit.ui_view.animating_images;
+    if active.is_empty() {
+        return;
+    }
+    let views = active.clone();
+    for &view in &views {
+        retain(env, view);
+    }
+    let now = crate::host::guest_now();
+    for view in views {
+        advance(env, view, now);
+        release(env, view);
+    }
+}
+
+#[test]
+fn image_animation_timing() {
+    assert_eq!(frame_at(0., 0., 0, 0), None);
+    assert_eq!(frame_at(0., 0., 4, 0), Some(0));
+    assert_eq!(frame_at(0.1, 0., 4, 0), Some(3));
+    assert_eq!(frame_at(2.625, 1., 4, 3), Some(2));
+    assert_eq!(frame_at(3., 1., 4, 3), None);
+    assert_eq!(frame_at(3., 1., 4, 0), Some(0));
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -50,6 +125,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         superclass: _,
         image, frames, ..
     } = env.objc.borrow(this);
+    env.framework_state.uikit.ui_view.animating_images.retain(|&view| view != this);
     release(env, image);
     release(env, frames);
     msg_super![env; this dealloc]
@@ -92,9 +168,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     retain(env, new_image);
     release(env, old_image);
 
-    let layer: id = msg![env; this layer];
-    let cg_image: CGImageRef = msg![env; new_image CGImage];
-    () = msg![env; layer setContents:cg_image];
+    if env.objc.borrow::<UIImageViewHostObject>(this).started.is_none() {
+        show_image(env, this, new_image);
+    }
 }
 
 - (id)animationImages {
@@ -102,14 +178,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setAnimationImages:(id)images {
     let frames: id = msg![env; images copy];
+    let count: u32 = msg![env; frames count];
     let state = env.objc.borrow_mut::<UIImageViewHostObject>(this);
     let old = std::mem::replace(&mut state.frames, frames);
+    state.count = count;
+    state.current = None;
+    let playing = state.started.is_some();
     release(env, old);
-    // Use the first frame until timed frame playback is implemented.
-    let count: u32 = msg![env; frames count];
-    if count != 0 {
-        let image: id = msg![env; frames objectAtIndex:0u32];
-        () = msg![env; this setImage:image];
+    if playing {
+        let now = crate::host::guest_now();
+        env.objc.borrow_mut::<UIImageViewHostObject>(this).started = Some(now);
+        advance(env, this, now);
     }
 }
 - (NSTimeInterval)animationDuration {
@@ -119,12 +198,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<UIImageViewHostObject>(this).duration = duration;
 }
 
-- (())startAnimating {
-    log!("TODO: [(UIImageView*) {:?} startAnimating]", this);
+- (i32)animationRepeatCount {
+    env.objc.borrow::<UIImageViewHostObject>(this).repeats
 }
-
+- (())setAnimationRepeatCount:(i32)repeats {
+    env.objc.borrow_mut::<UIImageViewHostObject>(this).repeats = repeats.max(0);
+}
+- (bool)isAnimating {
+    env.objc.borrow::<UIImageViewHostObject>(this).started.is_some()
+}
+- (())startAnimating {
+    let now = crate::host::guest_now();
+    let state = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    if state.count == 0 || state.started.is_some() { return; }
+    state.started = Some(now);
+    state.current = None;
+    env.framework_state.uikit.ui_view.animating_images.push(this);
+    advance(env, this, now);
+}
 - (())stopAnimating {
-    log!("TODO: [(UIImageView*) {:?} stopAnimating]", this);
+    let state = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    if state.started.take().is_none() { return; }
+    let image = state.image;
+    env.framework_state.uikit.ui_view.animating_images.retain(|&view| view != this);
+    show_image(env, this, image);
 }
 
 @end

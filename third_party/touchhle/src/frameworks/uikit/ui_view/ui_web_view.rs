@@ -32,6 +32,7 @@ struct WebView {
     scroll: id,   // owned by subviews
     request: id,
     scales: bool,
+    data_detector_types: u32,
     loading: bool,
     generation: u64,
 }
@@ -305,6 +306,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 - (id)scrollView { env.objc.borrow::<WebView>(this).scroll }
+// Keep requested traits when displaying local documents. No host actions
+// are opened automatically for detected numbers, addresses or links.
+- (u32)dataDetectorTypes { env.objc.borrow::<WebView>(this).data_detector_types }
+- (())setDataDetectorTypes:(u32)types { env.objc.borrow_mut::<WebView>(this).data_detector_types = types; }
+- (bool)detectsPhoneNumbers { env.objc.borrow::<WebView>(this).data_detector_types & 1 != 0 }
+- (())setDetectsPhoneNumbers:(bool)detect {
+    let types = &mut env.objc.borrow_mut::<WebView>(this).data_detector_types;
+    *types = (*types & !1) | u32::from(detect);
+}
 - (bool)scalesPageToFit { env.objc.borrow::<WebView>(this).scales }
 - (())setScalesPageToFit:(bool)scales { env.objc.borrow_mut::<WebView>(this).scales = scales; }
 - (id)delegate { env.objc.borrow::<WebView>(this).delegate }

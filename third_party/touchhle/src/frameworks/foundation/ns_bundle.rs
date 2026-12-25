@@ -5,17 +5,14 @@
  */
 //! `NSBundle`.
 
-use super::{ns_array, ns_string, NSNotFound, NSRange, NSUInteger};
+use super::{ns_array, ns_string, NSUInteger};
 use crate::bundle::Bundle;
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_foundation::cf_bundle::{
     CFBundleCopyBundleLocalizations, CFBundleCopyPreferredLocalizationsFromArray,
 };
-use crate::frameworks::foundation::ns_string::{
-    from_rust_string, to_rust_string, NSUTF8StringEncoding,
-};
+use crate::frameworks::foundation::ns_string::{from_rust_string, to_rust_string};
 use crate::fs::{resolve_path, GuestPath};
-use crate::mem::{ConstVoidPtr, MutPtr, Ptr};
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
     HostObject, NSZonePtr,
@@ -606,95 +603,120 @@ fn path_for_resource_helper(
 /// the caller to retain it.
 /// [String Resources reference](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/LoadingResources/Strings/Strings.html#//apple_ref/doc/uid/10000051i-CH6)
 fn load_strings_as_standard_format(env: &mut Environment, dict_url: id) -> id {
-    let res: id = msg_class![env; NSMutableDictionary new];
-    // TODO: avoid loading whole file in memory
-    let data: id = msg_class![env; NSData dataWithContentsOfURL:dict_url];
-    assert!(data != nil); // TODO
-    let length: NSUInteger = msg![env; data length];
-    assert!(length > 2);
-    let bytes: ConstVoidPtr = msg![env; data bytes];
-    let maybe_bom = env.mem.bytes_at(bytes.cast(), 2);
-    assert!(maybe_bom[0..2] != [0xFE, 0xFF] && maybe_bom[0..2] != [0xFF, 0xFE]); // TODO: UTF-16 cases
-    let strings_str = msg_class![env; NSString alloc];
-    let strings_str: id = msg![env; strings_str initWithData:data encoding:NSUTF8StringEncoding];
-    assert!(strings_str != nil); // TODO
-
-    let comment_start = ns_string::get_static_str(env, "/*");
-    let comment_end = ns_string::get_static_str(env, "*/");
-    let equal_sign = ns_string::get_static_str(env, "=");
-    let semicolon = ns_string::get_static_str(env, ";");
-
-    let null_ptr: MutPtr<id> = Ptr::null();
-
-    let scanner: id = msg_class![env; NSScanner scannerWithString:strings_str];
-    release(env, strings_str);
-    while !msg![env; scanner isAtEnd] {
-        while msg![env; scanner scanString:comment_start intoString:null_ptr] {
-            // Assume no nested comments!
-            let _: bool = msg![env; scanner scanUpToString:comment_end intoString:null_ptr];
-            let has_comment_end: bool =
-                msg![env; scanner scanString:comment_end intoString:null_ptr];
-            assert!(has_comment_end);
-            if msg![env; scanner isAtEnd] {
-                break;
-            }
-        }
-        if msg![env; scanner isAtEnd] {
-            break;
-        }
-        let key: id = scan_quoted_sanitized(env, scanner);
-
-        let _: bool = msg![env; scanner scanUpToString:equal_sign intoString:null_ptr];
-        let has_equal_sign: bool = msg![env; scanner scanString:equal_sign intoString:null_ptr];
-        assert!(has_equal_sign);
-
-        let val: id = scan_quoted_sanitized(env, scanner);
-
-        let has_semicolon: bool = msg![env; scanner scanString:semicolon intoString:null_ptr];
-        assert!(has_semicolon);
-
-        log_dbg!(
-            "Parsed strings: '{}' -> '{}'",
-            to_rust_string(env, key),
-            to_rust_string(env, val)
-        );
-        () = msg![env; res setObject:val forKey:key];
+    // Use NSString's encoding detection, including UTF-16 in both byte orders.
+    let text: id = msg_class![env; NSString stringWithContentsOfURL:dict_url];
+    if text == nil {
+        return nil;
     }
-
-    let res_imm = msg![env; res copy];
-    release(env, res);
-    autorelease(env, res_imm)
+    let source = to_rust_string(env, text).into_owned();
+    let Some(strings) = parse_strings(&source) else {
+        log!("Invalid strings table, falling back to default values");
+        return nil;
+    };
+    let dict: id = msg_class![env; NSMutableDictionary new];
+    for (key, value) in strings {
+        let key = from_rust_string(env, key);
+        let value = from_rust_string(env, value);
+        () = msg![env; dict setObject:value forKey:key];
+        release(env, key);
+        release(env, value);
+    }
+    autorelease(env, dict)
 }
 
-fn scan_quoted_sanitized(env: &mut Environment, scanner: id) -> id {
-    let quote = ns_string::get_static_str(env, "\"");
-    let null_ptr: MutPtr<id> = Ptr::null();
-    let res_ptr: MutPtr<id> = env.mem.alloc_and_write(Ptr::null());
+// A strings table may contain comments, escaped quotes, and UTF-16 escapes.
+// Parse the whole file before populating the cache, so a truncated translation
+// falls back to the application's default instead of terminating the app.
+fn parse_strings(mut source: &str) -> Option<Vec<(String, String)>> {
+    fn skip(mut s: &str) -> Option<&str> {
+        loop {
+            s = s.trim_start();
+            if let Some(comment) = s.strip_prefix("/*") {
+                s = comment.split_once("*/")?.1;
+            } else if let Some(comment) = s.strip_prefix("//") {
+                s = comment
+                    .split_once(['\r', '\n'])
+                    .map_or("", |(_, rest)| rest);
+            } else {
+                return Some(s);
+            }
+        }
+    }
+    fn read(s: &mut &str) -> Option<String> {
+        *s = skip(s)?;
+        let Some(quoted) = s.strip_prefix('"') else {
+            let end = s.find(|c: char| c.is_whitespace() || matches!(c, ';' | '='))?;
+            if end == 0 {
+                return None;
+            }
+            let (token, rest) = s.split_at(end);
+            *s = rest;
+            return Some(token.to_owned());
+        };
+        let mut chars = quoted.chars();
+        let mut value = Vec::<u16>::new();
+        loop {
+            let c = match chars.next()? {
+                '"' => {
+                    *s = chars.as_str();
+                    return String::from_utf16(&value).ok();
+                }
+                '\\' => match chars.next()? {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    '\n' => continue,
+                    'u' | 'U' => {
+                        let mut code = 0u16;
+                        for _ in 0..4 {
+                            code = (code << 4) | chars.next()?.to_digit(16)? as u16;
+                        }
+                        value.push(code);
+                        continue;
+                    }
+                    other => other,
+                },
+                other => other,
+            };
+            value.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        }
+    }
 
-    let orig_skip_set = msg![env; scanner charactersToBeSkipped];
-    retain(env, orig_skip_set);
+    let mut entries = Vec::new();
+    loop {
+        source = skip(source)?;
+        if source.is_empty() {
+            return Some(entries);
+        }
+        let key = read(&mut source)?;
+        source = skip(source)?;
+        let value = if let Some(rest) = source.strip_prefix('=') {
+            source = rest;
+            read(&mut source)?
+        } else {
+            key.clone()
+        };
+        source = skip(source)?.strip_prefix(';')?;
+        entries.push((key, value));
+    }
+}
 
-    let has_open_quote: bool = msg![env; scanner scanString:quote intoString:null_ptr];
-    assert!(has_open_quote);
-    // Should not skip chars at the beginning!
-    () = msg![env; scanner setCharactersToBeSkipped:nil];
-    let _: bool = msg![env; scanner scanUpToString:quote intoString:res_ptr];
-    () = msg![env; scanner setCharactersToBeSkipped:orig_skip_set];
-    release(env, orig_skip_set);
-    let has_end_quote: bool = msg![env; scanner scanString:quote intoString:null_ptr];
-    assert!(has_end_quote);
-
-    let res = env.mem.read(res_ptr);
-    env.mem.free(res_ptr.cast());
-    assert!(res != nil); // TODO
-
-    // TODO: implement generic parsing approach for unquoting
-    let quoted_newline: id = ns_string::get_static_str(env, "\\n");
-    let unquoted_newline: id = ns_string::get_static_str(env, "\n");
-    let res = msg![env; res stringByReplacingOccurrencesOfString:quoted_newline withString:unquoted_newline];
-
-    let backslash = ns_string::get_static_str(env, "\\");
-    let range: NSRange = msg![env; res rangeOfString:backslash];
-    assert!(range.location == NSNotFound as NSUInteger); // TODO
-    res
+#[test]
+fn strings_escapes_and_comments() {
+    let sample = r#"/* Greeting */ "hi" = "\"hello\"\n\UD83D\UDE00"; // note
+        empty = ""; "one"; path="a\\b"; "#;
+    assert_eq!(
+        parse_strings(sample).unwrap(),
+        vec![
+            ("hi".into(), "\"hello\"\n😀".into()),
+            ("empty".into(), "".into()),
+            ("one".into(), "one".into()),
+            ("path".into(), "a\\b".into()),
+        ]
+    );
+    for invalid in ["/*", "a=", "name = \"bad\\", "\"bad\" = \"\\U00ff"] {
+        assert!(parse_strings(invalid).is_none());
+    }
 }

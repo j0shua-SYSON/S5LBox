@@ -35,7 +35,7 @@ pub(super) fn scalar_size(kind: u8) -> Option<NSUInteger> {
 
 /// Size and alignment on 32-bit Darwin ARM. Longs and pointers are 4 bytes,
 /// and even double-width values have at most 4-byte alignment in aggregates.
-fn layout(ty: &[u8], depth: u8) -> Option<(u32, u32)> {
+pub(super) fn layout(ty: &[u8], depth: u8) -> Option<(u32, u32)> {
     if depth > 32 {
         return None;
     }
