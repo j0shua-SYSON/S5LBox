@@ -363,6 +363,12 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     _home.accessibilityHint=@"Close the app and return to the launcher.";
     [_home setImage:[UIImage systemImageNamed:@"house.fill"] forState:UIControlStateNormal];
 }
+- (NSString *)tiltAngleKey {
+    return [NSString stringWithFormat:@"TouchHLETiltAngle-%@/%@",self.instanceID,self.appIdentifier];
+}
+- (NSArray<NSNumber *> *)tiltAngles {
+    return @[@0,@15,@25,@30,@45,@60,@90];
+}
 - (NSString *)rotationKey {
     return [NSString stringWithFormat:@"TouchHLERotation-%@/%@",self.instanceID,self.appIdentifier];
 }
@@ -769,6 +775,8 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     } else {
         _tiltPad=[[HLETiltPad alloc] initWithFrame:CGRectZero];
         _tiltPad.surface=_surface;
+        NSInteger angle=[NSUserDefaults.standardUserDefaults integerForKey:self.tiltAngleKey];
+        if ([self.tiltAngles containsObject:@(angle)]) _tiltPad.restingDegrees=angle;
         [_tiltPad centerTilt];
         [self.view addSubview:_tiltPad];
     }
@@ -785,13 +793,15 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"Resting Angle"
         message:@"The pad returns to this angle when you lift your finger."
         preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSNumber *choice in @[@0,@15,@25,@30,@45,@60,@90]) {
+    for (NSNumber *choice in self.tiltAngles) {
         NSInteger degrees=choice.integerValue;
         NSString *title=degrees==0?@"Flat (0°)":degrees==90?@"Upright (90°)":
             [NSString stringWithFormat:@"%ld°",(long)degrees];
         UIAlertAction *item=[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action) {
                 if (self->_closing || self->_finished) return;
+                if (degrees) [NSUserDefaults.standardUserDefaults setInteger:degrees forKey:self.tiltAngleKey];
+                else [NSUserDefaults.standardUserDefaults removeObjectForKey:self.tiltAngleKey];
                 self->_tiltPad.restingDegrees=degrees;
                 [self->_tiltPad centerTilt];
             }];

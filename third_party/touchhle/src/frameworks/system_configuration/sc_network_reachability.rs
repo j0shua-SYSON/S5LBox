@@ -119,20 +119,28 @@ fn SCNetworkReachabilityCreateWithAddress(
     let isa = env
         .objc
         .get_known_class("_touchHLE_SCNetworkReachability", &mut env.mem);
-    let address_val = env.mem.read(address);
+    if address.is_null() {
+        return nil;
+    }
+    let raw = env.mem.read(address);
+    let ipv4 = raw.to_sockaddr_v4();
+    // IPv6 reachability queries are valid even when we have no IPv6 route.
+    if ipv4.is_none() && !raw.is_ipv6() {
+        return nil;
+    }
     let res = env.objc.alloc_object(
         isa,
         Box::new(SCNetworkReachabilityHostObject {
-            address: Some(address_val.to_sockaddr_v4()),
+            address: ipv4,
             ..Default::default()
         }),
         &mut env.mem,
     );
     log_dbg!(
-        "SCNetworkReachabilityCreateWithAddress({:?}, {:?} ({})) -> {:?}",
+        "SCNetworkReachabilityCreateWithAddress({:?}, {:?} ({:?})) -> {:?}",
         allocator,
         address,
-        address_val.to_sockaddr_v4(),
+        ipv4,
         res
     );
     res

@@ -805,6 +805,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, object)
 }
 
+- (())exchangeObjectAtIndex:(NSUInteger)first withObjectAtIndex:(NSUInteger)second {
+    let values = &mut env.objc.borrow_mut::<ArrayHostObject>(this).array;
+    values.swap(first as usize, second as usize);
+}
+
 - (())replaceObjectAtIndex:(NSUInteger)index withObject:(id)obj {
     retain(env, obj);
     let object = std::mem::replace(&mut env.objc.borrow_mut::<ArrayHostObject>(this).array[index as usize], obj);

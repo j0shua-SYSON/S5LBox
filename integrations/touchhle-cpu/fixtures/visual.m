@@ -143,10 +143,15 @@ static int replacementMethod(id self,SEL selector) { (void)self; (void)selector;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
 #endif
+extern const char *class_getName(Class);
+extern const char *object_getClassName(id);
 static unsigned methods_smoke(void) {
     unsigned failures=0;
     RuntimeBase *base=[[RuntimeBase alloc] init];
     RuntimeChild *child=[[RuntimeChild alloc] init];
+    const char *className=object_getClassName(child);
+    failures += !className || strcmp(className,"RuntimeChild") || className!=class_getName([RuntimeChild class]);
+    failures += strcmp(object_getClassName(0),"nil") || strcmp(object_getClassName([NSObject class]),"NSObject");
     Method first=class_getInstanceMethod([RuntimeBase class],@selector(first));
     Method second=class_getInstanceMethod([RuntimeBase class],@selector(second));
     failures += !first || !second || first==second;
@@ -609,6 +614,9 @@ extern _Bool OSSpinLockTry(volatile int *);
 extern void OSSpinLockLock(volatile int *);
 extern void OSSpinLockUnlock(volatile int *);
 extern int OSAtomicAdd32(int,volatile int *);
+extern int OSAtomicOr32Barrier(unsigned,volatile unsigned *);
+extern int OSAtomicAnd32(unsigned,volatile unsigned *);
+extern int OSAtomicXor32Barrier(unsigned,volatile unsigned *);
 @interface SpinProbe : NSObject {
 @public volatile int lock,ready,entered;
 }
@@ -655,6 +663,10 @@ static unsigned spinlock_smoke(void) {
     OSSpinLockUnlock(&p->lock);
     for (unsigned i=0;i<1000 && ![worker isFinished];i++) [NSThread sleepForTimeInterval:0.001];
     failures+=![worker isFinished] || !p->entered || p->lock;
+    volatile unsigned bits=0x12;
+    failures += (unsigned)OSAtomicOr32Barrier(0x80000021,&bits)!=0x80000033u || bits!=0x80000033u;
+    failures += OSAtomicAnd32(0x73,&bits)!=0x33 || bits!=0x33;
+    failures += OSAtomicXor32Barrier(0x63,&bits)!=0x50 || bits!=0x50;
     volatile int value=0x7fffffff;
     failures+=OSAtomicAdd32(1,&value)!=(-2147483647-1);
     [worker release]; [p release];
@@ -2547,6 +2559,7 @@ typedef struct { unsigned location,length; } NSRange;
 - (unsigned)indexOfObjectIdenticalTo:(id)object;
 @end
 @interface NSMutableArray (ArrayRangeTests)
+- (void)exchangeObjectAtIndex:(unsigned)index withObjectAtIndex:(unsigned)other;
 - (void)removeObjectsInRange:(NSRange)range;
 - (void)removeObject:(id)object;
 - (void)removeObjectIdenticalTo:(id)object;
@@ -2554,6 +2567,12 @@ typedef struct { unsigned location,length; } NSRange;
 - (void)removeObjectsInArray:(id)array;
 @end
 @interface UITextField : UIControl
+- (void)setLeftView:(id)view;
+- (void)setRightView:(id)view;
+- (void)setLeftViewMode:(int)mode;
+- (void)setRightViewMode:(int)mode;
+- (id)leftView;
+- (id)rightView;
 - (void)setDelegate:(id)delegate;
 - (void)setText:(id)text;
 - (id)text;
@@ -2633,16 +2652,28 @@ static unsigned text_input_smoke(void) {
     probe->holdFocus=1;
     failures += [view endEditing:0] || [field becomeFirstResponder] || ![view isFirstResponder];
     failures += ![view endEditing:1] || [view isFirstResponder] || probe->ended!=1;
+    UIView *icon=[[UIView alloc] initWithFrame:(CGRect){{0,0},{16,16}}];
+    UIView *suffix=[[UIView alloc] initWithFrame:(CGRect){{0,0},{24,12}}];
+    [field setLeftView:icon]; [field setRightView:suffix];
+    [field setLeftViewMode:3]; [field setRightViewMode:1];
+    [field layoutSubviews];
+    failures += [field leftView]!=icon || [field rightView]!=suffix;
+    failures += [icon isHidden] || ![suffix isHidden] || [icon frame].origin.y!=16;
     [field setPlaceholder:@"Name"];
     [field setSecureTextEntry:1];
     failures += ![field isSecureTextEntry] || ![[field placeholder] isEqualToString:@"Name"] || [field hasText];
     failures += ![field becomeFirstResponder];
+    failures += [suffix isHidden] || [suffix frame].origin.x!=136 || [suffix frame].origin.y!=18;
     [field insertText:@"z\U0001f600"];
     [field deleteBackward];
     failures += ![[field text] isEqualToString:@"z"] || ![field hasText];
     [field deleteBackward]; [field deleteBackward];
     failures += [field hasText];
     failures += ![view becomeFirstResponder] || [field isFirstResponder];
+    failures += ![suffix isHidden];
+    [field setLeftView:0]; [field setRightView:0];
+    failures += [field leftView]!=0 || [field rightView]!=0;
+    [icon release]; [suffix release];
     [view setEditable:0];
     failures += [view isFirstResponder] || probe->ended!=2;
     [view setDelegate:0]; [field release]; [view release]; [probe release];
@@ -3202,6 +3233,9 @@ static unsigned sort_smoke(void) {
     id objects[]={@"a",@"b"};
     NSMutableArray *single=[NSMutableArray arrayWithObject:objects[0]];
     NSMutableArray *pair=[NSMutableArray arrayWithObjects:objects count:2];
+    [pair exchangeObjectAtIndex:0 withObjectAtIndex:1];
+    [pair exchangeObjectAtIndex:1 withObjectAtIndex:1];
+    failures += [pair objectAtIndex:0]!=objects[1] || [pair objectAtIndex:1]!=objects[0];
     failures += [single count]!=1 || [pair count]!=2 || [[NSMutableArray arrayWithObjects:0] count]!=0;
     NSMutableArray *sequence=[NSMutableArray arrayWithObjects:@"a",@"b",@"b",@"c",@"b",@"a",0];
     NSArray *slice=[sequence subarrayWithRange:(NSRange){1,3}];
@@ -4447,6 +4481,7 @@ typedef struct {
     id (*description)(void *);
 } ReachContext;
 extern id SCNetworkReachabilityCreateWithName(void *,const char *);
+extern id SCNetworkReachabilityCreateWithAddress(void *,const void *);
 extern BOOL SCNetworkReachabilityGetFlags(id,unsigned *);
 extern BOOL SCNetworkReachabilitySetCallback(id,void(*)(id,unsigned,void *),const ReachContext *);
 extern BOOL SCNetworkReachabilityScheduleWithRunLoop(id,id,id);
@@ -4586,6 +4621,18 @@ static unsigned bridge_smoke(void) {
     CFRelease(snapshot); CFRelease(mutable);
     failures += arrayRetains!=8 || arrayReleases!=8;
     reachEvents=reachRetains=reachReleases=0;
+    unsigned char address[28]={28,30};
+    unsigned addressFlags=1;
+    id route=SCNetworkReachabilityCreateWithAddress(0,address);
+    failures += !route || !SCNetworkReachabilityGetFlags(route,&addressFlags) || addressFlags!=0;
+    if (route) CFRelease(route);
+    address[0]=0; address[1]=2;
+    route=SCNetworkReachabilityCreateWithAddress(0,address);
+    failures += !route || !SCNetworkReachabilityGetFlags(route,&addressFlags) || addressFlags!=0;
+    if (route) CFRelease(route);
+    address[0]=3;
+    failures += SCNetworkReachabilityCreateWithAddress(0,address)!=0;
+    failures += SCNetworkReachabilityCreateWithAddress(0,0)!=0;
     id reach=SCNetworkReachabilityCreateWithName(0,"fixture.invalid");
     ReachContext context={0,&reachEvents,retain_reach,release_reach,0};
     unsigned flags=1;

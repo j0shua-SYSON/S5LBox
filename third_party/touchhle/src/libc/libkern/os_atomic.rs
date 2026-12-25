@@ -12,9 +12,9 @@
 //! by other threads. So we consider host functions to be atomic!
 
 use crate::dyld::FunctionExports;
-use crate::export_c_func;
 use crate::mem::{MutPtr, MutVoidPtr};
 use crate::Environment;
+use crate::{export_c_func, export_c_func_aliased};
 
 fn OSAtomicAdd32(env: &mut Environment, amount: i32, value_ptr: MutPtr<i32>) -> i32 {
     OSAtomicAdd32Barrier(env, amount, value_ptr)
@@ -25,6 +25,24 @@ fn OSAtomicAdd32Barrier(env: &mut Environment, the_amount: i32, the_value: MutPt
     let new = curr.wrapping_add(the_amount);
     env.mem.write(the_value, new);
     new
+}
+
+fn OSAtomicOr32(env: &mut Environment, mask: u32, value: MutPtr<u32>) -> i32 {
+    let result = env.mem.read(value) | mask;
+    env.mem.write(value, result);
+    result as i32
+}
+
+fn OSAtomicAnd32(env: &mut Environment, mask: u32, value: MutPtr<u32>) -> i32 {
+    let result = env.mem.read(value) & mask;
+    env.mem.write(value, result);
+    result as i32
+}
+
+fn OSAtomicXor32(env: &mut Environment, mask: u32, value: MutPtr<u32>) -> i32 {
+    let result = env.mem.read(value) ^ mask;
+    env.mem.write(value, result);
+    result as i32
 }
 
 fn OSAtomicCompareAndSwap32(
@@ -103,6 +121,12 @@ fn OSMemoryBarrier(_env: &mut Environment) {
 }
 
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(OSAtomicOr32(_, _)),
+    export_c_func_aliased!("OSAtomicOr32Barrier", OSAtomicOr32(_, _)),
+    export_c_func!(OSAtomicAnd32(_, _)),
+    export_c_func_aliased!("OSAtomicAnd32Barrier", OSAtomicAnd32(_, _)),
+    export_c_func!(OSAtomicXor32(_, _)),
+    export_c_func_aliased!("OSAtomicXor32Barrier", OSAtomicXor32(_, _)),
     export_c_func!(OSAtomicAdd32(_, _)),
     export_c_func!(OSAtomicAdd32Barrier(_, _)),
     export_c_func!(OSAtomicCompareAndSwap32(_, _, _)),

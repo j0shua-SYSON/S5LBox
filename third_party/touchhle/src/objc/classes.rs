@@ -445,6 +445,7 @@ impl ClassHostObject {
 /// touchHLE to currently support, but which can be easily replaced with simple
 /// fakes.
 fn substitute_classes(
+    executable: &str,
     mem: &Mem,
     class: Class,
     metaclass: Class,
@@ -461,7 +462,8 @@ fn substitute_classes(
     if !(name.starts_with("AdMob")
         || name.starts_with("AdWhirl")
         || name.starts_with("AltAds")
-        || name.starts_with("FB") // Facebook
+        // Facebook's own views and controllers share the prefix with its SDK.
+        || (name.starts_with("FB") && executable != "Facebook")
         || name.starts_with("Flurry")
         || name.starts_with("Mobclix")
         || name.starts_with("OpenFeint")
@@ -651,7 +653,7 @@ impl ObjC {
             let class = mem.read(base + i);
             let metaclass = Self::read_isa(class, mem);
 
-            let name = if let Some(fakes) = substitute_classes(mem, class, metaclass) {
+            let name = if let Some(fakes) = substitute_classes(&bin.name, mem, class, metaclass) {
                 let (class_host_object, metaclass_host_object) = fakes;
 
                 assert!(class_host_object.name == metaclass_host_object.name);

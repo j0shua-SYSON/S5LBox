@@ -26,12 +26,28 @@ const UITextFieldTextDidEndEditingNotification: &str = "UITextFieldTextDidEndEdi
 const UITextFieldTextDidChangeNotification: &str = "UITextFieldTextDidChangeNotification";
 
 pub const CONSTANTS: ConstantExports = &[
-    ("_UITextFieldTextDidBeginEditingNotification", HostConstant::NSString(UITextFieldTextDidBeginEditingNotification)),
-    ("_UITextFieldTextDidEndEditingNotification", HostConstant::NSString(UITextFieldTextDidEndEditingNotification)),
-    ("_UITextFieldTextDidChangeNotification", HostConstant::NSString(UITextFieldTextDidChangeNotification)),
+    (
+        "_UITextFieldTextDidBeginEditingNotification",
+        HostConstant::NSString(UITextFieldTextDidBeginEditingNotification),
+    ),
+    (
+        "_UITextFieldTextDidEndEditingNotification",
+        HostConstant::NSString(UITextFieldTextDidEndEditingNotification),
+    ),
+    (
+        "_UITextFieldTextDidChangeNotification",
+        HostConstant::NSString(UITextFieldTextDidChangeNotification),
+    ),
 ];
 
+#[derive(Clone, Copy)]
+struct Accessory {
+    view: id,
+    mode: NSInteger,
+}
+
 struct UITextFieldHostObject {
+    accessories: [Accessory; 2],
     superclass: super::UIControlHostObject,
     delegate: id,
     text_label: id,
@@ -48,6 +64,7 @@ impl Default for UITextFieldHostObject {
     fn default() -> Self {
         Self {
             superclass: Default::default(),
+            accessories: [Accessory { view: nil, mode: 0 }; 2],
             delegate: nil,
             text_label: nil,
             text: nil,
@@ -61,8 +78,73 @@ impl Default for UITextFieldHostObject {
     }
 }
 
+fn set_accessory(env: &mut Environment, field: id, side: usize, view: id) {
+    let previous = env.objc.borrow::<UITextFieldHostObject>(field).accessories[side].view;
+    if previous == view {
+        return;
+    }
+    retain(env, view);
+    env.objc
+        .borrow_mut::<UITextFieldHostObject>(field)
+        .accessories[side]
+        .view = view;
+    if previous != nil {
+        () = msg![env; previous removeFromSuperview];
+        release(env, previous);
+    }
+    if view != nil {
+        () = msg![env; field addSubview:view];
+    }
+    layout_field(env, field);
+}
+
+fn layout_field(env: &mut Environment, field: id) {
+    let &UITextFieldHostObject {
+        text_label,
+        accessories,
+        ..
+    } = env.objc.borrow(field);
+    let editing = text_input::active(env, field);
+    let mut area: CGRect = msg![env; field bounds];
+    for (side, Accessory { view, mode }) in accessories.into_iter().enumerate() {
+        if view == nil {
+            continue;
+        }
+        let visible = match mode {
+            1 => editing,
+            2 => !editing,
+            3 => true,
+            _ => false,
+        };
+        let hidden = !visible;
+        () = msg![env; view setHidden:hidden];
+        if !visible {
+            continue;
+        }
+        let mut frame: CGRect = msg![env; view frame];
+        let width = frame.size.width.min(area.size.width).max(0.0);
+        frame.origin.y = area.origin.y + (area.size.height - frame.size.height) / 2.0;
+        area.size.width -= width;
+        frame.origin.x = area.origin.x;
+        if side == 0 {
+            area.origin.x += width;
+        } else {
+            frame.origin.x += area.size.width;
+        }
+        () = msg![env; view setFrame:frame];
+    }
+    () = msg![env; text_label setFrame:area];
+}
+
 fn update_label(env: &mut Environment, this: id) {
-    let &UITextFieldHostObject { text_label, text, placeholder, traits, color, .. } = env.objc.borrow(this);
+    let &UITextFieldHostObject {
+        text_label,
+        text,
+        placeholder,
+        traits,
+        color,
+        ..
+    } = env.objc.borrow(this);
     let length: NSUInteger = msg![env; text length];
     if length == 0 && placeholder != nil {
         let gray: id = msg_class![env; UIColor lightGrayColor];
@@ -129,7 +211,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())dealloc {
     text_input::detach(env, this);
-    let &UITextFieldHostObject { text_label, text, placeholder, color, .. } = env.objc.borrow(this);
+    let &UITextFieldHostObject { text_label, text, placeholder, color, accessories, .. } = env.objc.borrow(this);
+    for accessory in accessories {
+        release(env, accessory.view);
+    }
     release(env, text_label);
     release(env, text);
     release(env, placeholder);
@@ -138,9 +223,35 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())layoutSubviews {
-    let label = env.objc.borrow::<UITextFieldHostObject>(this).text_label;
-    let bounds: CGRect = msg![env; this bounds];
-    () = msg![env; label setFrame:bounds];
+    layout_field(env, this);
+}
+
+- (id)leftView {
+    env.objc.borrow::<UITextFieldHostObject>(this).accessories[0].view
+}
+- (())setLeftView:(id)view {
+    set_accessory(env, this, 0, view);
+}
+- (NSInteger)leftViewMode {
+    env.objc.borrow::<UITextFieldHostObject>(this).accessories[0].mode
+}
+- (())setLeftViewMode:(NSInteger)mode {
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).accessories[0].mode = mode;
+    layout_field(env, this);
+}
+
+- (id)rightView {
+    env.objc.borrow::<UITextFieldHostObject>(this).accessories[1].view
+}
+- (())setRightView:(id)view {
+    set_accessory(env, this, 1, view);
+}
+- (NSInteger)rightViewMode {
+    env.objc.borrow::<UITextFieldHostObject>(this).accessories[1].mode
+}
+- (())setRightViewMode:(NSInteger)mode {
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).accessories[1].mode = mode;
+    layout_field(env, this);
 }
 
 - (id)text {
@@ -336,6 +447,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         let empty = ns_string::get_static_str(env, "");
         () = msg![env; this setText:empty];
     }
+    layout_field(env, this);
     update_label(env, this);
     if text_input::responds(env, delegate, "textFieldDidBeginEditing:") {
         () = msg![env; delegate textFieldDidBeginEditing:this];
@@ -374,6 +486,7 @@ pub(crate) fn resign(env: &mut Environment, this: id, force: bool) -> bool {
         return false;
     }
     text_input::end(env, this);
+    layout_field(env, this);
     update_label(env, this);
     if text_input::responds(env, delegate, "textFieldDidEndEditing:") {
         () = msg![env; delegate textFieldDidEndEditing:this];

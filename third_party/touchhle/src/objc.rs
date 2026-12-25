@@ -45,7 +45,7 @@ pub use objects::{
 pub use properties::todo_objc_setter;
 pub use selectors::{selector, SEL};
 
-use crate::mem::ConstVoidPtr;
+use crate::mem::{ConstPtr, ConstVoidPtr};
 use crate::Environment;
 pub(crate) use classes::class_getMethodImplementation;
 use classes::{
@@ -90,6 +90,7 @@ pub struct ObjC {
     ///
     /// Look at the `isa` to get the metaclass for a class.
     classes: HashMap<String, Class>,
+    class_names: HashMap<Class, ConstPtr<u8>>,
 
     /// Mutexes used in @synchronized blocks (objc_sync_enter/exit).
     sync_mutexes: HashMap<id, MutexId>,
@@ -115,6 +116,7 @@ impl ObjC {
             selectors: HashMap::new(),
             objects: HashMap::new(),
             classes: HashMap::new(),
+            class_names: HashMap::new(),
             sync_mutexes: HashMap::new(),
             initializer_threads: HashMap::new(),
             message_type_info: None,
@@ -123,6 +125,27 @@ impl ObjC {
             observations: Default::default(),
         }
     }
+}
+
+// The Objective-C runtime owns the returned C strings for the lifetime of
+// the class. Keep them stable across repeated lookups, including metaclasses.
+fn class_getName(env: &mut Environment, class: Class) -> ConstPtr<u8> {
+    if let Some(&name) = env.objc.class_names.get(&class) {
+        return name;
+    }
+    let name = if class == nil {
+        "nil"
+    } else {
+        env.objc.get_class_name(class)
+    };
+    let ptr = env.mem.alloc_and_write_cstr(name.as_bytes()).cast_const();
+    env.objc.class_names.insert(class, ptr);
+    ptr
+}
+
+fn object_getClassName(env: &mut Environment, object: id) -> ConstPtr<u8> {
+    let class = object_getClass(env, object);
+    class_getName(env, class)
 }
 
 fn class_respondsToSelector(env: &mut Environment, class: Class, selector: SEL) -> bool {
@@ -196,6 +219,8 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(objc_sync_enter(_)),
     export_c_func!(objc_sync_exit(_)),
     export_c_func!(object_getClass(_)),
+    export_c_func!(class_getName(_)),
+    export_c_func!(object_getClassName(_)),
     export_c_func!(sel_registerName(_)),
     export_c_func!(sel_getName(_)),
     export_c_func!(sel_isEqual(_, _)),

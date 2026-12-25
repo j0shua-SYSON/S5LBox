@@ -92,20 +92,22 @@ impl sockaddr {
         addr.sa_data[2..6].copy_from_slice(&octets);
         addr
     }
-    /// Returns 4 bytes for ip and a port.
-    ///
-    /// Port is returned in the native endian format.
-    fn to_ipv4_parts(self) -> ([u8; 4], u16) {
-        assert!(self.sa_len == 16 || self.sa_len == 0);
-        assert_eq!(self.sa_family, AF_INET as u8);
-        let port = u16::from_be_bytes([self.sa_data[0], self.sa_data[1]]);
-        let ip = [
-            self.sa_data[2],
-            self.sa_data[3],
-            self.sa_data[4],
-            self.sa_data[5],
-        ];
-        (ip, port)
+    /// Older clients leave the Darwin length byte zero for an IPv4 address.
+    /// Never decode an IPv6 address or a short value as an IPv4 endpoint.
+    pub fn to_sockaddr_v4(self) -> Option<SocketAddrV4> {
+        if self.sa_family != AF_INET as u8 || !matches!(self.sa_len, 0 | 16) {
+            return None;
+        }
+        let [hi, lo, a, b, c, d, ..] = self.sa_data;
+        Some(SocketAddrV4::new(
+            [a, b, c, d].into(),
+            u16::from_be_bytes([hi, lo]),
+        ))
+    }
+
+    pub fn is_ipv6(&self) -> bool {
+        const AF_INET6: u8 = 30;
+        self.sa_family == AF_INET6 && matches!(self.sa_len, 0 | 28)
     }
     fn from_sockaddr_v4(addr: &SocketAddr) -> Self {
         // Only IPV4 for the moment
@@ -114,10 +116,6 @@ impl sockaddr {
             unreachable!()
         };
         sockaddr::from_ipv4_parts(ipv4addr.ip().octets(), ipv4addr.port())
-    }
-    pub fn to_sockaddr_v4(self) -> SocketAddrV4 {
-        let (ip, port) = self.to_ipv4_parts();
-        SocketAddrV4::new(ip.into(), port)
     }
 }
 
@@ -343,7 +341,10 @@ fn bind(
     let type_ = socket_host_object.type_;
     assert!(type_ == SOCK_STREAM || type_ == SOCK_DGRAM);
 
-    assert_eq!(address_len, guest_size_of::<sockaddr>());
+    if address.is_null() || address_len != guest_size_of::<sockaddr>() {
+        set_errno(env, EINVAL);
+        return -1;
+    }
     let sockaddr_val = env.mem.read(address);
     log_dbg!(
         "bind({}, {:?} ({:?}), {})",
@@ -353,7 +354,10 @@ fn bind(
         address_len
     );
 
-    let socket_address = sockaddr_val.to_sockaddr_v4();
+    let Some(socket_address) = sockaddr_val.to_sockaddr_v4() else {
+        set_errno(env, crate::libc::errno::EAFNOSUPPORT);
+        return -1;
+    };
     let type_str = match type_ {
         SOCK_STREAM => "TCP",
         SOCK_DGRAM => "UDP",
@@ -435,7 +439,10 @@ fn connect(
     let type_ = socket_host_object.type_;
     assert!(type_ == SOCK_STREAM);
 
-    assert_eq!(address_len, guest_size_of::<sockaddr>());
+    if address.is_null() || address_len != guest_size_of::<sockaddr>() {
+        set_errno(env, EINVAL);
+        return -1;
+    }
     let sockaddr_val = env.mem.read(address);
     log_dbg!(
         "connect({:?} ({:?}), {})",
@@ -444,7 +451,10 @@ fn connect(
         address_len
     );
 
-    let socket_address = sockaddr_val.to_sockaddr_v4();
+    let Some(socket_address) = sockaddr_val.to_sockaddr_v4() else {
+        set_errno(env, crate::libc::errno::EAFNOSUPPORT);
+        return -1;
+    };
     log_dbg!("connect: socket address {:?}", socket_address);
 
     assert!(State::get(env)
@@ -1015,9 +1025,15 @@ fn sendto(
 
     assert_eq!(flags, 0); // TODO
 
-    assert_eq!(dest_address_len, guest_size_of::<sockaddr>());
+    if dest_address.is_null() || dest_address_len != guest_size_of::<sockaddr>() {
+        set_errno(env, EINVAL);
+        return -1;
+    }
     let sockaddr_val = env.mem.read(dest_address);
-    let socket_address = sockaddr_val.to_sockaddr_v4();
+    let Some(socket_address) = sockaddr_val.to_sockaddr_v4() else {
+        set_errno(env, crate::libc::errno::EAFNOSUPPORT);
+        return -1;
+    };
     log_dbg!(
         "sendto({}, {:?}, {}, {}, {:?} ({:?}, {:?}), {})",
         socket,
