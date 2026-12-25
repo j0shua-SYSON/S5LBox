@@ -114,5 +114,16 @@
     // Returning from the background must preserve the current navigation stack.
     [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome]; [app activate];
     XCTAssertTrue([app.navigationBars[@"Advanced"] waitForExistenceWithTimeout:10]);
+    XCUIElement *licenses = app.cells[@"s5lbox.settings.licenses"];
+    for (int i = 0; i < 3 && !licenses.hittable; ++i) [app.tables.firstMatch swipeUp];
+    XCTAssertTrue(licenses.hittable);
+    [licenses tap];
+    XCTAssertTrue([app.navigationBars[@"Licenses"] waitForExistenceWithTimeout:10]);
+    XCUIElement *notice = app.staticTexts[@"Guest package service"];
+    XCTAssertTrue([notice waitForExistenceWithTimeout:5]);
+    [notice tap];
+    XCUIElement *reader = app.textViews[@"s5lbox.license-text"];
+    XCTAssertTrue([reader waitForExistenceWithTimeout:5]);
+    XCTAssertTrue([[reader.value description] containsString:@"Apple Public Source"]);
 }
 @end

@@ -33,8 +33,12 @@ CI tests. The package helper authenticates a forked file-service child without
 giving it the parent's capability or root privileges. The native USB adapter
 uses a deadline per exchange and never reconnects an uncertain operation.
 Emulated `fcntl` record locks reach the guest kernel; blocking locks yield the
-guest thread and remain cancelable. Launch exclusion and end-to-end shared-file
-device validation remain pending; this is not a user-facing shared-files mode.
+guest thread and remain cancelable. The launch guard prevents a second copy of the same
+app from opening in the running guest. The offline Apps tab takes an exclusive
+lease on a stopped machine's HFSX disk and uses the same app container.
+[Integration notes](../../integrations/touchhle-cpu/README.md) describe both
+paths and their device checks. See [licenses](../../docs/licenses.md) for
+source and notice locations.
 
 Included dependency sources are pinned to OpenAL Soft
 `23c8a35505fe6ab7a5c87754911a133b23ac75cf`, stb

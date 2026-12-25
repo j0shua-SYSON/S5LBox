@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.2.0 — 2026-12-25
+
+### Added
+
+- Launch supported ARMv6 apps from the new [Apps tab](docs/apps.md) with a
+  modified version of touchHLE and S5LBox's interpreter. This preview works
+  without starting iPhone OS. Network access in touchHLE is unavailable.
+- Select a machine profile, browse installed apps, search Legacy Store or install
+  an IPA on a shut-down machine. Apps and iPhone OS share its installation
+  registry, documents and preferences. Each profile keeps its own disk.
+- Choose touchHLE for individual SpringBoard icons on a running jailbroken
+  machine with the guest support package installed.
+- Pause, rotate and recenter the picture. Use device motion or an on-screen
+  tilt pad with an adjustable resting angle. Manual rotation is remembered
+  per app and machine.
+- Adapt the interface to iPad rotation and resizable windows.
+- Keep multiple [firmware imports](docs/firmware-library.md), choose a default
+  and select firmware for new machines. Support Whited00r 7.1 Normal for iPhone 3G.
+- Read bundled licenses, acknowledgements and the source revision in
+  App Settings → Advanced → Licenses.
+
+### Fixed and improved
+
+- Request shutdown and restart directly from the guest, replacing the
+  simulated power-slider gesture. Keep the guest running at full speed
+  while it closes services.
+- Correct repeated graphics during iFile and Activator transitions, and
+  fix clipping and scrolling artifacts in WebKit views.
+- Keep the Packages catalog available for the current boot across screen
+  changes and failed installs. Cancel a refresh without disconnecting.
+  Check the guest firmware before selecting dependency versions.
+- Restore BigBoss in Packages and add InvoxiPlayGames to its default sources.
+  Add InvoxiPlayGames to Cydia on fresh stock jailbreaks and retry incomplete
+  repository indexes during first-boot recovery.
+- Allow changing stock checksum verification after importing firmware.
+  Existing imports keep their own validation settings.
+
 ## 1.1.0 — 2026-10-19
 
 Legacy Store, live guest Files, and reliability improvements. See the

@@ -29,7 +29,7 @@ it executes compression, SQL queries and XML parsing in the guest CPU.
 ## `libstdc++.6.0.9.dylib`
 
 * Alias: `libstdc++.6.dylib`
-* License: GNU GPL v2 or later (see `COPYING.libstdc++`)
+* License: GNU GPL v2 or later (see `COPYING.libstdcxx`)
 * Binary origin: `/usr/lib/` of `iPhoneOS4.0.sdk` from `xcode_3.2.3_and_ios_sdk_4.0.1.dmg`
 * Source code: <https://github.com/apple-oss-distributions/libstdcxx/tree/libstdcxx-39>
 

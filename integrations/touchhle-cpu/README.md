@@ -13,16 +13,58 @@ thread-local registers. Faults remain latched until a context is restored.
 Run `cargo test --manifest-path integrations/touchhle-cpu/Cargo.toml --release`
 from the repository root. The CMake `arm_user` test exercises the C boundary.
 
-## Using the feature build
+## Building for iOS
 
-The feature branch includes a separate-container iPhone test app, built with
-`app/project-touchhle.yml`. It does not replace the normal S5LBox app or its
-machines, and is not included in release 1.1.0.
-The iPhone app links the optimized Rust release library. Panic unwinding is
-retained so guest faults and stop requests return through the host boundary
-instead of terminating S5LBox.
+For user instructions see [Using Apps](../../docs/apps.md). The
+[touchhle-tests workflow](../../.github/workflows/touchhle-tests.yml) builds
+the integrated app. Run it on the revision you want to test. The
+**S5LBox-iOS-with-Apps** artifact contains `S5LBox.ipa` with both tabs.
+**S5LBox-touchHLE-test-app** uses a separate app identifier and data
+container. The standalone `ios-build` workflow tests the Machines-only build.
 
-The feature build now separates **Apps** and **Machines**. Apps reads installed
+To reproduce the integrated build on macOS, start in a clean checkout with
+Xcode, stable Rust, PowerShell, CMake, Python 3 and XcodeGen 2.46.0.
+The workflow contains the complete commands, including the release flags.
+
+1. Follow the `interpreter-runtime` steps to unpack the community SDK
+   v0.3.7 and run [build_guest_hle.ps1](../../tools/build_guest_hle.ps1).
+   Place the resulting `s5lbox-hle-launch.deb` in `work/hle-guest-package`.
+2. Export the `ios-library` job's environment with the checkout root in
+   place of the workspace variable. Install the `aarch64-apple-ios` target
+   and build the library with the locked dependencies.
+
+   ```sh
+   rustup target add --toolchain stable aarch64-apple-ios
+   cargo +stable build --release --locked --target aarch64-apple-ios \
+     --manifest-path third_party/touchhle/Cargo.toml --lib
+   ```
+
+3. Generate the static handlers, create the Xcode project and build the
+   unsigned host. Run once per clean staging directory.
+
+   ```sh
+   mkdir -p app/Generated
+   python3 tools/gen_a64_static.py app/Generated/a64_static_handlers.S
+   xcodegen generate --spec app/project-touchhle.yml
+   xcodebuild -project app/S5LBox.xcodeproj -target S5LBox -configuration Release \
+     -sdk iphoneos -arch arm64 CONFIGURATION_BUILD_DIR="$PWD/work/hle-integrated" \
+     PRODUCT_BUNDLE_IDENTIFIER=com.j0shua.S5LBox S5LBOX_DISPLAY_NAME=S5LBox \
+     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+   python3 tools/package_touchhle_ios.py
+   ```
+
+The [packager](../../tools/package_touchhle_ios.py) adds
+[notices](../../docs/licenses.md) and produces both identities from the same
+unsigned executable. It checks the bundles and their ad hoc signatures.
+Install `work/hle-release/S5LBox.ipa` with your own signing setup. Use
+`work/hle-integrated-package/S5LBox-touchHLE.ipa` for isolated device tests.
+
+The iPhone app links the optimized Rust release library. Panic unwinding
+allows the host boundary to catch guest faults and stop requests.
+
+## How Apps shares a machine
+
+Apps reads installed
 user-app containers directly from the machine's HFSX disk and runs touchHLE
 without starting the full-system emulator or virtual USB. An existing saved
 machine must first shut down cleanly; its RAM checkpoint is never discarded
@@ -103,6 +145,7 @@ and controls fit above a docked keyboard.
 Games that request the accelerometer use device motion by default. For a
 touch alternative, choose **Show Tilt Pad**. Drag to steer, then release to
 return to the **Resting Angle**. Try 25° for Super Monkey Ball Lite's tutorial.
+The chosen angle is stored per app and machine.
 Choose **Use Device Motion** to switch back.
 
 See [compatibility checks](COMPATIBILITY.md) for tested app versions, gameplay,

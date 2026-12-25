@@ -1,39 +1,34 @@
 # Architecture
 
-S5LBox is a **full-system, low-level emulator project**. It does not fake or
-reimplement iPhone OS — it emulates the *hardware* (the Samsung **S5L8900** SoC
-and its ARM1176JZF-S core). The long-term target is for Apple's boot ROM, iBoot,
-XNU kernel, `launchd`, and SpringBoard to run on top of it, believing they are on
-a real 2009-era iPhone. Today `bootkernel` bypasses SecureROM and iBoot and
-synthesizes the handoff into XNU; executing the full chain remains future work.
+S5LBox has two ways to run software. Both use the same machine profile.
 
-That target — a genuine Apple OS booting on emulated silicon — is why the design
-looks the way it does.
+| | Machines | Apps |
+| --- | --- | --- |
+| Execution | S5L8900 hardware emulation, XNU and iPhone OS services | ARMv6 user-mode interpreter and a modified touchHLE runtime |
+| App files | Guest filesystem, with live host access over virtual USB | Exclusive access to the stopped machine's HFSX disk |
+| Network | Guest networking when enabled | Offline inside touchHLE |
+| Exit | Save & close, shut down or restart | Close the app and publish pending file changes |
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│  iOS 15 app (Objective-C, arm64)          app/                │
-│  ┌────────────────────────────────────────────────────────┐  │
-│  │ UIKit · CoreGraphics demo framebuffer · no input/audio  │  │
-│  └───────────────▲───────────────────────┬────────────────┘  │
-│                  │ copied frame            │ future host I/O   │
-│  ┌───────────────┴───────────────────────▼────────────────┐  │
-│  │           EMULATOR CORE (portable C11)     core/         │  │
-│  │                                                          │  │
-│  │   ARM1176 CPU  ──► interpreter ───────► guest execution  │  │
-│  │   (ARMv6)       JIT translator (built/tested, inactive)  │  │
-│  │        │                                                 │  │
-│  │        ▼              system bus / MMU                   │  │
-│  │   ┌──────────────────────────────────────────────────┐  │  │
-│  │   │ Integrated: VICs · timer · power · UART0 · CLCD ·  │  │  │
-│  │   │ NOR. Raw NAND substrate is standalone, not wired.  │  │  │
-│  │   └──────────────────────────────────────────────────┘  │  │
-│  └──────────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────────┘
-        ▲                                    ▲
-   user-supplied                        runs on the
-   iPhone OS 3 IPSW + keys              jailbroken A9 host
-```
+**Machines** emulates the ARM1176JZF-S and its devices. The kernel boot path
+constructs the handoff to XNU directly. Emulating the full SecureROM and iBoot
+sequence remains future work. The UIKit host handles display, audio, input and
+machine management.
+
+**Apps** executes ARM and Thumb code through the [interpreter adapter](../integrations/touchhle-cpu/README.md).
+The Rust runtime implements app-facing frameworks. A native view presents frames,
+maps touch across rotations and supplies tilt data. Installing or launching an
+app from this tab does not start the iPhone OS kernel.
+
+[VMTouchHLEOfflineFiles](../app/Sources/VMTouchHLEOfflineFiles.m) takes a
+[storage lease](../app/Sources/VMStorageLease.m) before reading or changing
+the disk. A saved running machine must resume and shut down before its disk
+can be opened offline. The [offline filesystem](../tools/hfs_offline.c)
+stages updates to the real app container and installation registry.
+A separate live path uses a guest service and a launch guard when the user
+routes an icon through touchHLE inside a running jailbroken machine.
+
+The remaining hardware notes describe Machines. Dated experiments document
+earlier stages of the emulator.
 
 ## Why the core is plain C
 
@@ -798,20 +793,12 @@ simpler to emulate correctly than the ARMv7 (Cortex-A8, S5L8920) of the 3GS.
 See [BOOT_CHAIN.md](BOOT_CHAIN.md) for how the firmware actually boots, and
 [ROADMAP.md](ROADMAP.md) for the milestone plan.
 
-## Build & deploy pipeline
+## Build and deployment
 
-```
-  Development host (workspace-local builds and caches)
-        │  write C + Obj-C, test core locally with MinGW/CMake
-        ▼
-  git push  ──►  GitHub Actions
-        ├─ core-tests.yml   ubuntu + macOS: cmake + ctest   (seconds)
-        └─ ios-build.yml    macOS runner: xcodebuild → ldid fake-sign → .ipa
-        ▼
-  download .ipa  ──►  install demo app on an iPhone (no jailbreak needed)
-```
-
-No macOS, Xcode, or WSL is needed on the development machine — a hosted macOS
-runner performs the Apple-specific build. The workflow **fake-signs** the app
-with `ldid -S` and does not use an Apple Developer account; installation still
-depends on a compatible jailbreak/signing setup on the device.
+The [integrated build](../integrations/touchhle-cpu/README.md#building-for-ios)
+links the iOS host, C core and touchHLE static library, then
+[packages](../tools/package_touchhle_ios.py) the production and test identities.
+The **S5LBox-iOS-with-Apps** artifact contains the release candidate.
+The **S5LBox-touchHLE-test-app** artifact uses a separate container.
+The `ios-build` workflow builds the Machines-only configuration for comparison.
+The [licenses guide](licenses.md) identifies the bundled components and sources.

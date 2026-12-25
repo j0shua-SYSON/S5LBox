@@ -1,8 +1,81 @@
 # touchHLE compatibility checks
 
-The first two tables track 20 utility apps and 20 games. The last table covers
-additional apps tested on the phone. See [the integration notes](README.md)
-for the original Legacy Store sample and instructions for rotation and tilt.
+## Apps preview on iPhone
+
+These checks used an iPhone 6s Plus on iOS 15.8.5 and a stopped iPhone OS
+3.1.3 profile. They cover the installed collection across several development
+builds. The table records what happened in each test. It is not a guarantee
+for other builds, versions, devices or entire playthroughs.
+
+### Games
+
+25 of 35 games responded to gameplay input. Two more reached a playable scene
+with limited input checks. Eight stopped, stalled or failed before sustained
+play. A short build ID identifies the test where recorded.
+
+| Game | Version | Build | Observed on the phone |
+| --- | --- | --- | --- |
+| Angry Birds | 1.0 | `fe321321` | Cleared 1-3. Stars and access to 1-4 survived an update. |
+| Aqua Forest | 1.1.3 | `dda0d6e7` | Drew water before and after rotating. The material picker had missing icons and offset taps. |
+| Battleship | 1.0.6 | `dda0d6e7` | Resumed the board, fired at G7 and confirmed the correct peg after the opponent's turn. Slow loading. |
+| Beer Pong U | 1.2 | `dda0d6e7` | Made two Lob throws with the tilt pad. The timer stayed paused. |
+| Bejeweled 2 + Blitz | 1.0 | `a965fb80` | Two swaps raised the score to 20 in Classic. Paused and resumed. |
+| Bowmaster | 1.0 | `dda0d6e7` | **Partial.** Moving targets and pause worked. Black boxes covered counters. Two-thumb shooting unverified. |
+| Canabalt | 1.7 | `dda0d6e7` | Jumped, retried after 104 m and reached 264 m. |
+| Crash Bandicoot Nitro Kart 3D | 1.0 | `dda0d6e7` | Steered, hit a barrier, paused and resumed a race. |
+| Chopper | 1.3.1 | `dda0d6e7` | Resumed a mission, turned, changed altitude and paused. |
+| Cro-Mag Rally | 3.0.3 | `dda0d6e7` | Drove forward and reversed. A 30° resting angle leveled the road. |
+| Doodle Jump | 1.0 | `fe321321` | Recovered from an offline scores error. A new run retained the best score after an update. |
+| EDGE | 1.62 | `fe321321` | Resumed Training 2, moved by swiping and respawned after a fall. |
+| Enigmo | 4.1 | `fe321321` | Solved level 1, saved, closed and continued at level 2. |
+| Fieldrunners | 1.6.2 | `462b6242` | Resumed four towers, upgraded, placed another and reached round 5. Save & Quit was slow. |
+| Flight Control | 1.9.2 | `462b6242` | Landed a plane, saw results and retained the high score after relaunch. |
+| Fruit Ninja | 1.0 | `462b6242` | Sliced fruit, reached results and scored again after Retry. |
+| iCopter | 1.4 | `462b6242` | Short and long holds changed altitude. Restarted and beat the earlier best. |
+| Labyrinth | 1.9.1 | `fe321321` | **Blocked.** Stayed on the intro. A button tap caused an error. |
+| Minigore | 7.0 | `462b6242` | Tested movement and fire separately, reached Game Over and returned to New Game. |
+| MONOPOLY | 1.1.13 | — | **Stalled.** The title animated, but no menu appeared after 90 seconds. |
+| Paper Toss | 1.0 | — | **Blocked.** Memory error after the publisher logo. |
+| Pocket God | 1.0 | `462b6242` | Added and dragged characters, paused, resumed and added another. |
+| Plants vs. Zombies | 1.0 | `a965fb80` | **Blocked.** Stopped at a missing atomic operation during loading. |
+| R.Thunder | 1.0 | `fe321321` | Steered both ways in Quick Race. Rotation persisted after updating. |
+| Ragdoll Blaster 2 | 1.0 | — | **Blocked.** Memory error at startup. |
+| Rolando | 1.9 | — | **Blocked.** An unexpected notification caused an error at startup. |
+| Skee-Ball | 1.0 | `fe321321` | Played nine balls, replayed and retained a ticket after updating. Leaderboard offline. |
+| SPACE DEADBEEF | 1.01 | — | **Blocked.** The first stage appeared and stopped within seconds. |
+| Super Monkey Ball | 1.01 | `462b6242` | Resumed stage 2, steered, accelerated and collected three bananas. No completed stage checked. |
+| Super Monkey Ball Lite | 1.0 | `462b6242` | Calibrated at 25° and steered in the tutorial. No completed stage checked. |
+| Tap Tap Revenge | 1.7 | `fe321321` | **Blocked.** Stopped during startup. |
+| Tetris | 1.0.55 | `462b6242` | Resumed Marathon, moved, rotated and dropped pieces. Pause worked. About 88 seconds to the menu. |
+| Touchgrind | 1.4.1 | `462b6242` | **Partial.** Steering, zoom, pause and restart worked. Two-finger tricks unverified. |
+| Trace | 1.3 | `fe321321` | Times through level 4 survived an update. Drew a bridge in level 5. Back did not respond there. |
+| Trism | 1.4 | `462b6242` | Resumed at 140 and matched triangles to reach 180. |
+
+### Ten non-game apps
+
+This sample uses the [Legacy Store Top Free iPhone chart](https://legacystore.app/charts)
+for June 1, 2010, in chart order among the available compatible archives
+selected for testing. Initial device build `fe321321` ran offline with sound
+muted. No accounts were used. Opening a screen does not verify the service.
+
+| App | Version | Observed on the phone |
+| --- | --- | --- |
+| Textfree | 1.01 | Stopped at a missing Objective-C runtime function. |
+| Mirror in Your Pocket | 1.4.2 | Showed a framed dark mirror, accepted taps and reopened. No camera tested. |
+| Twitter | 2.0 | Memory error at startup. |
+| Facebook | 1.0 | Bars appeared without a sign-in form. Tapping a tab stopped the app. |
+| Pandora Radio | 1.0 | Stopped while reading network reachability. |
+| PingChat! 2 | 2.0.2 | Memory error at startup. |
+| Phone Security Theft Protection | 2.4 | Stopped on a missing array operation. |
+| Air Horn | 2.4 | Showed a horn, accepted taps and reopened. Sound unverified. |
+| Bing | 1.0.0.0 | Stopped before the search field appeared. |
+| Skype | 1.0.0 | Memory error at startup. |
+
+### Earlier test plan and results
+
+The following tables preserve earlier checks and failures for comparison.
+The [integration notes](README.md) describe the original Legacy Store sample
+and how to use rotation and tilt.
 
 A pass requires the listed functions, readable graphics, responsive input,
 sustained use without a crash or stall, and save/relaunch checks where applicable.
@@ -17,7 +90,7 @@ library on Windows. Thirteen apps remained running for 25 seconds; the other
 27 encountered a startup failure. These observations identify blockers and do
 not establish functionality. Device results below identify their tested build.
 
-## Utilities
+#### Earlier utilities
 
 | App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
@@ -42,7 +115,7 @@ not establish functionality. Device results below identify their tested build.
 | Convert ~ the unit calculator | 1.0.1 | Arithmetic and unit conversion; history or choices persist | Desktop startup: missing NSNumberFormatter. |
 | WiFi HD FREE (Wireless Hard Disk Drive) | 1.2 | Transfer a local file and reopen it | Desktop startup: missing UINavigationBar. |
 
-## Games
+#### Earlier games
 
 | App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
@@ -67,7 +140,7 @@ not establish functionality. Device results below identify their tested build.
 | SPACE DEADBEEF | 1.01 | Sustained gameplay, firing, pause/resume and restart | On `a9fdf85a`, Game Start opened the first stage at 90°. A memory error stopped play within nine seconds, including a run with no further input. |
 | Trace | 1.3 | Draw paths, complete a stage and retain progress | On `e7db5a0a`, drawing, moving and jumping completed World 1 level 3 and opened level 4. On `23a5d292`, the level 1 time survived relaunch and reinstall. |
 
-## Additional iPhone tests
+#### Earlier additional iPhone tests
 
 | App | Version | Observed result |
 | --- | --- | --- |

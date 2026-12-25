@@ -14,6 +14,7 @@
 #import "VMInstanceStore.h"
 #import "VMOptions.h"
 #import "VMManualViewController.h"
+#import "VMLicensesViewController.h"
 #import "VMSettings.h"
 
 #import <math.h>
@@ -71,6 +72,7 @@ typedef NS_ENUM(NSInteger, VMGeneralRow) {
     VMGeneralRowDeveloperMode,
     VMGeneralRowFirmware,
     VMGeneralRowAdvanced,
+    VMGeneralRowLicenses,
     VMGeneralRowCount
 };
 
@@ -334,6 +336,7 @@ static NSString *VMStringFromC(const char *text) {
         [rows addObject:@(VMGeneralRowGuestMicrophone)];
         [rows addObject:@(VMGeneralRowPauseInBackground)];
         if (self.guestPackageSetupRequest) [rows addObject:@(VMGeneralRowPackageSetup)];
+        [rows addObject:@(VMGeneralRowLicenses)];
         [rows addObject:@(VMGeneralRowDeveloperMode)];
         return rows;
     }
@@ -525,6 +528,10 @@ titleForFooterInSection:(NSInteger)section {
             cell.textLabel.text = @"Advanced";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.accessibilityIdentifier = @"s5lbox.settings.advanced";
+        } else if (row == VMGeneralRowLicenses) {
+            cell.textLabel.text = @"Licenses";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.accessibilityIdentifier = @"s5lbox.settings.licenses";
         } else if (row == VMGeneralRowManual) {
             cell.textLabel.text = @"Manual";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -837,6 +844,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             advanced.guestIPARequest = self.guestIPARequest;
             advanced.guestPackageSetupRequest = self.guestPackageSetupRequest;
             [self.navigationController pushViewController:advanced animated:YES];
+        } else if (row == VMGeneralRowLicenses) {
+            [self.navigationController pushViewController:[VMLicensesViewController new] animated:YES];
         } else if (row == VMGeneralRowManual) {
             VMManualViewController *m = [[VMManualViewController alloc] init];
             if (self.navigationController)

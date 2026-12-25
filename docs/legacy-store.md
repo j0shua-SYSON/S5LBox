@@ -1,6 +1,8 @@
 # Legacy Store
 
-Available in development builds through **IPA Library > Legacy Store**.
+Open **Store** in [Apps](apps.md), or **Legacy Store** from the IPA Library.
+In Apps, select a profile first. During a guest session use
+**Machine Settings → Install IPA**.
 Search for an app, tap **Get**, then **Install** when the verified download
 has been added to your library. Manual IPA import remains available.
 
@@ -18,8 +20,9 @@ come from Internet Archive. S5LBox includes neither those IPAs nor account crede
 
 ## Compatibility
 
-The catalog request uses the guest boot profile, not the host iPhone. This
-branch supports iPhone1,2 / iPhone OS 3.1.3 / ARMv6 only. The target is an explicit
+The catalog uses the guest boot profile. S5LBox targets iPhone1,2 /
+iPhone OS 3.1.3 / ARMv6. An IPA may match this target and still rely on
+features missing from touchHLE. The target is an explicit
 value passed into the browser so future boot profiles can supply their own
 model, OS, architectures and device family without changing the API client.
 This does not add or claim iOS 6 support.

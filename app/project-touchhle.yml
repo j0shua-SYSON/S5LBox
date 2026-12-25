@@ -1,4 +1,5 @@
-# Feature-only test app. A separate container preserves normal S5LBox machines.
+# Integrated app. Local builds default to a separate test container.
+# CI links once and packages production and test identities from that build.
 include: project.yml
 options:
   # Keep this test project readable by Xcode 15.3 and later.

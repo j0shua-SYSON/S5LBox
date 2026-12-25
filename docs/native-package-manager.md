@@ -125,16 +125,24 @@ wait is bounded to ten minutes. Regular connection attempts stop after two
 minutes. **Try Again**, **Repair Setup**, and **Show iPhone OS** provide recovery
 without an endless spinner. Empty browsing tabs remain disabled until connected
 or a cached catalog is available.
-If the guest is asleep or locked, use **Show iPhone OS** to wake and unlock it,
-then return to Packages. The host stays awake during the bounded connection wait.
+If the guest is asleep or locked, return to iPhone OS and unlock it.
+The host stays awake during the connection wait.
+
+The first connection of a boot loads the source catalog. Closing Packages,
+returning after a failed install or canceling a refresh keeps the loaded
+catalog available. Refresh to check for new packages. Dependency resolution
+checks the guest firmware version and compatible package versions.
+
+Fresh stock jailbreaks also configure InvoxiPlayGames in Cydia. Packages
+keeps its own source list. Changing one list does not edit the other.
 
 The full-screen workspace has five tabs:
 
 - **Packages:** connection status, all packages, and category browsing.
-- **Sources:** iOS 3 Party, Saurik and BigBoss initially. Open a source to browse
+- **Sources:** iOS 3 Party, Saurik, BigBoss and InvoxiPlayGames. Open a source to browse
   its packages or add a flat HTTPS repository. BigBoss uses its published legacy
   HTTP endpoint, with a domain-specific network exception. Existing installations
-  receive BigBoss once; removing it afterwards keeps it removed. Removing a
+  receive the new defaults once. Removing a
   source never uninstalls packages.
 - **Changes:** available newer versions of installed, nonprotected packages.
   Choose one to check its dependencies; an update listing alone is not a
@@ -419,7 +427,7 @@ ordinary unit-test pass. Physical host coverage remains iOS 15.8.5 only.
 The signal fixtures contain no injected tweak code. They prove the finish
 protocol and actions, not compatibility of arbitrary real-world tweaks.
 
-## Default AppSync for new jailbreaks (development builds)
+## Default AppSync for new jailbreaks
 
 Advanced Settings includes **AppSync with jailbreak**, enabled unless explicitly
 disabled. It is independent of **Packages with jailbreak**. The selection is

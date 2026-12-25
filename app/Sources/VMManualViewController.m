@@ -7,17 +7,6 @@
 
 #import "VMSettings.h"
 
-/*
- * The manual, as data. Each entry is a heading and a body; the table renders
- * them and does nothing else. Kept here rather than in a bundled RTF or a web
- * view because the app ships no resources beyond an icon, and a manual that
- * cannot be read without a network is not a manual.
- */
-typedef struct {
-    __unsafe_unretained NSString *heading;
-    __unsafe_unretained NSString *body;
-} vm_manual_entry_t;
-
 @implementation VMManualViewController {
     NSArray<NSDictionary<NSString *, NSString *> *> *_entries;
 }
@@ -55,154 +44,87 @@ typedef struct {
         [self.navigationController popViewControllerAnimated:YES];
 }
 
-/* The last two sections only exist in developer mode: somebody who has not
- * turned it on has no switches to be confused by and no console to find. */
 - (void)rebuild {
     BOOL dev = [[VMSettings sharedSettings] developerMode];
     NSMutableArray *e = [NSMutableArray array];
 
-    [e addObject:@{ @"h": @"What this is",
-        @"b": @"S5LBox emulates the iPhone 3G to run iPhone OS 3.1.3, "
-              @"including its apps, Home screen and Cydia. Download or import firmware "
-              @"during setup, then open a machine to get started." }];
-
-    [e addObject:@{ @"h": @"What this app does today",
-        @"b": @"You can run multiple saved machines, install compatible IPAs "
-              @"and manage tweaks through Cydia or S5LBox Packages. "
-              @"Compatibility and speed vary by app and device. Without "
-              @"firmware, a machine opens the built-in test program." }];
-
     [e addObject:@{ @"h": @"Machines",
-        @"b": @"The first screen is a list of machines. Each one has its own "
-              @"disk — its own writable copy of the filesystem, made the first "
-              @"time you open it — so what one machine does to iPhone OS does "
-              @"not happen to the others.\n\nWhat they SHARE is the firmware "
-              @"you imported, which nothing ever writes to, and App Settings "
-              @"defaults. Machine Settings controls only the open session.\n\n"
-              @"Touch and hold a machine for Rename, Duplicate and Delete. Duplicate "
-              @"copies the settings, not the disk: the copy builds its own the "
-              @"first time you open it. Delete removes that machine's disk too, "
-              @"which is most of the space it uses.\n\n"
-              @"The gear on this screen opens App Settings. Firmware import is "
-              @"under Advanced. Tap a machine to open it."
-              @"\n\nNew machines have 8 GB of storage, using space as needed. "
-              @"Choose a smaller limit under Advanced before creating a machine. "
-              @"Existing machines keep their size."
-              @"\n\nOne machine can run at a time." }];
+        @"b": @"Open a machine to use iPhone OS 3.1.3. Each machine has its own apps, "
+              @"settings and files. Touch and hold a machine to rename, duplicate or delete it. "
+              @"A duplicate starts with the same settings and firmware and a fresh disk. "
+              @"Deleting a machine removes its disk and saves." }];
 
-    [e addObject:@{ @"h": @"The screen and the buttons",
-        @"b": @"Below the display are Machine Settings, "
-              @"Home, and Device Controls. Home supports a press or a hold. "
-              @"Device Controls contains Sleep / Wake (hold for the guest power "
-              @"menu), Silent mode, volume, and session actions. Pause freezes "
-              @"emulation; it is different from putting the guest display to sleep. "
-              @"Choose Home only under App Settings → Advanced → Emulator interface "
-              @"to hide the extra controls. Tap outside the guest display to show "
-              @"them again; VoiceOver offers the same action on Home. "
-              @"App Settings → Advanced → Emulator interface → Legacy restores the original "
-              @"five-button row, diagnostics, and toolbar.\n\n"
-              @"The guest must have loaded its input drivers to respond. "
-              @"Developer Mode exposes delivery diagnostics in Console." }];
+#if S5LBOX_TOUCHHLE
+    [e addObject:@{ @"h": @"Apps",
+        @"b": @"Launch supported apps with touchHLE without starting iPhone OS. "
+              @"Tap the profile name to switch machines or choose New Profile. "
+              @"Use Store to browse Legacy Store or + to install an IPA.\n\n"
+              @"Apps and Machines use the same disk. If you saved a running machine, "
+              @"resume it and choose Shut down before using its profile in Apps. "
+              @"Tap Home to close an app and finish saving its files." }];
 
-    [e addObject:@{ @"h": @"Firmware",
-        @"b": @"Setup can download iPhone OS 3.1.3 for iPhone 3G from Apple, "
-              @"or import an IPSW from Files. It verifies and prepares the firmware "
-              @"automatically. Each machine creates its own disk "
-              @"from the prepared firmware on first boot." }];
+    [e addObject:@{ @"h": @"Playing games",
+        @"b": @"Tap the sliders beside Home to pause, turn the picture or reset rotation. "
+              @"S5LBox saves rotation separately for each app and machine. "
+              @"For games that use motion, tilt your device or choose Show Tilt Pad. "
+              @"Resting Angle sets the tilt when you lift your finger.\n\n"
+              @"Apps is a preview. Internet access is unavailable in touchHLE. "
+              @"If an app stops or a feature is missing, try opening it in iPhone OS." }];
 
-    [e addObject:@{ @"h": @"Machine Settings",
-        @"b": @"Settings inside an open machine lets you browse saved states, "
-              @"save and close, shut down, or restart. Pause is in Device Controls. "
-              @"Microphone and background pause are under Advanced. Restart "
-              @"asks first because unsaved guest work may be lost.\n\n"
-              @"Developer Mode adds an inline console and instruction limit "
-              @"for this session. These changes do not rewrite App Settings; "
-              @"opening a machine again starts with the app defaults. Firmware, "
-              @"jailbreak and new-machine setup stay in App Settings." }];
+    [e addObject:@{ @"h": @"Using touchHLE from iPhone OS",
+        @"b": @"On a jailbroken machine with Packages connected, choose Machine Settings → "
+              @"touchHLE. Select an app, choose Use touchHLE and finish setup if prompted. "
+              @"Open the app from SpringBoard. Choose Use iPhone OS to switch it back." }];
+#endif
 
-    [e addObject:@{ @"h": @"Install a guest app",
-        @"b": @"Inside a running machine, open Settings → Install IPA. "
-              @"Copy IPAs into Files → On My iPhone → "
-              @"S5LBox → IPAs, or use Import in the library. Each app has its "
-              @"own Install button; adding files never installs them automatically. "
-              @"Select an unencrypted ARMv6 IPA built for "
-              @"iPhone OS 3.1.3 or earlier. Virtual USB sends it to the guest's "
-              @"built-in installer without shutting down. The guest registers "
-              @"the app and may update an existing app with the same ID.\n\n"
-              @"Unsigned homebrew needs compatible AppSync inside the guest "
-              @"(AppSync for OS 3.1 on iPhone OS 3.1.3). Virtual USB is on for "
-              @"fresh boots unless explicitly disabled; older saved sessions "
-              @"may need a full shutdown and fresh boot.\n\n"
-              @"From Machines, App Settings → Install IPA retains the offline "
-              @"installer for a jailbroken guest: it shuts down first and adds "
-              @"to /Applications without replacing existing apps.\n\n"
-              @"If Files cannot provide a selected IPA or IPSW, download it "
-              @"in Files first, then choose the local copy." }];
+    [e addObject:@{ @"h": @"Saving and shutting down",
+        @"b": @"Choose Save & close to return to the same screen later. Shut down closes "
+              @"iPhone OS and lets it finish writing to disk. Restart guest shuts it down "
+              @"and starts it again. If a machine stops responding, Force Power Off works "
+              @"even during startup. You may lose unsaved changes." }];
 
-    [e addObject:@{ @"h": @"App Settings",
-        @"b": @"App Settings contains jailbreak and IPA installation. Advanced "
-              @"contains the emulator interface and firmware import. Firmware import selects the public "
-              @"keys automatically for iPhone OS 3.1.3 (7E18), iPhone 3G. "
-              @"Manual keys remain available on the Firmware screen.\n\n"
-              @"Jailbreak sets up Packages by default. Turn off Advanced → "
-              @"Packages with jailbreak to skip it. You can still set it up later; "
-              @"this switch does not remove an existing installation.\n\n"
-              @"Advanced contains graphics defaults, package-manager setup and "
-              @"Reset settings. Turn on Developer Mode there to reveal boot "
-              @"options, session defaults and diagnostics. Each boot option "
-              @"explains whether it takes effect or is fixed into an existing disk." }];
+    [e addObject:@{ @"h": @"Machine controls",
+        @"b": @"The gear opens Machine Settings. Press or hold Home as you would on an "
+              @"iPhone. The sliders open Device Controls for sleep, volume, silent mode "
+              @"and pause. Pause freezes the machine while sleep turns off its display.\n\n"
+              @"Choose App Settings → Advanced → Emulator interface to switch layouts. "
+              @"In Home only, tap outside the display to reveal the controls. "
+              @"VoiceOver offers the same action on Home." }];
 
-    [e addObject:@{ @"h": @"Developer mode",
-        @"b": @"Turning it on adds: the full sixteen-switch option table, the "
-              @"raw guest console, the instruction cap, and diagnostics showing "
-              @"what the emulated machine has actually done.\n\nIt changes what "
-              @"you can see and set. It does not unlock a faster or more "
-              @"complete emulator — there is only one engine." }];
+    [e addObject:@{ @"h": @"Firmware and storage",
+        @"b": @"Setup can download iPhone OS 3.1.3 from Apple or import an IPSW from Files. "
+              @"Use App Settings → Advanced → Firmware to add more firmware or choose a "
+              @"default. Existing machines keep their original firmware. Whited00r 7.1 "
+              @"Normal for iPhone 3G is supported.\n\n"
+              @"A new machine has an 8 GB limit and uses space as needed. Choose a smaller "
+              @"limit under Advanced before creating a machine." }];
 
-    [e addObject:@{ @"h": @"Graphics status",
-        @"b": @"New machines default to experimental MBX graphics, with the "
-              @"CPU software-renderer override off. Graphics for new machines "
-              @"also offers CPU software as a compatibility option. Choose "
-              @"before a machine's first open. Current "
-              @"machines then record the exact pair beside their work image and "
-              @"reuse it on later starts. Machines created by older builds do "
-              @"not: their saved option bits were compile-time defaults, not "
-              @"proof of what prepared the image, so they deliberately keep "
-              @"the app-wide setting rather than being guessed or migrated.\n\n"
-              @"The current MBX model completes the "
-              @"measured reset, command-ring, 2D and 3D workloads, including "
-              @"a live 1,388/1,388 2D and 8,888/8,888 3D interval with no "
-              @"decoder rejection or recovery.\n\nThat is substantial graphics "
-              @"coverage. Recent physical runs also survive the historical "
-              @"Safari Pages and Spotlight terminal paths, repeated sleep/wake, "
-              @"and checkpoint restore. MBX being the default does not imply "
-              @"complete rendering coverage, original-device speed, or "
-              @"long-session stability on every host." }];
+    [e addObject:@{ @"h": @"Installing apps in iPhone OS",
+        @"b": @"Open Machine Settings → Install IPA while iPhone OS is running. "
+              @"Import a file or copy it to S5LBox → IPAs in Files, then tap Install. "
+              @"Use an unencrypted IPA built for ARMv6 and iPhone OS 3.1.3 or earlier. "
+              @"Some apps require AppSync in the guest.\n\n"
+              @"To transfer documents, open Machine Settings → Files. Full filesystem "
+              @"access requires a jailbroken guest." }];
 
-    [e addObject:@{ @"h": @"Guest networking",
-        @"b": @"Guest networking and internet routing are on by default for "
-              @"new machines. App Settings → Advanced, with Developer Mode on, lets you turn "
-              @"them off before the first open. Explicit saved choices are "
-              @"preserved. The networking service is installed when the guest "
-              @"disk is prepared; changing defaults does not add it to an "
-              @"existing offline disk." }];
+    [e addObject:@{ @"h": @"Packages and tweaks",
+        @"b": @"Choose Jailbreak in App Settings for a stock machine. Packages and "
+              @"AppSync are enabled by default. You can turn either off in Advanced "
+              @"before jailbreaking.\n\n"
+              @"Wait for the first respring. If Packages cannot connect, restart the "
+              @"guest. Use Cydia or open Packages from Machine Settings. The catalog "
+              @"stays loaded for the current boot. Refresh it to check for changes." }];
+
+    [e addObject:@{ @"h": @"Advanced",
+        @"b": @"Open App Settings → Advanced for graphics, microphone access, background "
+              @"pause and licenses. New machines use MBX graphics and guest networking "
+              @"by default. Developer Mode adds boot options, a console and diagnostics." }];
 
     if (dev) {
-        [e addObject:@{ @"h": @"Console",
-            @"b": @"Everything the guest has printed to its serial port, which "
-                  @"is where a real iPhone's kernel logs go. On a real firmware "
-                  @"boot this is the primary evidence of how far it got.\n\n"
-                  @"The built-in test program prints a short banner and then "
-                  @"very little, so a nearly-empty console here is correct "
-                  @"when no firmware is imported. A firmware boot fills it." }];
-
-        [e addObject:@{ @"h": @"A note on the numbers",
-            @"b": @"Instruction counts are the honest unit of progress in this "
-                  @"project, not seconds — the same boot takes the same number "
-                  @"of instructions every time, and runs are bit-exact "
-                  @"reproducible.\n\nWall-clock speed depends on your phone and "
-                  @"is not yet optimised: there is no dynamic recompiler in the "
-                  @"run loop, so every guest instruction is interpreted." }];
+        [e addObject:@{ @"h": @"Developer Mode",
+            @"b": @"Check Console for startup messages from the guest kernel. Use the "
+                  @"instruction limit to stop a test at a chosen point. Execution speed "
+                  @"depends on the host device and the workload." }];
     }
 
     _entries = e;

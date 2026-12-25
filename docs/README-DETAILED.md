@@ -1,22 +1,21 @@
-> **Detailed technical reference.** This is the previous front-page README,
-> preserved during release-candidate preparation. It combines historical
-> measurements and development notes; statements such as “current” and “not yet”
-> refer to those stages, not necessarily today's code. In particular, the old
-> claims that the app has no networking endpoint are superseded.
-> Start with the [main README](../README.md) for the concise project overview.
-> Build commands and repository paths below are relative to the repository root.
+> **Technical reference.** The hardware notes and measurements below describe
+> Machines at different stages of development. For current usage see the
+> [main README](../README.md), [Apps guide](apps.md) and [firmware library](firmware-library.md).
+> To build both tabs, follow the [integrated iOS build](../integrations/touchhle-cpu/README.md#building-for-ios).
+> Commands and paths are relative to the repository root.
 
 <div align="center">
 
 # S5LBox — detailed technical README
 
-### Project goal: boot **real iPhone OS 3** — Apple's actual kernel, `launchd`, and SpringBoard — inside an app on a modern iPhone. **No jailbreak required** — see *Requirements*.
+### iPhone OS 3.1.3 on iPhone and iPad
 
-*A from-scratch emulator of the 2007 iPhone's chip, written in portable C.*
+*Machines emulates the hardware in C. Apps runs supported software with
+a modified touchHLE runtime and the S5LBox ARM interpreter.*
 
 [![core-tests](https://github.com/j0shua-SYSON/S5LBox/actions/workflows/core-tests.yml/badge.svg)](https://github.com/j0shua-SYSON/S5LBox/actions/workflows/core-tests.yml)
 [![ios-build](https://github.com/j0shua-SYSON/S5LBox/actions/workflows/ios-build.yml/badge.svg)](https://github.com/j0shua-SYSON/S5LBox/actions/workflows/ios-build.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
+[![touchhle-tests](https://github.com/j0shua-SYSON/S5LBox/actions/workflows/touchhle-tests.yml/badge.svg)](../.github/workflows/touchhle-tests.yml)
 ![platform](https://img.shields.io/badge/host-iOS%20·%20arm64%20·%20no%20jailbreak-black)
 ![guest](https://img.shields.io/badge/guest-iPhone%20OS%203.1.3%20·%20S5L8900-lightgrey)
 
@@ -24,20 +23,10 @@
 
 ---
 
-S5LBox does not reimplement iPhone OS or fake its apps. It emulates the
-**hardware** of the original iPhone — the Samsung **S5L8900** chip and its ARMv6
-processor — in software, then runs Apple's own unmodified operating system on
-top of that model. You supply the firmware; none is included here. To the
-maintainers' knowledge no publicly documented open-source emulator has booted
-iPhone OS 3.x to a home screen (the nearest prior art reaches 1.1 and 2.1.1 on
-emulated iPod touch hardware) — positioning, not proof that no private
-implementation exists.
+## Running iPhone OS in Machines
 
-## What this is, and what it is not
-
-Read this before anything else on this page.
-
-**What is real:** your own unmodified iPhone OS 3.1.3 (7E18) firmware executes.
+Machines emulates the Samsung **S5L8900** and its ARMv6 processor. It boots
+the kernel from iPhone OS 3.1.3 (7E18) using the prepared firmware.
 Apple's real kernel (XNU 1357.5.30) boots, Apple's own drivers start, the real
 root filesystem mounts, and the real background programs run: `launchd`,
 `securityd`, `installd`, `mDNSResponder`, `fairplayd`, `itunesstored`,
@@ -162,7 +151,7 @@ userspace received the framebuffer read-only and faulted on its first store.*
 > Where a source comment cites a derivation by section number, that section is
 > in [Derivations cited by the source](derivations.md).
 
-## Current status
+## Historical boot and performance results
 
 Milestones 0 through 4 are done: the build and test pipeline runs in CI; the
 emulated chip runs bare-metal code and prints over its serial port; Apple's
@@ -366,14 +355,13 @@ so historical 768 MiB experiments are not valid recipes.
 
 [`docs/debugging.md`](debugging.md) is the procedure these add up to.
 
-**Get the app:** on a matching push or manual dispatch, the `ios-build` workflow
-produces an ad-hoc-signed `S5LBox.ipa` as a temporary GitHub Actions artifact.
-CI has no Apple signing identity, so that artifact **will not install on stock
-iOS as-is**. Re-sign it with your own ordinary provisioning profile using your
-preferred stock-device installation method. The app requests no private, JIT,
-debug, increased-memory or jailbreak entitlement and needs only the normal app
-sandbox. A jailbroken development phone makes testing easier; it is not a
-product dependency.
+### Installing on an iPhone or iPad
+
+Download `S5LBox.ipa` from [Releases](https://github.com/j0shua-SYSON/S5LBox/releases)
+and use your preferred signing and installation method. Developers testing
+both tabs should use the **S5LBox-iOS-with-Apps** artifact from
+`touchhle-tests`. Its ad hoc signature is for packaging and verification.
+Stock devices require a compatible signing profile for installation.
 
 **Prepare firmware:** first-run setup downloads **iPhone1,2 / iPhone OS 3.1.3 /
 7E18** directly from Apple's HTTPS servers using metadata from the ipsw.me API,
@@ -397,46 +385,16 @@ value cannot. Results from such a hybrid do not test the newly selected mode.
 
 ## Requirements
 
-- **Host: a modern iPhone. A jailbreak is NOT required.** Corrected
-  2026-07-29 against a measurement rather than an assumption: the app has been
-  run on a **stock iPhone 17 (iPhone17,2) on iOS 26.1**, which reports
-  `CS_DEBUGGED : no` in its own on-device self-test and boots the guest kernel
-  anyway. This project was developed against a jailbroken iPhone 6s Plus (A9,
-  iOS 15), and the README stated that as a requirement when it was only the
-  first host it happened to run on.
+- An arm64 iPhone or iPad running iOS or iPadOS 13 or later, with several
+  gigabytes of free space. The app uses no JIT or private entitlements.
+  Performance depends on the host and the workload.
+- Stock iPhone OS 3.1.3 for iPhone 3G or the supported Whited00r 7.1 Normal
+  build. See [firmware profiles and verification](firmware-library.md).
+  The project distributes no Apple firmware images.
 
-  It asks nothing special of the host because it is a pure **interpreter**. Its
-  tracked entitlement dictionary is deliberately empty. No
-  generated code is executed, so nothing has to be made writable-then-executable
-  and no debug entitlement is needed. That changes if the code translator is
-  ever finished: JIT execution needs both an executable mapping and a process
-  the kernel will let run it, which is exactly what `CS_DEBUGGED : no` denies.
-  The self-test already reports `JIT execute : not run at startup (capability
-  preflight failed)` on that stock device, and the translator stays off unless
-  an opt-in on-device check confirms generated code really can run.
+## Credits and licenses
 
-  NOT established: which iOS versions or devices this works on in general. Two
-  hosts are two data points, not a compatibility matrix.
-- **Firmware:** your own iPhone1,2 / iPhone OS 3.1.3 / 7E18 IPSW. Public keys
-  for that build are bundled; **no Apple firmware image is included**.
-
-## Legal
-
-S5LBox is an independently written emulator under the MIT license. It ships
-**no Apple firmware images.** It includes publicly documented keys for the
-supported build; you supply firmware you are
-entitled to use. "iPhone", "iOS", and "iPhone OS" are trademarks of Apple Inc.;
-this project is not affiliated with or endorsed by Apple.
-
-## Credits
-
-Created by [**j0shua-SYSON**](https://github.com/j0shua-SYSON). Standing on the
-shoulders of the reverse-engineering community whose public research made the
-S5L8900 boot chain and iPhone OS 3 firmware keys knowable.
-
-<div align="center">
-
-**If a real 2009 iPhone booting inside a 2015 iPhone sounds worth watching —
-give it a ⭐ and follow along, milestone by milestone.**
-
-</div>
+Created by [j0shua-SYSON](https://github.com/j0shua-SYSON). Thanks to the
+touchHLE contributors and the researchers who documented the S5L8900 and
+iPhone OS 3 boot process. See [licenses and source code](licenses.md).
+S5LBox is independent of Apple.

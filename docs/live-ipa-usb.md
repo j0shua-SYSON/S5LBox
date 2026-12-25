@@ -1,5 +1,9 @@
 # Live IPA installation
 
+To install on a stopped machine, use the [Apps tab](apps.md). The two
+installation paths share the machine's disk. Apps takes exclusive access
+while iPhone OS is off. This page describes the running guest.
+
 Live installation is available from **Machine Settings > Install IPA**.
 The IPA library remains in `Documents/IPAs`; importing a file must never
 automatically install it. The target is one app at a time, through the running
