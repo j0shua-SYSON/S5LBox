@@ -33,6 +33,10 @@ on:
       - 'app/Sources/EmulatorViewController.m'
       - 'app/Sources/VMRuntimeSettingsViewController.m'
       - 'app/project-touchhle.yml'
+      - 'app/project.yml'
+      - 'app/Info.plist'
+      - 'app/S5LBox.entitlements'
+      - 'tools/package_touchhle_ios.py'
       - '.github/workflows/touchhle-tests.yml'
   workflow_dispatch:
 
@@ -72,7 +76,7 @@ jobs:
     name: Interpreter library for iOS arm64
     needs: interpreter-runtime
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-ios-target
       CARGO_BUILD_JOBS: '3'
@@ -172,7 +176,7 @@ jobs:
           name: touchhle-guest-launch-package
           path: work/hle-guest-package
 
-      - name: Build the integrated separate-container S5LBox test app
+      - name: Build S5LBox and package both app identities
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -184,21 +188,24 @@ jobs:
           work/hle-xcodegen/xcodegen/bin/xcodegen generate --spec app/project-touchhle.yml
           xcodebuild -project app/S5LBox.xcodeproj -target S5LBox -configuration Release \
             -sdk iphoneos -arch arm64 CONFIGURATION_BUILD_DIR="$PWD/work/hle-integrated" \
+            PRODUCT_BUNDLE_IDENTIFIER=com.j0shua.S5LBox S5LBOX_DISPLAY_NAME=S5LBox \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
             > work/hle-integrated-build.log 2>&1 || { tail -100 work/hle-integrated-build.log; exit 1; }
-          app=work/hle-integrated/S5LBox.app
-          codesign --force --sign - --timestamp=none --entitlements app/S5LBox.entitlements "$app"
-          codesign --verify --strict "$app"
-          mkdir -p work/hle-integrated-package/Payload
-          cp -R "$app" work/hle-integrated-package/Payload/
-          cd work/hle-integrated-package
-          zip -qry S5LBox-touchHLE.ipa Payload
+          python3 tools/package_touchhle_ios.py
+
+      - name: Preserve the integrated release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: S5LBox-iOS-with-Apps
+          path: work/hle-release/S5LBox.ipa
+          if-no-files-found: error
 
       - name: Preserve the integrated S5LBox test app
         uses: actions/upload-artifact@v4
         with:
           name: S5LBox-touchHLE-test-app
           path: work/hle-integrated-package/S5LBox-touchHLE.ipa
+          if-no-files-found: error
 
       - name: Preserve integrated build diagnostics
         if: always()
@@ -211,7 +218,7 @@ jobs:
   interpreter-runtime:
     name: Rust frameworks with the C interpreter
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/work/touchhle-target
       CARGO_BUILD_JOBS: '3'

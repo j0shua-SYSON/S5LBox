@@ -35,9 +35,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <!-- The app's Documents folder appears in Files under "On My iPhone",
          which is how a 239 MB IPSW gets in without going through a document
          picker: copy it into S5LBox's folder and the Firmware screen finds it
