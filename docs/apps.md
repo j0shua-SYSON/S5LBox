@@ -34,6 +34,13 @@ your finger returns to the **Resting Angle**. Try 25° for Super Monkey Ball
 Lite's calibration or 30° for Cro-Mag Rally. Choose **Use Device Motion**
 to switch back.
 
+## Typing
+
+Tap a text field to open the keyboard. Tap again inside a single-line
+field to place the cursor. Use the keyboard button beside **Home** to hide
+or reopen the keyboard without submitting the form. The app decides what
+**Return** does.
+
 ## Switching between Apps and Machines
 
 Each profile is a machine. Installing in one tab changes that same machine's

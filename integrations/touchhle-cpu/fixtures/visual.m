@@ -46,6 +46,13 @@ extern id CGRectCreateDictionaryRepresentation(CGRect);
 extern _Bool CGPointMakeWithDictionaryRepresentation(id,CGPoint *);
 extern _Bool CGSizeMakeWithDictionaryRepresentation(id,CGSize *);
 extern _Bool CGRectMakeWithDictionaryRepresentation(id,CGRect *);
+extern void CGRectDivide(CGRect,CGRect *,CGRect *,float,unsigned);
+extern id ABAddressBookCreate(void);
+extern int ABAddressBookGetPersonCount(id);
+extern int ABAddressBookGetGroupCount(id);
+extern id ABAddressBookCopyArrayOfAllPeople(id);
+extern id ABAddressBookCopyArrayOfAllGroups(id);
+extern _Bool ABAddressBookHasUnsavedChanges(id);
 @interface UIScreenMode
 - (CGSize)size;
 - (float)pixelAspectRatio;
@@ -1560,6 +1567,8 @@ extern const float UIWindowLevelNormal, UIWindowLevelStatusBar, UIWindowLevelAle
 - (int)compareObject:(id)left toObject:(id)right;
 @end
 @interface UITableViewCell : UIView
+- (id)initWithCoder:(id)coder;
+- (BOOL)isEditing;
 - (UILabel *)detailTextLabel;
 - (id)initWithStyle:(int)style reuseIdentifier:(id)identifier;
 - (id)textLabel;
@@ -1623,6 +1632,10 @@ static unsigned cell_background_smoke(void) {
     return failures;
 }
 @interface UITableView : UIView
+- (BOOL)isEditing;
+- (void)setEditing:(BOOL)editing animated:(BOOL)animated;
+- (BOOL)allowsSelectionDuringEditing;
+- (void)setAllowsSelectionDuringEditing:(BOOL)enabled;
 - (id)initWithFrame:(CGRect)frame style:(int)style;
 - (void)setDataSource:(id)source;
 - (void)setDelegate:(id)delegate;
@@ -2647,6 +2660,8 @@ typedef struct { unsigned location,length; } NSRange;
 - (void)removeObjectsInArray:(id)array;
 @end
 @interface UITextField : UIControl
+- (id)background;
+- (void)setBackground:(id)image;
 - (void)setLeftView:(id)view;
 - (void)setRightView:(id)view;
 - (void)setLeftViewMode:(int)mode;
@@ -2701,6 +2716,50 @@ typedef struct { unsigned location,length; } NSRange;
 - (BOOL)textViewShouldEndEditing:(id)view { (void)view; return !holdFocus; }
 - (void)textViewDidEndEditing:(id)view { (void)view; ended++; }
 @end
+@interface UISearchBar : UIView
+- (id)initWithCoder:(id)coder;
+- (void)setDelegate:(id)delegate;
+- (id)text;
+- (id)prompt;
+- (id)placeholder;
+- (BOOL)showsCancelButton;
+- (BOOL)becomeFirstResponder;
+- (BOOL)isFirstResponder;
+- (BOOL)resignFirstResponder;
+@end
+@interface SearchProbe : NSObject { @public unsigned changed,searched,cancelled; }
+@end
+@implementation SearchProbe
+- (void)searchBar:(id)bar textDidChange:(id)value {
+    if ([[bar text] isEqualToString:value]) changed++;
+}
+- (void)searchBarSearchButtonClicked:(id)bar { (void)bar; searched++; }
+- (void)searchBarCancelButtonClicked:(id)bar { (void)bar; cancelled++; }
+@end
+static unsigned search_bar_smoke(void) {
+    unsigned failures=0;
+    ToolbarArchive *coder=[[ToolbarArchive alloc] init];
+    coder->values=[NSDictionary dictionaryWithObjectsAndKeys:@"Find",@"UIPlaceholder",
+        @"Title",@"UIPrompt",[NSNumber numberWithBool:1],@"UIShowsCancelButton",0];
+    UISearchBar *bar=[[UISearchBar alloc] initWithCoder:coder];
+    failures += ![[bar placeholder] isEqualToString:@"Find"] || ![bar showsCancelButton];
+    failures += ![[bar prompt] isEqualToString:@"Title"];
+    SearchProbe *delegate=[[SearchProbe alloc] init];
+    [bar setDelegate:delegate];
+    UITextField *field=[[bar subviews] objectAtIndex:0];
+    UIControl *cancel=[[bar subviews] objectAtIndex:2];
+    failures += [cancel isHidden] || ![bar becomeFirstResponder] || ![field isFirstResponder];
+    [field insertText:@"\n"];
+    failures += delegate->searched!=0;
+    [field insertText:@"word"];
+    [field insertText:@"\n"];
+    failures += ![[bar text] isEqualToString:@"word"] || delegate->changed!=1 || delegate->searched!=1;
+    [cancel sendActionsForControlEvents:64];
+    failures += delegate->cancelled!=1 || ![bar resignFirstResponder] || [bar isFirstResponder];
+    [bar setDelegate:0]; [bar release]; [delegate release]; [coder release];
+    printf("S5LBOX-HLE-SEARCH-BAR %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned text_input_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
@@ -2749,6 +2808,41 @@ static unsigned text_input_smoke(void) {
     failures += ![[field text] isEqualToString:@"z"] || ![field hasText];
     [field deleteBackward]; [field deleteBackward];
     failures += [field hasText];
+    // Place the caret in a secure field without deriving positions from real glyph widths.
+    TableTouch *touch=[[TableTouch alloc] init]; touch->point=(CGPoint){0,12};
+    id touches=[NSSet setWithObject:touch];
+    [field setText:@"A\U0001f600"];
+    [field touchesBegan:touches withEvent:0];
+    [field insertText:@"x"];
+    failures += ![[field text] isEqualToString:@"xA\U0001f600"];
+    [field deleteBackward];
+    failures += ![[field text] isEqualToString:@"A\U0001f600"];
+    touch->point=(CGPoint){96,12};
+    [field touchesBegan:touches withEvent:0]; [field deleteBackward];
+    failures += ![[field text] isEqualToString:@"A"];
+    [field insertText:@"e\u0301"]; [field deleteBackward];
+    failures += ![[field text] isEqualToString:@"A"];
+    UILabel *display=[[field subviews] objectAtIndex:0];
+    failures += ![[display text] isEqualToString:@"\u2022"];
+    [field setSecureTextEntry:0];
+    [field setText:@"A very long input that extends beyond the field"];
+    void *space=CGColorSpaceCreateDeviceRGB();
+    unsigned char pixels[160*48*4];
+    void *context=CGBitmapContextCreate(pixels,160,48,8,640,space,1);
+    UIGraphicsPushContext(context);
+    memset(pixels,0,sizeof(pixels)); [display drawTextInRect:[display bounds]];
+    // A two-pixel insertion point stays within the field even after horizontal scrolling.
+    unsigned height=0;
+    int end=(int)[display bounds].size.width-1;
+    if (end>0 && end<160) {
+        for (int y=0;y<48;++y) {
+            unsigned char *p=pixels+(160*y+end)*4;
+            if (p[2]>p[0] && p[3]) height++;
+        }
+    }
+    failures += height<4;
+    UIGraphicsPopContext(); CGContextRelease(context); CGColorSpaceRelease(space);
+    [touch release];
     failures += ![view becomeFirstResponder] || [field isFirstResponder];
     failures += ![suffix isHidden];
     [field setLeftView:0]; [field setRightView:0];
@@ -2757,6 +2851,7 @@ static unsigned text_input_smoke(void) {
     [view setEditable:0];
     failures += [view isFirstResponder] || probe->ended!=2;
     [view setDelegate:0]; [field release]; [view release]; [probe release];
+    failures += search_bar_smoke();
     [pool release];
     printf("S5LBOX-HLE-TEXT-INPUT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
@@ -3442,6 +3537,15 @@ static unsigned geometry_dictionary_smoke(void) {
     failures += CFGetTypeID([point objectForKey:@"X"])!=CFNumberGetTypeID();
     failures += [[point objectForKey:@"X"] doubleValue]!=1.25 || [[point objectForKey:@"Y"] doubleValue]!=-2.5;
     failures += [[size objectForKey:@"Width"] doubleValue]!=3.5 || [[size objectForKey:@"Height"] doubleValue]!=-4.25;
+    CGRect input={{3,5},{16,18}}, slice, rest;
+    CGRectDivide(input,&slice,&rest,4,0);
+    failures += slice.origin.x!=3 || slice.size.width!=4 || rest.origin.x!=7 || rest.size.width!=12;
+    CGRectDivide(input,&slice,&rest,4,1);
+    failures += slice.origin.y!=5 || slice.size.height!=4 || rest.origin.y!=9 || rest.size.height!=14;
+    CGRectDivide(input,&slice,&rest,4,2);
+    failures += slice.origin.x!=15 || slice.size.width!=4 || rest.size.width!=12;
+    CGRectDivide(input,&slice,&rest,24,3);
+    failures += slice.origin.y!=5 || slice.size.height!=18 || rest.size.height!=0;
     CGPoint p={0,0}; CGSize s={0,0}; CGRect r={{0,0},{0,0}};
     failures += !CGPointMakeWithDictionaryRepresentation(point,&p) || p.x!=1.25f || p.y!=-2.5f;
     failures += !CGSizeMakeWithDictionaryRepresentation(size,&s) || s.width!=3.5f || s.height!=-4.25f;
@@ -6156,6 +6260,12 @@ int main(int argc,char **argv) {
         void *bitmap=CGBitmapContextCreate(0,20,10,8,80,space,1);
         void *cgImage=CGBitmapContextCreateImage(bitmap);
         UIImage *buttonImage=[UIImage imageWithCGImage:cgImage];
+        UITextField *decorated=[[UITextField alloc] initWithFrame:(CGRect){{0,0},{120,32}}];
+        [decorated setBackground:buttonImage]; [decorated layoutSubviews];
+        failures += [decorated background]!=buttonImage;
+        [decorated setBackground:0];
+        failures += [decorated background]!=0;
+        [decorated release];
         UIButton *imageButton=[UIButton buttonWithType:0];
         [imageButton setFrame:(CGRect){{0,0},{120,44}}];
         [imageButton setImage:buttonImage forState:0];
@@ -6180,6 +6290,22 @@ int main(int argc,char **argv) {
         failures += [path length]!=2 || [child length]!=3;
         failures += ![[child indexPathByRemovingLastIndex] isEqual:path];
         failures += [path compare:child]!=-1;
+        id book=ABAddressBookCreate();
+        id people=ABAddressBookCopyArrayOfAllPeople(book), groups=ABAddressBookCopyArrayOfAllGroups(book);
+        failures += !book || !people || !groups || ABAddressBookGetPersonCount(book)!=0;
+        failures += ABAddressBookGetGroupCount(book)!=0 || ABAddressBookHasUnsavedChanges(book);
+        failures += [people count]!=0 || [groups count]!=0;
+        CFRelease(people); CFRelease(groups); CFRelease(book);
+        ToolbarArchive *archive=[[ToolbarArchive alloc] init];
+        UIView *body=[[UIView alloc] initWithFrame:(CGRect){{0,0},{320,44}}];
+        UILabel *titleLabel=[[UILabel alloc] initWithFrame:(CGRect){{0,0},{160,44}}];
+        [body addSubview:titleLabel];
+        archive->values=[NSDictionary dictionaryWithObjectsAndKeys:body,@"UIContentView",
+            titleLabel,@"UITextLabel",@"nib",@"UIReuseIdentifier",[NSArray arrayWithObject:body],@"UISubviews",0];
+        UITableViewCell *archivedCell=[[UITableViewCell alloc] initWithCoder:archive];
+        failures += [archivedCell contentView]!=body || [archivedCell textLabel]!=titleLabel;
+        failures += [titleLabel superview]!=body || [body superview]!=archivedCell;
+        [titleLabel release]; [body release]; [archive release]; [archivedCell release];
         TableSource *source=[[TableSource alloc] init];
         UITableView *table=[[UITableView alloc] initWithFrame:(CGRect){{0,0},{320,44}} style:0];
         [table setDataSource:source]; [table setDelegate:source]; [table reloadData];
@@ -6190,6 +6316,9 @@ int main(int argc,char **argv) {
         UITableViewCell *firstCell=[table cellForRowAtIndexPath:first];
         failures += ![[[firstCell textLabel] text] isEqualToString:@"row 0/0"];
         failures += [table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:99 inSection:1]]!=0;
+        failures += [table isEditing] || [table allowsSelectionDuringEditing];
+        [table setEditing:1 animated:0];
+        failures += ![table isEditing] || ![firstCell isEditing];
         // Scrolling thousands of rows must reuse cells, not instantiate every row.
         for (unsigned step=1;step<30;step++) [table setContentOffset:(CGPoint){0,step*44.0f}];
         failures += source->created>3 || [[table visibleCells] count]!=2;
@@ -6203,6 +6332,10 @@ int main(int argc,char **argv) {
         [table setContentOffset:(CGPoint){0,0}];
         TableTouch *tableTouch=[[TableTouch alloc] init]; tableTouch->point=(CGPoint){10,10};
         id tableTouches=[NSSet setWithObject:tableTouch];
+        failures += ![[table cellForRowAtIndexPath:first] isEditing];
+        [table touchesBegan:tableTouches withEvent:0]; [table touchesEnded:tableTouches withEvent:0];
+        failures += source->selected || [table indexPathForSelectedRow]!=0;
+        [table setAllowsSelectionDuringEditing:1];
         [table touchesBegan:tableTouches withEvent:0]; [table touchesEnded:tableTouches withEvent:0];
         failures += source->selected!=1 || ![[table indexPathForSelectedRow] isEqual:first];
         [table touchesBegan:tableTouches withEvent:0]; [table touchesCancelled:tableTouches withEvent:0];
@@ -6211,6 +6344,8 @@ int main(int argc,char **argv) {
         tableTouch->previous=tableTouch->point; tableTouch->point=(CGPoint){10,-12};
         [table touchesMoved:tableTouches withEvent:0]; [table touchesEnded:tableTouches withEvent:0];
         failures += source->selected!=1;
+        [table setEditing:0 animated:1];
+        failures += [table isEditing] || [[table cellForRowAtIndexPath:first] isEditing];
         [table reloadData]; failures += [table indexPathForSelectedRow]!=0;
         [table release]; [source release];
         failures += ![[resource localizedStringForKey:@"fixture-key" value:0 table:0] isEqualToString:@"Resource value"];

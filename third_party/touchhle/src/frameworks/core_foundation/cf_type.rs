@@ -25,6 +25,7 @@ macro_rules! type_ids {
         pub const FUNCTIONS: FunctionExports = &[
             export_c_func!(CFRetain(_)),
             export_c_func!(CFRelease(_)),
+            export_c_func!(CFMakeCollectable(_)),
             export_c_func!(CFGetRetainCount(_)),
             export_c_func!(CFEqual(_, _)),
             export_c_func!(CFHash(_)),
@@ -83,6 +84,11 @@ pub fn CFRetain(env: &mut Environment, object: CFTypeRef) -> CFTypeRef {
     assert!(!object.is_null()); // not allowed, unlike for normal objc objects
     objc::retain(env, object)
 }
+// With manual reference counting the caller keeps ownership.
+fn CFMakeCollectable(_env: &mut Environment, object: CFTypeRef) -> CFTypeRef {
+    object
+}
+
 pub fn CFRelease(env: &mut Environment, object: CFTypeRef) {
     objc::release(env, object);
 }

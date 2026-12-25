@@ -81,6 +81,35 @@
     XCTAssertFalse(upright.verticalDock);
     XCTAssertEqualWithAccuracy(upright.screen.size.width,375,0.001);
 }
+- (void)testAppKeyboardRemainsClearOfTheDisplayAndControls {
+    CGRect safe=CGRectMake(0,0,375,667);
+    CGRect floating=CGRectMake(80,200,200,170);
+    XCTAssertTrue(CGRectEqualToRect(VMAppTypingArea(safe,floating),safe));
+    XCTAssertTrue(CGRectEqualToRect(VMAppTypingArea(safe,CGRectZero),safe));
+    for (NSValue *value in @[
+        [NSValue valueWithCGRect:CGRectMake(0,0,375,667)],
+        [NSValue valueWithCGRect:CGRectMake(0,0,667,375)],
+        [NSValue valueWithCGRect:CGRectMake(0,0,568,320)],
+        [NSValue valueWithCGRect:CGRectMake(8,24,320,440)],
+        [NSValue valueWithCGRect:CGRectMake(20,40,780,980)]]) {
+        CGRect window=value.CGRectValue;
+        for (CGFloat height=90;height<=CGRectGetHeight(window)-100;height+=36) {
+            CGRect keyboard=CGRectMake(0,CGRectGetMinY(window)+height,1024,1024);
+            CGRect available=VMAppTypingArea(window,keyboard);
+            XCTAssertEqualWithAccuracy(available.size.height,height,0.001);
+            for (NSNumber *aspect in @[@(2.0/3.0),@1.5]) {
+                VMAppLayout app=VMLayoutAppControls(available,aspect.doubleValue,NO,3);
+                XCTAssertGreaterThan(app.screen.size.height,0);
+                XCTAssertTrue(CGRectContainsRect(CGRectInset(available,-0.01,-0.01),app.screen));
+                XCTAssertTrue(CGRectContainsRect(available,app.dock));
+                XCTAssertFalse(CGRectIntersectsRect(app.dock,app.screen));
+                XCTAssertEqual(MAX(app.dock.size.width,app.dock.size.height),154);
+                XCTAssertEqual(MIN(app.dock.size.width,app.dock.size.height),46);
+            }
+        }
+    }
+}
+
 - (void)testModernAndLegacyControllersResize {
     BOOL legacy = VMSettings.sharedSettings.legacyEmulatorUI;
     for (NSNumber *style in @[@NO,@YES]) {

@@ -357,6 +357,58 @@ fn CGRectIsNull(_env: &mut Environment, rect: CGRect) -> bool {
     rect == CGRectNull
 }
 
+fn divide_rect(mut rect: CGRect, amount: CGFloat, edge: u32) -> (CGRect, CGRect) {
+    if rect == CGRectNull || edge > 3 {
+        return (CGRectNull, CGRectNull);
+    }
+    if rect.size.width < 0.0 {
+        rect.origin.x += rect.size.width;
+        rect.size.width = -rect.size.width;
+    }
+    if rect.size.height < 0.0 {
+        rect.origin.y += rect.size.height;
+        rect.size.height = -rect.size.height;
+    }
+    let mut part = rect;
+    let mut rest = rect;
+    // CGRectEdge is minX, minY, maxX, maxY in that order.
+    if edge % 2 == 0 {
+        part.size.width = amount.max(0.0).min(rect.size.width);
+        rest.size.width -= part.size.width;
+        if edge == 0 {
+            rest.origin.x += part.size.width;
+        } else {
+            part.origin.x += rest.size.width;
+        }
+    } else {
+        part.size.height = amount.max(0.0).min(rect.size.height);
+        rest.size.height -= part.size.height;
+        if edge == 1 {
+            rest.origin.y += part.size.height;
+        } else {
+            part.origin.y += rest.size.height;
+        }
+    }
+    (part, rest)
+}
+
+fn CGRectDivide(
+    env: &mut Environment,
+    rect: CGRect,
+    slice: MutPtr<CGRect>,
+    remainder: MutPtr<CGRect>,
+    amount: CGFloat,
+    edge: u32,
+) {
+    let (part, rest) = divide_rect(rect, amount, edge);
+    if !slice.is_null() {
+        env.mem.write(slice, part);
+    }
+    if !remainder.is_null() {
+        env.mem.write(remainder, rest);
+    }
+}
+
 fn CGRectOffset(_env: &mut Environment, rect: CGRect, dx: CGFloat, dy: CGFloat) -> CGRect {
     assert!(rect != CGRectNull); // TODO
     CGRect {
@@ -529,6 +581,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGRectGetWidth(_)),
     export_c_func!(CGRectMake(_, _, _, _)),
     export_c_func!(CGRectIsNull(_)),
+    export_c_func!(CGRectDivide(_, _, _, _, _)),
     export_c_func!(CGRectOffset(_, _, _)),
     export_c_func!(CGRectInset(_, _, _)),
     export_c_func!(CGRectIntegral(_)),

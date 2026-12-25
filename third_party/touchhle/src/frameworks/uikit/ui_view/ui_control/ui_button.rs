@@ -428,6 +428,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setShowsTouchWhenHighlighted:(bool)shows {
     todo_objc_setter!(this, shows);
 }
+- (NSInteger)lineBreakMode {
+    let label = env.objc.borrow::<UIButtonHostObject>(this).title_label;
+    msg![env; label lineBreakMode]
+}
+- (())setLineBreakMode:(NSInteger)value {
+    let label = env.objc.borrow::<UIButtonHostObject>(this).title_label;
+    () = msg![env; label setLineBreakMode:value];
+}
 - (())setFont:(id)font { // UIFont*
     let label = env.objc.borrow_mut::<UIButtonHostObject>(this).title_label;
     () = msg![env; label setFont:font];

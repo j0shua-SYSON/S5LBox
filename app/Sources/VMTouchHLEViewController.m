@@ -337,11 +337,11 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
 @implementation HLERunViewController {
     HLEDisplayView *_display;
     UILabel *_status;
-    UIButton *_home,*_controls;
+    UIButton *_home,*_controls,*_keyboardToggle;
     UIScrollView *_failureView;
     UIStackView *_failureStack;
     NSString *_failureDetails;
-    UIView *_dock,*_divider;
+    UIView *_dock,*_divider,*_typingDivider;
     UIActivityIndicatorView *_spinner;
     CADisplayLink *_link;
     VMTouchHLESurface *_surface;
@@ -351,6 +351,8 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     HLETiltPad *_tiltPad;
     CGFloat _frameAspect;
     CGRect _keyboardFrameOnScreen;
+    NSUInteger _focusChange;
+    BOOL _keyboardHiddenByUser;
     NSUInteger _displayTurns;
     UIInterfaceOrientation _lastOrientation;
     const s5lbox_hle_control *_control;
@@ -395,6 +397,10 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     _dock.layer.borderWidth=0.5;
     _dock.tintColor=UIColor.whiteColor;
     _divider=[UIView new]; _divider.backgroundColor=[UIColor colorWithWhite:1 alpha:0.18];
+    _typingDivider=[UIView new]; _typingDivider.backgroundColor=_divider.backgroundColor;
+    _keyboardToggle=[UIButton buttonWithType:UIButtonTypeSystem];
+    _keyboardToggle.accessibilityIdentifier=@"s5lbox.apps.keyboard";
+    [_keyboardToggle addTarget:self action:@selector(toggleKeyboard) forControlEvents:UIControlEventTouchUpInside];
     _home=[UIButton buttonWithType:UIButtonTypeSystem];
     [self configureHomeButton];
     [_home addTarget:self action:@selector(home) forControlEvents:UIControlEventTouchUpInside];
@@ -403,11 +409,12 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     _controls.accessibilityLabel=@"App controls";
     [_controls addTarget:self action:@selector(controls) forControlEvents:UIControlEventTouchUpInside];
     UIImageSymbolConfiguration *style=[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
-    for (UIButton *button in @[_home,_controls]) {
+    for (UIButton *button in @[_home,_keyboardToggle,_controls]) {
         [button setPreferredSymbolConfiguration:style forImageInState:UIControlStateNormal];
         [_dock addSubview:button];
     }
     [_dock addSubview:_divider];
+    [_dock addSubview:_typingDivider];
     for (UIView *view in @[_display,_status,_spinner,_dock]) [self.view addSubview:view];
     // Keep one framebuffer large enough for either orientation. Only the
     // active 320 x 480 or 480 x 320 viewport is read back on each frame.
@@ -419,11 +426,22 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     _surface.textInputChanged=^(BOOL enabled) {
         HLERunViewController *owner=weakSelf;
         if (!owner || owner->_finished || owner->_closing) return;
-        if (enabled && owner->_control) {
-            [owner->_display applyKeyboard:s5lbox_hle_control_keyboard(owner->_control)];
+        // Moving to another field sends stop then start. Keep the native
+        // responder in place and switch its traits without bouncing the dock.
+        NSUInteger change=++owner->_focusChange;
+        if (enabled) {
+            owner->_wantsTextInput=YES;
+            owner->_keyboardHiddenByUser=NO;
+            [owner updateInputState];
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                HLERunViewController *run=weakSelf;
+                if (!run || run->_focusChange!=change || run->_closing || run->_finished) return;
+                run->_wantsTextInput=NO;
+                run->_keyboardHiddenByUser=NO;
+                [run updateInputState];
+            });
         }
-        owner->_wantsTextInput=enabled;
-        [owner updateInputState];
     };
     _surface.idleTimerChanged=^(BOOL enabled) {
         HLERunViewController *owner=weakSelf;
@@ -450,40 +468,58 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
     [self updateInputState];
     [self start];
 }
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_wantsTextInput) [self updateInputState];
+}
+- (void)toggleKeyboard {
+    if (!_display.inputEnabled || !_wantsTextInput) return;
+    // Dismissing the host keyboard must not submit a form or discard focus.
+    _keyboardHiddenByUser=!_keyboardHiddenByUser;
+    [self updateInputState];
+}
 - (void)keyboardFrameChanged:(NSNotification *)note {
     if ([note.object isKindOfClass:UIScreen.class] && note.object!=self.view.window.screen) return;
     NSValue *end=note.userInfo[UIKeyboardFrameEndUserInfoKey];
     BOOL hide=[note.name isEqualToString:UIKeyboardWillHideNotification];
-    _keyboardFrameOnScreen=(hide || !end) ? CGRectZero : end.CGRectValue;
+    CGRect next=(hide || !end) ? CGRectZero : end.CGRectValue;
+    if (CGRectEqualToRect(_keyboardFrameOnScreen,next)) return;
+    _keyboardFrameOnScreen=next;
     [self.view setNeedsLayout];
+    NSTimeInterval duration=[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (duration>0 && self.view.window && !_closing && !_finished) {
+        UIViewAnimationOptions curve=[note.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue]<<16;
+        [UIView animateWithDuration:duration delay:0
+            options:curve|UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
+            animations:^{ [self.view layoutIfNeeded]; } completion:nil];
+    }
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews]; CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
     CGFloat aspect=_frameAspect>0?_frameAspect:2.0/3.0;
     BOOL sideways=(_displayTurns&1)!=0;
     if (sideways) aspect=1.0/aspect;
-    // A docked keyboard limits the whole play area. A floating iPad keyboard
-    // can be repositioned and should not move the guest during a drag.
-    CGRect covered=CGRectNull;
-    if (_wantsTextInput && self.view.window && !CGRectIsEmpty(_keyboardFrameOnScreen)) {
-        CGRect keyboard=[self.view convertRect:_keyboardFrameOnScreen fromCoordinateSpace:self.view.window.screen.coordinateSpace];
-        covered=CGRectIntersection(safe,keyboard);
-    }
-    BOOL docked=!CGRectIsEmpty(covered) && CGRectGetWidth(covered)>=CGRectGetWidth(safe)-1 &&
-        CGRectGetMaxY(covered)>=CGRectGetMaxY(safe)-1 && CGRectGetMinY(covered)>CGRectGetMinY(safe)+16;
-    if (docked) safe.size.height=CGRectGetMinY(covered)-CGRectGetMinY(safe);
     BOOL single=_closing || _finished;
+    BOOL typing=_wantsTextInput && _display.inputEnabled;
+    CGRect keyboard=CGRectZero;
+    if (typing && !_keyboardHiddenByUser && self.view.window && !CGRectIsEmpty(_keyboardFrameOnScreen))
+        keyboard=[self.view convertRect:_keyboardFrameOnScreen fromCoordinateSpace:self.view.window.screen.coordinateSpace];
+    safe=VMAppTypingArea(safe,keyboard);
     _home.enabled=!_closing || _forceAvailable || _finished;
     _controls.hidden=_divider.hidden=single;
-    if (docked && _tiltPad && !_tiltPad.hidden) [_tiltPad centerTilt];
-    _tiltPad.hidden=docked || single;
-    VMAppLayout layout=VMLayoutApp(safe,aspect,_tiltPad && !_tiltPad.hidden,single);
+    _keyboardToggle.hidden=_typingDivider.hidden=!typing;
+    if (typing && _tiltPad && !_tiltPad.hidden) [_tiltPad centerTilt];
+    _tiltPad.hidden=typing || single;
+    VMAppLayout layout=VMLayoutAppControls(safe,aspect,_tiltPad && !_tiltPad.hidden,typing?3:(single?1:2));
     _dock.frame=layout.dock; _tiltPad.frame=layout.pad;
     CGFloat button=MIN(layout.dock.size.width,layout.dock.size.height);
     _home.frame=CGRectMake(0,0,button,button);
     _controls.frame=CGRectMake(layout.dock.size.width-button,layout.dock.size.height-button,button,button);
     CGFloat midX=CGRectGetMidX(_dock.bounds),midY=CGRectGetMidY(_dock.bounds);
-    _divider.frame=layout.verticalDock?CGRectMake(midX-10,midY-0.25,20,0.5):CGRectMake(midX-0.25,midY-10,0.5,20);
+    _keyboardToggle.frame=CGRectMake(midX-button/2,midY-button/2,button,button);
+    CGFloat offset=typing?27:0;
+    _divider.frame=layout.verticalDock?CGRectMake(midX-10,midY-offset-0.25,20,0.5):CGRectMake(midX-offset-0.25,midY-10,0.5,20);
+    _typingDivider.frame=CGRectOffset(_divider.frame,layout.verticalDock?0:2*offset,layout.verticalDock?2*offset:0);
     CGRect displayRect=layout.screen;
     CGFloat width=displayRect.size.width,height=displayRect.size.height;
     // Set bounds and center independently. UIKit's point conversion then
@@ -633,9 +669,20 @@ typedef NS_ENUM(NSInteger, HLEControlAction) {
 }
 - (void)updateInputState {
     _display.inputEnabled=!(_paused||_inactive||_closing||_finished);
-    BOOL keyboard=_display.inputEnabled && _wantsTextInput;
-    if (keyboard) [_display becomeFirstResponder];
-    else { _keyboardFrameOnScreen=CGRectZero; [_display resignFirstResponder]; }
+    BOOL keyboard=_display.inputEnabled && _wantsTextInput && !_keyboardHiddenByUser;
+    if (keyboard) {
+        if (_control) [_display applyKeyboard:s5lbox_hle_control_keyboard(_control)];
+        if (!_display.isFirstResponder) [_display becomeFirstResponder];
+    } else {
+        [_display resignFirstResponder];
+        _keyboardFrameOnScreen=CGRectZero;
+    }
+    if (_wantsTextInput) {
+        NSString *symbol=_keyboardHiddenByUser?@"keyboard":@"keyboard.chevron.compact.down";
+        UIImage *image=[UIImage systemImageNamed:symbol] ?: [UIImage systemImageNamed:@"chevron.down"];
+        [_keyboardToggle setImage:image forState:UIControlStateNormal];
+        _keyboardToggle.accessibilityLabel=_keyboardHiddenByUser?@"Show Keyboard":@"Hide Keyboard";
+    }
     _link.paused=_paused||_inactive;
     [self updateMotionState];
     [self updateIdleTimerState];

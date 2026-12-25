@@ -49,6 +49,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, delegate);
 }
 
+// This runtime plays audio, but exposes no guest recording device.
+- (bool)inputIsAvailable { false }
+- (bool)isInputAvailable { false }
+
 - (bool)setCategory:(AVAudioSessionCategory)category
               error:(MutPtr<id>)error { // NSError **
     log!(

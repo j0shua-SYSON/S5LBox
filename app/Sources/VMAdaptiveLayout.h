@@ -42,22 +42,27 @@ static inline VMEmulatorLayout VMLayoutEmulator(CGRect bounds, UIEdgeInsets safe
 // Keep the guest at its native aspect ratio. Compare both possible dock
 // positions after reserving only the controls that will actually be visible.
 typedef struct { CGRect screen, dock, pad, content; BOOL verticalDock; } VMAppLayout;
-static inline VMAppLayout VMLayoutApp(CGRect area, CGFloat aspect, BOOL showPad, BOOL singleButton) {
+static inline VMAppLayout VMLayoutAppControls(CGRect area, CGFloat aspect, BOOL showPad, NSUInteger buttons) {
     VMAppLayout layout = {0};
     if (CGRectIsEmpty(area) || !(aspect > 0) || !isfinite(aspect)) return layout;
-    const CGFloat button = 46, length = singleButton ? button : 100;
+    const CGFloat button = 46, length = button + 54 * (buttons - 1);
     const CGFloat w = area.size.width, h = area.size.height;
     const CGFloat pad = showPad ? MIN(104, MAX(72, floor(MIN(w,h)*0.24))) : 0;
-    const CGFloat left = showPad ? pad+12 : 0, right = button+10;
+    // With a landscape keyboard there may be too little height for three
+    // targets. Reserve a horizontal dock beside the app in that case.
+    BOOL rowBeside = buttons==3 && h<length+8 && w>=length+button+20;
+    const CGFloat left = showPad ? pad+12 : 0, right = (rowBeside ? length : button)+10;
     const CGFloat bottom = MAX(button+16,left);
     CGFloat sideHeight = MIN(h, (w-left-right)/aspect);
     CGFloat bottomHeight = MIN(h-bottom, w/aspect);
     layout.verticalDock = h >= MAX(length,pad)+8 && sideHeight >= bottomHeight;
     CGRect stage = area;
-    if (layout.verticalDock) {
+    if (rowBeside || layout.verticalDock) {
         stage.origin.x += left;
         stage.size.width = MAX(0,w-left-right);
-        layout.dock = CGRectMake(CGRectGetMaxX(area)-button-5,CGRectGetMidY(area)-length/2,button,length);
+        CGSize size = rowBeside ? CGSizeMake(length,button) : CGSizeMake(button,length);
+        layout.dock = CGRectMake(CGRectGetMaxX(area)-size.width-5,CGRectGetMidY(area)-size.height/2,
+            size.width,size.height);
         if (showPad) {
             CGFloat y = MIN(CGRectGetMidY(area)+h*0.2-pad/2,CGRectGetMaxY(area)-pad-6);
             layout.pad = CGRectMake(CGRectGetMinX(area)+6,y,pad,pad);
@@ -75,4 +80,19 @@ static inline VMAppLayout VMLayoutApp(CGRect area, CGFloat aspect, BOOL showPad,
     layout.screen = CGRectMake(x,CGRectGetMidY(stage)-height/2,width,height);
     layout.content = stage;
     return layout;
+}
+
+static inline VMAppLayout VMLayoutApp(CGRect area, CGFloat aspect, BOOL showPad, BOOL singleButton) {
+    return VMLayoutAppControls(area,aspect,showPad,singleButton ? 1 : 2);
+}
+
+static inline CGRect VMAppTypingArea(CGRect area, CGRect keyboard) {
+    CGRect overlap = CGRectIntersection(area,keyboard);
+    // Floating and undocked iPad keyboards move independently of the app.
+    if (!CGRectIsEmpty(overlap) && CGRectGetWidth(overlap)>=CGRectGetWidth(area)-1 &&
+        CGRectGetMaxY(overlap)>=CGRectGetMaxY(area)-1 &&
+        CGRectGetMinY(overlap)>=CGRectGetMinY(area)+54) {
+        area.size.height = CGRectGetMinY(overlap)-CGRectGetMinY(area);
+    }
+    return area;
 }

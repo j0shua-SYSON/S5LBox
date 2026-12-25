@@ -4,7 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 //! Read-only UITableView data sources, reusable cells, scrolling and selection.
-//! Editing, insertion animations and indexed section navigation are not yet implemented.
+//! Row mutation controls, insertion animations and indexed navigation are not yet implemented.
 
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::{ns_array, ns_string::{get_static_str, to_rust_string}, NSInteger};
@@ -37,6 +37,8 @@ struct Table {
     footer: id,
     selected: Option<Position>,
     allows_selection: bool,
+    allows_selection_during_editing: bool,
+    editing: bool,
     dirty: bool,
     laying_out: bool,
     touch_start: Option<CGPoint>,
@@ -61,6 +63,8 @@ impl Default for Table {
             footer: nil,
             selected: None,
             allows_selection: true,
+            allows_selection_during_editing: false,
+            editing: false,
             dirty: true,
             laying_out: false,
             touch_start: None,
@@ -87,6 +91,7 @@ struct Cell {
     selected: bool,
     highlighted: bool,
     selection_style: NSInteger,
+    editing: bool,
 }
 impl_HostObject_with_superclass!(Cell);
 
@@ -118,6 +123,15 @@ fn child(env: &mut Environment, parent: id, class: &str) -> id {
     let view: id = msg![env; view initWithFrame:(CGRect::default())];
     () = msg![env; parent addSubview:view];
     release(env, view);
+    view
+}
+
+fn decoded_child(env: &mut Environment, coder: id, parent: id, key: &'static str, class: &str) -> id {
+    let key = get_static_str(env, key);
+    let view: id = msg![env; coder decodeObjectForKey:key];
+    if view == nil { return child(env, parent, class); }
+    let superview: id = msg![env; view superview];
+    if superview != parent { () = msg![env; parent addSubview:view]; }
     view
 }
 
@@ -300,6 +314,10 @@ fn layout(env: &mut Environment, table: id) {
             assert!(cell != nil, "UITableView data source returned a nil cell");
             () = msg![env; table addSubview:cell];
             visible.push((row.position, cell));
+            let editing = env.objc.borrow::<Table>(table).editing;
+            if editing != env.objc.borrow::<Cell>(cell).editing {
+                () = msg![env; cell setEditing:editing animated:false];
+            }
             if responds(
                 env,
                 delegate,
@@ -389,6 +407,28 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (bool)allowsSelection { env.objc.borrow::<Table>(this).allows_selection }
 - (())setAllowsSelection:(bool)value { env.objc.borrow_mut::<Table>(this).allows_selection = value; }
+- (bool)allowsSelectionDuringEditing { env.objc.borrow::<Table>(this).allows_selection_during_editing }
+- (())setAllowsSelectionDuringEditing:(bool)value {
+    env.objc.borrow_mut::<Table>(this).allows_selection_during_editing = value;
+}
+- (bool)isEditing { env.objc.borrow::<Table>(this).editing }
+- (())setEditing:(bool)value { () = msg![env; this setEditing:value animated:false]; }
+- (())setEditing:(bool)value animated:(bool)animated {
+    let t = env.objc.borrow_mut::<Table>(this);
+    if t.editing == value { return; }
+    t.editing = value;
+    t.touch_start = None;
+    if value && !t.allows_selection_during_editing { t.selected = None; }
+    let selected = t.selected;
+    let visible = t.visible.clone();
+    // Guest subclasses may reload the data source in setEditing:animated:.
+    for &(_, cell) in &visible { retain(env, cell); }
+    for (pos, cell) in visible {
+        () = msg![env; cell setSelected:(Some(pos) == selected) animated:animated];
+        () = msg![env; cell setEditing:value animated:animated];
+        release(env, cell);
+    }
+}
 - (id)tableHeaderView { env.objc.borrow::<Table>(this).header }
 - (())setTableHeaderView:(id)view {
     retain(env, view);
@@ -503,7 +543,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())touchesEnded:(id)touches withEvent:(id)event {
     let t = env.objc.borrow_mut::<Table>(this);
-    let select = t.touch_start.take().is_some() && !t.dragged && t.allows_selection;
+    let allowed = if t.editing { t.allows_selection_during_editing } else { t.allows_selection };
+    let select = t.touch_start.take().is_some() && !t.dragged && allowed;
     () = msg_super![env; this touchesEnded:touches withEvent:event];
     if !select { return; }
     let point = touch_location(env, touches, this);
@@ -531,6 +572,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 @end
 
+@implementation UITableViewCellContentView: UIView
+@end
+
 @implementation UITableViewCell: UIView
 + (id)allocWithZone:(NSZonePtr)_zone {
     env.objc.alloc_object(this, Box::<Cell>::default(), &mut env.mem)
@@ -549,7 +593,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let blue: id = msg_class![env; UIColor colorWithRed:0.12f32 green:0.40f32 blue:0.85f32 alpha:1.0f32];
     () = msg![env; selection setBackgroundColor:blue];
     () = msg![env; selection setHidden:true];
-    let content = child(env, this, "UIView");
+    let content = child(env, this, "UITableViewCellContentView");
     () = msg![env; content setOpaque:false];
     let text = child(env, content, "UILabel");
     let detail = child(env, content, "UILabel");
@@ -584,6 +628,43 @@ pub const CLASSES: ClassExports = objc_classes! {
     c.detail = detail; c.image = image; c.selection = selection; c.separator = separator; c.selection_style = 1;
     this
 }
+- (id)initWithCoder:(id)coder {
+    let this: id = msg_super![env; this initWithCoder:coder];
+    // UIView decoded UISubviews. Preserve their identity for connected outlets.
+    let content = decoded_child(env, coder, this, "UIContentView", "UITableViewCellContentView");
+    let text = decoded_child(env, coder, content, "UITextLabel", "UILabel");
+    let detail = decoded_child(env, coder, content, "UIDetailTextLabel", "UILabel");
+    let image = decoded_child(env, coder, content, "UIImageView", "UIImageView");
+    let reuse: id = msg![env; coder decodeObjectForKey:(get_static_str(env, "UIReuseIdentifier"))];
+    let identifier: id = msg![env; reuse copy];
+    let style: NSInteger = msg![env; coder decodeIntegerForKey:(get_static_str(env, "UIStyle"))];
+    let key = get_static_str(env, "UISelectionStyle");
+    let selection_style: NSInteger = if msg![env; coder containsValueForKey:key] {
+        msg![env; coder decodeIntegerForKey:key]
+    } else { 1 };
+    let selection = child(env, this, "UIView");
+    let blue: id = msg_class![env; UIColor colorWithRed:0.12f32 green:0.40f32 blue:0.85f32 alpha:1.0f32];
+    () = msg![env; selection setBackgroundColor:blue];
+    () = msg![env; selection setHidden:true];
+    () = msg![env; this sendSubviewToBack:selection];
+    let separator = child(env, this, "UIView");
+    let c = env.objc.borrow_mut::<Cell>(this);
+    c.identifier = identifier;
+    c.style = style;
+    c.content = content;
+    c.text = text;
+    c.detail = detail;
+    c.image = image;
+    c.selection = selection;
+    c.separator = separator;
+    c.selection_style = selection_style;
+    this
+}
+- (bool)isEditing { env.objc.borrow::<Cell>(this).editing }
+- (())setEditing:(bool)value { () = msg![env; this setEditing:value animated:false]; }
+- (())setEditing:(bool)value animated:(bool)_animated {
+    env.objc.borrow_mut::<Cell>(this).editing = value;
+}
 - (id)reuseIdentifier { env.objc.borrow::<Cell>(this).identifier }
 - (id)contentView { env.objc.borrow::<Cell>(this).content }
 - (id)backgroundView { env.objc.borrow::<Cell>(this).background }
@@ -616,6 +697,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)text { let label = env.objc.borrow::<Cell>(this).text; msg![env; label text] }
 - (())setText:(id)text { let label = env.objc.borrow::<Cell>(this).text; () = msg![env; label setText:text]; }
 - (())setFont:(id)font { let label = env.objc.borrow::<Cell>(this).text; () = msg![env; label setFont:font]; }
+- (NSInteger)textAlignment {
+    let label = env.objc.borrow::<Cell>(this).text;
+    msg![env; label textAlignment]
+}
+- (())setTextAlignment:(NSInteger)value {
+    let label = env.objc.borrow::<Cell>(this).text;
+    () = msg![env; label setTextAlignment:value];
+}
+- (NSInteger)lineBreakMode {
+    let label = env.objc.borrow::<Cell>(this).text;
+    msg![env; label lineBreakMode]
+}
+- (())setLineBreakMode:(NSInteger)value {
+    let label = env.objc.borrow::<Cell>(this).text;
+    () = msg![env; label setLineBreakMode:value];
+}
 - (())setTextColor:(id)color { let label = env.objc.borrow::<Cell>(this).text; () = msg![env; label setTextColor:color]; }
 - (id)image { let view = env.objc.borrow::<Cell>(this).image; msg![env; view image] }
 - (())setImage:(id)image { let view = env.objc.borrow::<Cell>(this).image; () = msg![env; view setImage:image]; }

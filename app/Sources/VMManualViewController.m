@@ -63,6 +63,10 @@
               @"resume it and choose Shut down before using its profile in Apps. "
               @"Tap Home to close an app and finish saving its files." }];
 
+    [e addObject:@{ @"h": @"Typing in Apps",
+        @"b": @"Tap a field to type. Tap again in a single-line field to move the cursor. "
+              @"The keyboard button beside Home hides or reopens the keyboard without submitting the form." }];
+
     [e addObject:@{ @"h": @"Playing games",
         @"b": @"Tap the sliders beside Home to pause, turn the picture or reset rotation. "
               @"S5LBox saves rotation separately for each app and machine. "

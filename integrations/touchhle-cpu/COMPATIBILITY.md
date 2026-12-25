@@ -55,18 +55,19 @@ play. A short build ID identifies the test where recorded.
 
 This sample uses the [Legacy Store Top Free iPhone chart](https://legacystore.app/charts)
 for June 1, 2010, in chart order among the available compatible archives
-selected for testing. Initial device build `fe321321` ran offline with sound
-muted. No accounts were used. Opening a screen does not verify the service.
+selected for testing. Tests started on `fe321321` with follow-ups on
+`ed5c1f7c`. Tests ran offline with sound muted and no accounts. Opening
+a screen does not verify the service.
 
 | App | Version | Observed on the phone |
 | --- | --- | --- |
-| Textfree | 1.01 | Stopped at a missing Objective-C runtime function. |
+| Textfree | 1.01 | Stopped on a missing address book function at startup. |
 | Mirror in Your Pocket | 1.4.2 | Showed a framed dark mirror, accepted taps and reopened. No camera tested. |
 | Twitter | 2.0 | Memory error at startup. |
-| Facebook | 1.0 | Bars appeared without a sign-in form. Tapping a tab stopped the app. |
-| Pandora Radio | 1.0 | Stopped while reading network reachability. |
+| Facebook | 1.0 | Opened the sign-in form, accepted typing and deletion, switched fields and reopened. |
+| Pandora Radio | 1.0 | Stopped while loading a search bar. |
 | PingChat! 2 | 2.0.2 | Memory error at startup. |
-| Phone Security Theft Protection | 2.4 | Stopped on a missing array operation. |
+| Phone Security Theft Protection | 2.4 | Stopped while loading a settings table. |
 | Air Horn | 2.4 | Showed a horn, accepted taps and reopened. Sound unverified. |
 | Bing | 1.0.0.0 | Stopped before the search field appeared. |
 | Skype | 1.0.0 | Memory error at startup. |

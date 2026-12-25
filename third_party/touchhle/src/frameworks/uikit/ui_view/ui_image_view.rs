@@ -11,7 +11,7 @@ use crate::frameworks::foundation::ns_string::get_static_str;
 use crate::frameworks::foundation::NSTimeInterval;
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, msg_super, objc_classes, release, retain,
-    todo_objc_setter, ClassExports, NSZonePtr,
+    ClassExports, NSZonePtr,
 };
 
 #[derive(Default)]
@@ -19,6 +19,8 @@ struct UIImageViewHostObject {
     superclass: super::UIViewHostObject,
     /// `UIImage*`
     image: id,
+    frames: id, // copied animationImages array
+    duration: NSTimeInterval,
 }
 impl_HostObject_with_superclass!(UIImageViewHostObject);
 
@@ -46,9 +48,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let &UIImageViewHostObject {
         superclass: _,
-        image,
+        image, frames, ..
     } = env.objc.borrow(this);
     release(env, image);
+    release(env, frames);
     msg_super![env; this dealloc]
 }
 
@@ -94,15 +97,26 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; layer setContents:cg_image];
 }
 
-- (())setAnimationImages:(id)images { // NSArray<UIImage *>*
-    todo_objc_setter!(this, images);
-    // TODO: Use all images in the array instead of just the first one
-    let first_image: id = msg![env; images objectAtIndex:0u32];
-    () = msg![env; this setImage:first_image];
+- (id)animationImages {
+    env.objc.borrow::<UIImageViewHostObject>(this).frames
 }
-
+- (())setAnimationImages:(id)images {
+    let frames: id = msg![env; images copy];
+    let state = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    let old = std::mem::replace(&mut state.frames, frames);
+    release(env, old);
+    // Use the first frame until timed frame playback is implemented.
+    let count: u32 = msg![env; frames count];
+    if count != 0 {
+        let image: id = msg![env; frames objectAtIndex:0u32];
+        () = msg![env; this setImage:image];
+    }
+}
+- (NSTimeInterval)animationDuration {
+    env.objc.borrow::<UIImageViewHostObject>(this).duration
+}
 - (())setAnimationDuration:(NSTimeInterval)duration {
-    todo_objc_setter!(this, duration);
+    env.objc.borrow_mut::<UIImageViewHostObject>(this).duration = duration;
 }
 
 - (())startAnimating {

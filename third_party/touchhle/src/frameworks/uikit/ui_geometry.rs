@@ -102,19 +102,19 @@ fn UIEdgeInsetsFromString(env: &mut Environment, value: id) -> UIEdgeInsets {
 // Apple's documentation says all of these return zeroes if the input is not
 // well-formed.
 pub fn CGPointFromString(env: &mut Environment, string: id) -> CGPoint {
-    // TODO: avoid copy
+    if string.is_null() { return Default::default(); }
     ns_string::to_rust_string(env, string)
         .parse()
         .unwrap_or_default()
 }
 pub fn CGSizeFromString(env: &mut Environment, string: id) -> CGSize {
-    // TODO: avoid copy
+    if string.is_null() { return Default::default(); }
     ns_string::to_rust_string(env, string)
         .parse()
         .unwrap_or_default()
 }
 pub fn CGRectFromString(env: &mut Environment, string: id) -> CGRect {
-    // TODO: avoid copy
+    if string.is_null() { return Default::default(); }
     ns_string::to_rust_string(env, string)
         .parse()
         .unwrap_or_default()

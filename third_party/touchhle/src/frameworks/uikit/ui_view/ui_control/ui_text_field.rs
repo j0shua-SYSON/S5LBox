@@ -10,9 +10,12 @@
 
 use super::super::text_input;
 use crate::dyld::{ConstantExports, HostConstant};
-use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
+use crate::frameworks::core_graphics::cg_context::{CGContextFillRect, CGContextSetRGBFillColor};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
+use crate::frameworks::uikit::ui_graphics::UIGraphicsGetCurrentContext;
+use unicode_segmentation::UnicodeSegmentation;
 use crate::frameworks::foundation::{ns_string, NSInteger, NSUInteger};
-use crate::frameworks::uikit::ui_font::{UITextAlignment, UITextAlignmentLeft};
+use crate::frameworks::uikit::ui_font::{size_with_font, UITextAlignment, UITextAlignmentCenter, UITextAlignmentLeft, UITextAlignmentRight};
 use crate::host::KeyboardTraits;
 use crate::impl_HostObject_with_superclass;
 use crate::objc::{
@@ -51,7 +54,9 @@ struct UITextFieldHostObject {
     superclass: super::UIControlHostObject,
     delegate: id,
     text_label: id,
+    background_view: id, // retained by the view hierarchy
     text: id,
+    cursor: u32,
     placeholder: id,
     color: id,
     traits: KeyboardTraits,
@@ -67,7 +72,9 @@ impl Default for UITextFieldHostObject {
             accessories: [Accessory { view: nil, mode: 0 }; 2],
             delegate: nil,
             text_label: nil,
+            background_view: nil,
             text: nil,
+            cursor: u32::MAX,
             placeholder: nil,
             color: nil,
             traits: KeyboardTraits::default(),
@@ -101,11 +108,13 @@ fn set_accessory(env: &mut Environment, field: id, side: usize, view: id) {
 fn layout_field(env: &mut Environment, field: id) {
     let &UITextFieldHostObject {
         text_label,
+        background_view,
         accessories,
         ..
     } = env.objc.borrow(field);
     let editing = text_input::active(env, field);
     let mut area: CGRect = msg![env; field bounds];
+    if background_view != nil { () = msg![env; background_view setFrame:area]; }
     for (side, Accessory { view, mode }) in accessories.into_iter().enumerate() {
         if view == nil {
             continue;
@@ -136,6 +145,73 @@ fn layout_field(env: &mut Environment, field: id) {
     () = msg![env; text_label setFrame:area];
 }
 
+// Keep the cursor in guest UTF-16 offsets. Measure the rendered string, so
+// masked fields reveal neither their contents nor the original glyph widths.
+struct EditingLine {
+    text: String,
+    font: id,
+    start: CGFloat,
+    width: CGFloat,
+    caret: CGFloat,
+}
+
+fn editing_line(env: &mut Environment, field: id, label: id, bounds: CGRect) -> EditingLine {
+    let &UITextFieldHostObject { text, cursor, traits, .. } = env.objc.borrow(field);
+    let font: id = msg![env; label font];
+    let alignment: UITextAlignment = msg![env; label textAlignment];
+    let value = text_input::string(env, text);
+    let (bytes, _) = text_input::selection(&value, cursor, 0, false);
+    let (text, index) = if traits.secure {
+        let count = value[..bytes.start].graphemes(true).count();
+        ("•".repeat(value.graphemes(true).count()), count * '•'.len_utf8())
+    } else {
+        (value, bytes.start)
+    };
+    let width = size_with_font(env, font, &text, None).width;
+    let prefix = if index == text.len() { width } else {
+        size_with_font(env, font, &text[..index], None).width
+    };
+    let room = (bounds.size.width - 2.0).max(0.0);
+    let start = if width > room {
+        // Stay at the beginning until the caret reaches the right edge.
+        // Never grow the backing texture to the length of a pasted string.
+        (room - prefix).min(0.0)
+    } else {
+        match alignment {
+            UITextAlignmentRight => room - width,
+            UITextAlignmentCenter => (room - width) / 2.0,
+            _ => 0.0,
+        }
+    };
+    EditingLine { text, font, start, width, caret: start + prefix }
+}
+
+fn position_cursor(env: &mut Environment, field: id, touches: id) {
+    let &UITextFieldHostObject { text, text_label, .. } = env.objc.borrow(field);
+    if text == nil || text_label == nil { return; }
+    let touch: id = msg![env; touches anyObject];
+    if touch == nil { return; }
+    let point: CGPoint = msg![env; touch locationInView:text_label];
+    let bounds: CGRect = msg![env; text_label bounds];
+    let line = editing_line(env, field, text_label, bounds);
+    let target = point.x - bounds.origin.x - line.start;
+    // Find the closest complete character, including joined emoji.
+    let mut ends = vec![0];
+    ends.extend(line.text.grapheme_indices(true).map(|(at, g)| at + g.len()));
+    let mut width_at = |i: usize| size_with_font(env, line.font, &line.text[..ends[i]], None).width;
+    let mut lo = 0;
+    let mut hi = ends.len() - 1;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if width_at(mid) < target { lo = mid + 1; } else { hi = mid; }
+    }
+    if lo > 0 && target < (width_at(lo - 1) + width_at(lo)) * 0.5 { lo -= 1; }
+    let value = text_input::string(env, text);
+    let offset = value.graphemes(true).take(lo).map(|g| g.encode_utf16().count() as u32).sum();
+    env.objc.borrow_mut::<UITextFieldHostObject>(field).cursor = offset;
+    () = msg![env; text_label setNeedsDisplay];
+}
+
 fn update_label(env: &mut Environment, this: id) {
     let &UITextFieldHostObject {
         text_label,
@@ -156,10 +232,11 @@ fn update_label(env: &mut Environment, this: id) {
         () = msg![env; text_label setText:display];
         release(env, display);
     }
+    () = msg![env; text_label setNeedsDisplay];
 }
 
 fn add_label(env: &mut Environment, this: id) {
-    let label: id = msg_class![env; UILabel new];
+    let label: id = msg_class![env; _touchHLE_FieldLabel new];
     let clear: id = msg_class![env; UIColor clearColor];
     () = msg![env; label setBackgroundColor:clear];
     () = msg![env; label setUserInteractionEnabled:false];
@@ -172,6 +249,36 @@ fn add_label(env: &mut Environment, this: id) {
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
+
+@implementation _touchHLE_FieldLabel: UILabel
+- (())drawTextInRect:(CGRect)bounds {
+    let field: id = msg![env; this superview];
+    let class: id = msg_class![env; UITextField class];
+    if field == nil || !text_input::active(env, field) || bounds.size.width < 2.0 ||
+        !msg![env; field isKindOfClass:class] {
+        () = msg_super![env; this drawTextInRect:bounds];
+        return;
+    }
+    let line = editing_line(env, field, this, bounds);
+    let mut area = bounds;
+    if !line.text.is_empty() {
+        // Draw into the field's existing clip, even for very long values.
+        area.origin.x += line.start;
+        area.size.width = line.width;
+    }
+    () = msg_super![env; this drawTextInRect:area];
+    let font = line.font;
+    let height: CGFloat = msg![env; font lineHeight];
+    let height = height.min(bounds.size.height);
+    let caret = CGRect {
+        origin: CGPoint { x: bounds.origin.x + line.caret.round(), y: bounds.origin.y + (bounds.size.height - height) * 0.5 },
+        size: CGSize { width: 2.0, height },
+    };
+    let context = UIGraphicsGetCurrentContext(env);
+    CGContextSetRGBFillColor(env, context, 0.1, 0.38, 0.86, 1.0);
+    CGContextFillRect(env, context, caret);
+}
+@end
 
 @implementation UITextField: UIControl
 
@@ -194,6 +301,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let traits = text_input::decode_traits(env, coder, KeyboardTraits::default());
     env.objc.borrow_mut::<UITextFieldHostObject>(this).traits = traits;
     add_label(env, this);
+    let key = ns_string::get_static_str(env, "UIBackground");
+    let background: id = msg![env; coder decodeObjectForKey:key];
+    if background != nil { () = msg![env; this setBackground:background]; }
     let key = ns_string::get_static_str(env, "UIPlaceholder");
     let placeholder: id = msg![env; coder decodeObjectForKey:key];
     () = msg![env; this setPlaceholder:placeholder];
@@ -224,6 +334,28 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())layoutSubviews {
     layout_field(env, this);
+}
+
+- (id)background {
+    let view = env.objc.borrow::<UITextFieldHostObject>(this).background_view;
+    msg![env; view image]
+}
+- (())setBackground:(id)image {
+    let mut view = env.objc.borrow::<UITextFieldHostObject>(this).background_view;
+    if image == nil {
+        env.objc.borrow_mut::<UITextFieldHostObject>(this).background_view = nil;
+        () = msg![env; view removeFromSuperview];
+        return;
+    }
+    if view == nil {
+        let bounds: CGRect = msg![env; this bounds];
+        view = msg_class![env; UIImageView alloc];
+        view = msg![env; view initWithFrame:bounds];
+        env.objc.borrow_mut::<UITextFieldHostObject>(this).background_view = view;
+        () = msg![env; this insertSubview:view atIndex:0i32];
+        release(env, view);
+    }
+    () = msg![env; view setImage:image];
 }
 
 - (id)leftView {
@@ -261,6 +393,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let text: id = msg![env; text copy];
     let state = env.objc.borrow_mut::<UITextFieldHostObject>(this);
     let old = std::mem::replace(&mut state.text, text);
+    state.cursor = u32::MAX;
     let traits = state.traits;
     release(env, old);
     update_label(env, this);
@@ -421,8 +554,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     update_label(env, this);
 }
 
-- (())touchesBegan:(id)_touches withEvent:(id)_event {
-    let _: bool = msg![env; this becomeFirstResponder];
+- (())touchesBegan:(id)touches withEvent:(id)_event {
+    if text_input::active(env, this) {
+        position_cursor(env, this, touches);
+    } else {
+        let _: bool = msg![env; this becomeFirstResponder];
+    }
 }
 
 - (bool)isEditing {
@@ -508,13 +645,16 @@ fn edit(env: &mut Environment, this: id, input: id, backspace: bool) {
         }
         return;
     }
-    let (bytes, range) = text_input::selection(&text, u32::MAX, 0, backspace);
+    let cursor = env.objc.borrow::<UITextFieldHostObject>(this).cursor;
+    let (bytes, range) = text_input::selection(&text, cursor, 0, backspace);
     if bytes.is_empty() && replacement.is_empty() { return; }
+    let next_cursor = range.location.saturating_add(replacement.encode_utf16().count() as u32);
     if text_input::responds(env, delegate, "textField:shouldChangeCharactersInRange:replacementString:")
         && !msg![env; delegate textField:this shouldChangeCharactersInRange:range replacementString:input] {
         return;
     }
     text_input::replace(env, this, text, bytes, &replacement);
+    env.objc.borrow_mut::<UITextFieldHostObject>(this).cursor = next_cursor;
     super::send_actions(env, this, nil, super::UIControlEventEditingChanged);
     text_input::notify(env, this, UITextFieldTextDidChangeNotification);
 }
