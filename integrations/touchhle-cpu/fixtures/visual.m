@@ -35,6 +35,7 @@ extern int ivar_getOffset(Ivar);
 extern id object_getIvar(id,Ivar);
 extern void object_setIvar(id,Ivar,id);
 extern id NSCopyObject(id,unsigned,void *);
+extern id NSAllocateObject(id,unsigned,void *);
 typedef struct CGPoint { float x,y; } CGPoint;
 typedef struct CGSize { float width,height; } CGSize;
 typedef struct CGRect { CGPoint origin; CGSize size; } CGRect;
@@ -121,8 +122,96 @@ static unsigned rawCopyAllocations,rawCopyInitializations,rawCopyDeallocations;
 - (id)init { rawCopyInitializations++; return [super init]; }
 - (void)dealloc { rawCopyDeallocations++; [super dealloc]; }
 @end
+@interface StructureBase : NSObject
+- (CGRect)rectangle:(int)value;
+@end
+@implementation StructureBase
+- (CGRect)rectangle:(int)value { return (CGRect){{value, 2}, {3, 4}}; }
+@end
+@interface StructureChild : StructureBase @end
+@implementation StructureChild
+- (CGRect)rectangle:(int)value {
+    CGRect result=[super rectangle:value];
+    result.origin.y+=10;
+    return result;
+}
+@end
+@interface NSUndoManager : NSObject
+- (void)registerUndoWithTarget:(id)target selector:(SEL)selector object:(id)object;
+- (void)beginUndoGrouping;
+- (void)endUndoGrouping;
+- (void)undo;
+- (void)redo;
+- (BOOL)canUndo;
+- (BOOL)canRedo;
+- (void)removeAllActionsWithTarget:(id)target;
+- (void)disableUndoRegistration;
+- (void)enableUndoRegistration;
+@end
+@interface EditProbe : NSObject { @public NSUndoManager *history; id value; }
+- (void)update:(id)replacement;
+@end
+@implementation EditProbe
+- (void)update:(id)replacement {
+    [history registerUndoWithTarget:self selector:@selector(update:) object:value];
+    value=replacement;
+}
+@end
+@interface NSProxy : NSObject @end
+@interface ProxyProbe : NSProxy @end
+@implementation ProxyProbe @end
+extern unsigned if_nametoindex(const char *);
+extern int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
+extern id CFRunLoopTimerCreate(id,double,double,unsigned,int,void (*)(id,void *),void *);
+extern int CFRunLoopTimerGetOrder(id);
+extern void CFRunLoopTimerInvalidate(id);
+extern void CFRelease(id);
+static unsigned firedTimer, timerRetains, timerReleases;
+static void timerTick(id timer,void *context) { if (timer && context==&firedTimer) firedTimer++; }
+static void *timerKeep(void *p) { timerRetains++; return p; }
+static void timerDrop(void *p) { if (p==&firedTimer) timerReleases++; }
+@interface NSObject (TimerFire)
+- (void)fire;
+- (void)drain;
+@end
+static unsigned dispatch_compatibility_smoke(void) {
+    unsigned failures=0;
+    StructureChild *child=[[StructureChild alloc] init];
+    CGRect r=[child rectangle:13];
+    failures+=r.origin.x!=13 || r.origin.y!=12 || r.size.width!=3 || r.size.height!=4;
+    [child release];
+    id proxy=[ProxyProbe alloc];
+    failures+=![proxy isProxy];
+    [proxy release];
+    EditProbe *edit=[[EditProbe alloc] init];
+    NSUndoManager *history=edit->history=[[NSUndoManager alloc] init];
+    id expected=@"beta";
+    [history beginUndoGrouping];
+    [edit update:@"alpha"]; [edit update:expected]; [history endUndoGrouping];
+    failures+=![history canUndo] || [history canRedo];
+    [history undo];
+    failures+=edit->value!=0 || ![history canRedo] || [history canUndo];
+    [history redo];
+    failures+=edit->value!=expected || [history canRedo] || ![history canUndo];
+    [history removeAllActionsWithTarget:edit];
+    [history disableUndoRegistration]; [edit update:@"gamma"]; [history enableUndoRegistration];
+    failures+=[history canUndo];
+    [history release]; [edit release];
+    failures+=if_nametoindex("en0")!=0 || pthread_atfork(0,0,0)!=0;
+    id pool=[[NSAutoreleasePool alloc] init];
+    struct {int version; void *info; void *(*retain)(void *); void (*release)(void *); void *describe;} context={0,&firedTimer,timerKeep,timerDrop,0};
+    id timer=CFRunLoopTimerCreate(0,0,1,0,1,timerTick,&context);
+    [pool release];
+    failures+=CFRunLoopTimerGetOrder(timer)!=1 || timerRetains!=1 || timerReleases!=0;
+    [timer fire];
+    CFRunLoopTimerInvalidate(timer); CFRelease(timer);
+    failures+=firedTimer!=1 || timerReleases!=1;
+    printf("S5LBOX-HLE-DISPATCH %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 static unsigned object_copy_smoke(void) {
     unsigned failures=0;
+    failures+=dispatch_compatibility_smoke();
     RawCopyProbe *source=[[RawCopyProbe alloc] init];
     id token=[[NSObject alloc] init];
     source->count=-57; source->object=token; source->flag=0x1234; source->fraction=1.25;
@@ -141,6 +230,11 @@ static unsigned object_copy_smoke(void) {
     failures += rawCopyDeallocations!=2 || [token retainCount]!=1;
     [token release];
     failures += NSCopyObject(0,0,NULL)!=0;
+    RawCopyProbe *clean=NSAllocateObject([RawCopyProbe class],12,NULL);
+    failures += !clean || clean->count!=0 || clean->object!=0 || clean->flag!=0;
+    failures += rawCopyAllocations!=1 || rawCopyInitializations!=1;
+    [clean release];
+    failures += rawCopyDeallocations!=3;
     printf("S5LBOX-HLE-OBJECT-COPY %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
@@ -1469,9 +1563,42 @@ static unsigned transaction_smoke(void) {
     printf("S5LBOX-HLE-TRANSACTION %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+@interface UIView (TapTracking)
+- (void)addGestureRecognizer:(id)gesture;
+- (void)removeGestureRecognizer:(id)gesture;
+- (id)gestureRecognizers;
+@end
+@interface UITapGestureRecognizer : NSObject
+- (id)initWithTarget:(id)target action:(SEL)action;
+- (void)setNumberOfTapsRequired:(unsigned)number;
+- (unsigned)numberOfTapsRequired;
+- (BOOL)isEnabled;
+- (void)setEnabled:(BOOL)enabled;
+- (id)view;
+@end
+static unsigned recognizer_smoke(UIView *view) {
+    unsigned failures=0;
+    UIView *other=[[UIView alloc] initWithFrame:[view frame]];
+    UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:view action:@selector(setNeedsDisplay)];
+    unsigned baseline=[tap retainCount];
+    failures+=![tap isEnabled] || [tap view]!=0 || [tap numberOfTapsRequired]!=1;
+    [tap setNumberOfTapsRequired:2];
+    [tap setEnabled:0];
+    [view addGestureRecognizer:tap]; [view addGestureRecognizer:tap];
+    failures+=[tap numberOfTapsRequired]!=2 || [tap isEnabled] || [tap view]!=view || [tap retainCount]!=baseline+1;
+    [other addGestureRecognizer:tap];
+    failures+=[view gestureRecognizers]!=0 || [tap view]!=other || [tap retainCount]!=baseline+1;
+    [other removeGestureRecognizer:tap];
+    failures+=[tap view]!=0 || [tap retainCount]!=baseline;
+    [other addGestureRecognizer:tap]; [other release];
+    failures+=[tap view]!=0 || [tap retainCount]!=baseline;
+    [tap release];
+    return failures;
+}
 static unsigned redraw_smoke(void) {
     unsigned failures=0;
     RedrawView *view=[[RedrawView alloc] initWithFrame:(CGRect){{0,0},{32,24}}];
+    failures+=recognizer_smoke(view);
     CALayer *layer=[view layer];
     failures += ![[layer fillMode] isEqualToString:@"removed"];
     [layer setFillMode:@"both"]; failures += ![[layer fillMode] isEqualToString:@"both"];
@@ -4502,6 +4629,7 @@ static unsigned binary_heap_smoke(void) {
 @end
 
 @interface NSURLRequest : NSObject
+- (BOOL)HTTPShouldHandleCookies;
 + (id)requestWithURL:(id)url;
 - (double)timeoutInterval;
 - (unsigned)cachePolicy;
@@ -4510,12 +4638,23 @@ static unsigned binary_heap_smoke(void) {
 - (id)valueForHTTPHeaderField:(id)key;
 @end
 @interface NSMutableURLRequest : NSURLRequest
+- (void)setHTTPShouldHandleCookies:(BOOL)enabled;
 - (void)setTimeoutInterval:(double)timeout;
 - (void)setCachePolicy:(unsigned)policy;
 - (void)setValue:(id)value forHTTPHeaderField:(id)key;
 - (void)addValue:(id)value forHTTPHeaderField:(id)key;
 @end
 extern id const NSURLErrorDomain;
+@interface NSHTTPCookie : NSObject
++ (id)cookieWithProperties:(id)properties;
++ (id)requestHeaderFieldsWithCookies:(id)cookies;
+@end
+@interface NSHTTPCookieStorage : NSObject
++ (id)sharedHTTPCookieStorage;
+- (id)cookiesForURL:(id)url;
+- (void)setCookie:(id)cookie;
+- (void)deleteCookie:(id)cookie;
+@end
 @interface NSURLConnection : NSObject
 + (id)sendSynchronousRequest:(id)request returningResponse:(id *)response error:(id *)error;
 + (id)connectionWithRequest:(id)request delegate:(id)delegate;
@@ -4540,6 +4679,22 @@ static unsigned offline_request_smoke(void) {
     id url=[NSURL URLWithString:@"https://example.invalid/"];
     NSMutableURLRequest *edit=[NSMutableURLRequest requestWithURL:url];
     [edit setTimeoutInterval:7.25];
+    failures += ![edit HTTPShouldHandleCookies];
+    [edit setHTTPShouldHandleCookies:0];
+    NSHTTPCookieStorage *jar=[NSHTTPCookieStorage sharedHTTPCookieStorage];
+    failures += jar!=[NSHTTPCookieStorage sharedHTTPCookieStorage] || [[jar cookiesForURL:url] count]!=0;
+    id cookie=[NSHTTPCookie cookieWithProperties:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"view",@"Name",@"list",@"Value",@"example.invalid",@"Domain",@"/",@"Path",
+        [NSNumber numberWithBool:1],@"Secure",0]];
+    [jar setCookie:cookie]; [jar setCookie:cookie];
+    id entries=[jar cookiesForURL:url];
+    failures += !cookie || [entries count]!=1;
+    failures += [[jar cookiesForURL:[NSURL URLWithString:@"http://example.invalid/"]] count]!=0;
+    failures += [[jar cookiesForURL:[NSURL URLWithString:@"https://other.invalid/"]] count]!=0;
+    id fields=[NSHTTPCookie requestHeaderFieldsWithCookies:entries];
+    failures += ![[fields objectForKey:@"Cookie"] isEqualToString:@"view=list"];
+    [jar deleteCookie:cookie];
+    failures += [[jar cookiesForURL:url] count]!=0;
     [edit setValue:@"first" forHTTPHeaderField:@"X-Test"];
     id response=probe;
     id error=0;
@@ -4548,6 +4703,7 @@ static unsigned offline_request_smoke(void) {
     NSURLConnection *later=[[NSURLConnection alloc] initWithRequest:edit delegate:probe startImmediately:0];
     [edit setValue:@"second" forHTTPHeaderField:@"X-Test"];
     failures += !later || [[later originalRequest] timeoutInterval]!=7.25;
+    failures += [[later originalRequest] HTTPShouldHandleCookies];
     failures += ![[[later currentRequest] valueForHTTPHeaderField:@"x-test"] isEqualToString:@"first"];
     NSURLConnection *dropped=[NSURLConnection connectionWithRequest:edit delegate:probe];
     [dropped cancel]; [dropped start];
@@ -5185,11 +5341,42 @@ extern void UIGraphicsBeginImageContext(CGSize);
 extern void UIGraphicsBeginImageContextWithOptions(CGSize,BOOL,float);
 extern void *UIGraphicsGetCurrentContext(void);
 extern UIImage *UIGraphicsGetImageFromCurrentImageContext(void);
+extern void UIRectFrame(CGRect);
+extern void UIRectFrameUsingBlendMode(CGRect,int);
+extern void UIRectFill(CGRect);
+extern void UIRectFillUsingBlendMode(CGRect,int);
+extern void UIRectClip(CGRect);
+static unsigned ui_rect_smoke(void) {
+    unsigned char pixels[5*5*4];
+    unsigned failures=0;
+    memset(pixels,0,sizeof(pixels));
+    void *space=CGColorSpaceCreateDeviceRGB();
+    void *context=CGBitmapContextCreate(pixels,5,5,8,20,space,1);
+    UIGraphicsPushContext(context);
+    CGRect rect={{0,0},{5,5}};
+    CGContextSetRGBFillColor(context,1,0,0,1);
+    CGContextSetRGBStrokeColor(context,0,0,1,1);
+    UIRectFill(rect); UIRectFrame(rect);
+    for (int i=0;i<25;i++) {
+        int edge=i<5 || i>=20 || i%5==0 || i%5==4;
+        failures += pixels[4*i+(edge?2:0)]!=255 || pixels[4*i+3]!=255;
+    }
+    UIRectFrameUsingBlendMode(rect,0);
+    failures += pixels[0]!=255 || pixels[2]!=0;
+    UIRectClip((CGRect){{2,2},{1,1}});
+    CGContextSetRGBFillColor(context,0,1,0,1);
+    UIRectFillUsingBlendMode(rect,17);
+    for (int i=0;i<25;i++) failures += pixels[4*i+1]!=(i==12?255:0);
+    UIGraphicsPopContext(); CGContextRelease(context); CGColorSpaceRelease(space);
+    printf("S5LBOX-HLE-UI-RECT %s failures=%u\n",failures?"FAIL":"PASS",failures);
+    return failures;
+}
 extern void UIGraphicsEndImageContext(void);
 
 static unsigned image_context_smoke(void) {
     unsigned failures=0;
     void *initial=UIGraphicsGetCurrentContext();
+    failures += ui_rect_smoke();
     UIGraphicsBeginImageContext((CGSize){1,2});
     void *outer=UIGraphicsGetCurrentContext();
     if (!outer) { UIGraphicsEndImageContext(); return 1; }
@@ -5782,6 +5969,9 @@ extern CFTypeID CFHostGetTypeID(void);
 extern id CFHostCreateWithName(void *,id);
 extern id CFHostGetNames(id,unsigned char *);
 extern id CFHostGetAddressing(id,unsigned char *);
+extern unsigned char CFHostStartInfoResolution(id,int,int *);
+extern unsigned char CFHostSetClient(id,void *,void *);
+extern void CFHostCancelInfoResolution(id,int);
 extern void CFStreamCreatePairWithSocketToCFHost(void *,id,int,id *,id *);
 extern _Bool CFWriteStreamOpen(id);
 extern _Bool CFWriteStreamCanAcceptBytes(id);
@@ -5803,6 +5993,11 @@ static unsigned stream_smoke(NSData *data,unsigned format) {
     id names=CFHostGetNames(host,&ready);
     failures += !ready || [names count]!=1 || ![[names objectAtIndex:0] isEqualToString:@"offline.invalid"];
     failures += CFHostGetAddressing(host,&ready)!=0 || ready;
+    int why[2]={0,0};
+    failures += !CFHostSetClient(host,0,0);
+    failures += CFHostStartInfoResolution(host,0,why) || why[0]!=1 || why[1]!=50;
+    failures += !CFHostStartInfoResolution(host,1,why) || why[0] || why[1];
+    CFHostCancelInfoResolution(host,0);
     id incoming=0,outgoing=0;
     CFStreamCreatePairWithSocketToCFHost(0,host,80,&incoming,&outgoing);
     failures += !incoming || !outgoing || incoming==outgoing;

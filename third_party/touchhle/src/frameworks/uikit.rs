@@ -31,6 +31,7 @@ pub mod ui_progress_view;
 pub mod ui_responder;
 pub mod ui_screen;
 pub mod ui_touch;
+pub mod ui_tap_gesture_recognizer;
 pub mod ui_tab_bar;
 pub mod ui_toolbar;
 pub mod ui_view;
@@ -79,6 +80,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ui_responder::CLASSES,
         ui_screen::CLASSES,
         ui_touch::CLASSES,
+        ui_tap_gesture_recognizer::CLASSES,
         ui_toolbar::CLASSES,
         ui_tab_bar::CLASSES,
         ui_view::CLASSES,

@@ -23,6 +23,7 @@ pub mod ui_window;
 use core::panic;
 
 use super::ui_graphics::{UIGraphicsPopContext, UIGraphicsPushContext};
+use super::ui_tap_gesture_recognizer::Recognizer;
 use crate::frameworks::core_animation::ca_animation::{
     kCAFillModeBackwards, CAMediaTimingFillMode,
 };
@@ -74,6 +75,7 @@ pub struct State {
     pub(super) views: Vec<id>,
     pending_layout: Vec<id>,
     animating_images: Vec<id>, // weak until UIImageView deallocates
+    pub(super) active_gestures: usize,
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
     pub animations_disabled: bool,
@@ -85,7 +87,8 @@ pub(super) struct UIViewHostObject {
     /// Subviews in back-to-front order. These are strong references.
     subviews: Vec<id>,
     /// The superview. This is a weak reference.
-    superview: id,
+    pub(super) superview: id,
+    pub(super) gestures: Vec<id>,
     /// The view controller that controls this view. This is a weak reference
     view_controller: id,
     tag: NSInteger,
@@ -106,6 +109,7 @@ impl Default for UIViewHostObject {
             layer: nil,
             subviews: Vec::new(),
             superview: nil,
+            gestures: Vec::new(),
             view_controller: nil,
             tag: 0,
             clears_context_before_drawing: true,
@@ -652,6 +656,35 @@ pub const CLASSES: ClassExports = objc_classes! {
     window
 }
 
+- (())addGestureRecognizer:(id)recognizer {
+    if recognizer == nil { return; }
+    let old = env.objc.borrow::<Recognizer>(recognizer).view;
+    if old == this { return; }
+    retain(env, recognizer);
+    if old != nil { () = msg![env; old removeGestureRecognizer:recognizer]; }
+    env.objc.borrow_mut::<UIViewHostObject>(this).gestures.push(recognizer);
+    env.objc.borrow_mut::<Recognizer>(recognizer).view = this;
+    env.framework_state.uikit.ui_view.active_gestures += 1;
+}
+
+- (())removeGestureRecognizer:(id)recognizer {
+    let gestures = &mut env.objc.borrow_mut::<UIViewHostObject>(this).gestures;
+    if let Some(index) = gestures.iter().position(|&item| item == recognizer) {
+        gestures.remove(index);
+        env.framework_state.uikit.ui_view.active_gestures -= 1;
+        env.objc.borrow_mut::<Recognizer>(recognizer).view = nil;
+        release(env, recognizer);
+    }
+}
+
+- (id)gestureRecognizers {
+    let items = env.objc.borrow::<UIViewHostObject>(this).gestures.clone();
+    if items.is_empty() { return nil; }
+    for &item in &items { retain(env, item); }
+    let array = ns_array::from_vec(env, items);
+    autorelease(env, array)
+}
+
 - (id)subviews {
     let views = env.objc.borrow::<UIViewHostObject>(this).subviews.clone();
     for view in &views {
@@ -837,11 +870,17 @@ pub const CLASSES: ClassExports = objc_classes! {
         layer,
         superview,
         subviews,
+        gestures,
         view_controller,
         ..
     } = std::mem::take(env.objc.borrow_mut(this));
 
     env.framework_state.uikit.ui_view.pending_layout.retain(|&view| view != this);
+    env.framework_state.uikit.ui_view.active_gestures -= gestures.len();
+    for recognizer in gestures {
+        env.objc.borrow_mut::<Recognizer>(recognizer).view = nil;
+        release(env, recognizer);
+    }
     release(env, layer);
     assert!(view_controller == nil);
     assert!(superview == nil);

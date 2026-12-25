@@ -39,6 +39,7 @@ pub(super) struct UITouchHostObject {
     location: CGPoint,
     /// Relative to the screen
     previous_location: CGPoint,
+    tap_start: Option<(CGPoint, NSTimeInterval)>,
     timestamp: NSTimeInterval,
     phase: UITouchPhase,
 }
@@ -56,6 +57,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         window: nil,
         location: CGPoint { x: 0.0, y: 0.0 },
         previous_location: CGPoint { x: 0.0, y: 0.0 },
+        tap_start: None,
         timestamp: 0.0,
         phase: UITouchPhaseBegan,
     });
@@ -171,6 +173,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
             window: nil,
             location,
             previous_location: location,
+            tap_start: Some((location, timestamp)),
             timestamp,
             phase: UITouchPhaseBegan,
         };
@@ -366,6 +369,11 @@ fn handle_touches_move(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         host_object.timestamp = timestamp;
         assert_eq!(host_object.phase, UITouchPhaseStationary);
         host_object.phase = UITouchPhaseMoved;
+        if let Some((start, _)) = host_object.tap_start {
+            if (start.x - location.x).hypot(start.y - location.y) > 10.0 {
+                host_object.tap_start = None;
+            }
+        }
 
         if let Entry::Vacant(e) = view_touches.entry(view) {
             let touches: id = msg_class![env; NSMutableSet set];
@@ -488,7 +496,24 @@ fn handle_touches_up(env: &mut Environment, map: HashMap<FingerId, Coords>, canc
             touches,
             event
         );
-        if cancelled {
+        let recognized = if !cancelled && view != nil
+            && env.framework_state.uikit.ui_view.active_gestures != 0
+            && { let count: NSUInteger = msg![env; touches count]; count == 1 }
+            && { let count: NSUInteger = msg![env; all_touches count]; count == 1 }
+        {
+            let touch: id = msg![env; touches anyObject];
+            let state = env.objc.borrow::<UITouchHostObject>(touch);
+            let location = state.location;
+            let tap_start = state.tap_start;
+            tap_start.is_some_and(|(start, time)| {
+                timestamp - time <= 0.5
+                    && (start.x - location.x).hypot(start.y - location.y) <= 10.0
+                    && super::ui_tap_gesture_recognizer::ended(env, view, touch, timestamp, location)
+            })
+        } else {
+            false
+        };
+        if cancelled || recognized {
             let _: () = msg![env; view touchesCancelled:touches withEvent:event];
         } else {
             let _: () = msg![env; view touchesEnded:touches withEvent:event];

@@ -10,13 +10,14 @@ use crate::frameworks::core_graphics::{
     cg_bitmap_context::{CGBitmapContextCreate, CGBitmapContextCreateImage},
     cg_color_space::{CGColorSpaceCreateDeviceRGB, CGColorSpaceRelease},
     cg_context::{
-        CGContextRef, CGContextRelease, CGContextRetain, CGContextScaleCTM, CGContextTranslateCTM,
+        clip_ui_rect, draw_ui_rects, kCGBlendModeCopy, CGBlendMode, CGContextRef, CGContextRelease,
+        CGContextRetain, CGContextScaleCTM, CGContextTranslateCTM,
     },
     cg_image::{
         kCGImageAlphaNoneSkipFirst, kCGImageAlphaPremultipliedFirst, kCGImageByteOrder32Little,
         CGImageRelease,
     },
-    CGFloat, CGSize,
+    CGFloat, CGPoint, CGRect, CGSize,
 };
 use crate::mem::GuestUSize;
 use crate::objc::{id, nil};
@@ -160,7 +161,67 @@ fn UIGraphicsEndImageContext(env: &mut Environment) {
     }
 }
 
+fn UIRectFill(env: &mut Environment, rect: CGRect) {
+    UIRectFillUsingBlendMode(env, rect, kCGBlendModeCopy);
+}
+
+fn UIRectFillUsingBlendMode(env: &mut Environment, rect: CGRect, mode: CGBlendMode) {
+    let context = UIGraphicsGetCurrentContext(env);
+    draw_ui_rects(env, context, &[rect], mode, false);
+}
+
+fn UIRectClip(env: &mut Environment, rect: CGRect) {
+    let context = UIGraphicsGetCurrentContext(env);
+    clip_ui_rect(env, context, rect);
+}
+
+fn UIRectFrame(env: &mut Environment, rect: CGRect) {
+    draw_frame(env, rect, kCGBlendModeCopy, true);
+}
+
+fn UIRectFrameUsingBlendMode(env: &mut Environment, rect: CGRect, mode: CGBlendMode) {
+    draw_frame(env, rect, mode, false);
+}
+
+// The frame lies inside the rectangle, independent of the CGContext line
+// width. Avoid double-blending pixels where the four sides meet.
+fn draw_frame(env: &mut Environment, rect: CGRect, mode: CGBlendMode, stroke: bool) {
+    let context = UIGraphicsGetCurrentContext(env);
+    let x = rect.origin.x;
+    let y = rect.origin.y;
+    let w = rect.size.width;
+    let h = rect.size.height;
+    if context.is_null() || !(w > 0.0 && h > 0.0) {
+        return;
+    }
+    if w <= 2.0 || h <= 2.0 {
+        draw_ui_rects(env, context, &[rect], mode, stroke);
+        return;
+    }
+    let side = |x, y, width, height| CGRect {
+        origin: CGPoint { x, y },
+        size: CGSize { width, height },
+    };
+    draw_ui_rects(
+        env,
+        context,
+        &[
+            side(x, y, w, 1.0),
+            side(x, y + h - 1.0, w, 1.0),
+            side(x, y + 1.0, 1.0, h - 2.0),
+            side(x + w - 1.0, y + 1.0, 1.0, h - 2.0),
+        ],
+        mode,
+        stroke,
+    );
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(UIRectClip(_)),
+    export_c_func!(UIRectFill(_)),
+    export_c_func!(UIRectFillUsingBlendMode(_, _)),
+    export_c_func!(UIRectFrame(_)),
+    export_c_func!(UIRectFrameUsingBlendMode(_, _)),
     export_c_func!(UIGraphicsPushContext(_)),
     export_c_func!(UIGraphicsPopContext()),
     export_c_func!(UIGraphicsGetCurrentContext()),

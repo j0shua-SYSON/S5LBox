@@ -43,6 +43,22 @@ fn NSClassFromString(env: &mut Environment, string: id) -> Class {
     env.objc.lookup_class(&string, &mut env.mem).unwrap_or(nil)
 }
 
+fn NSAllocateObject(
+    env: &mut Environment,
+    class: Class,
+    extra_bytes: NSUInteger,
+    _zone: NSZonePtr,
+) -> id {
+    env.objc
+        .allocate_guest_object(class, extra_bytes, &mut env.mem)
+}
+
+fn NSDeallocateObject(env: &mut Environment, object: id) {
+    if object != nil {
+        env.objc.dealloc_object(object, &mut env.mem);
+    }
+}
+
 fn NSCopyObject(
     env: &mut Environment,
     object: id,
@@ -53,6 +69,8 @@ fn NSCopyObject(
 }
 
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(NSAllocateObject(_, _, _)),
+    export_c_func!(NSDeallocateObject(_)),
     export_c_func!(NSCopyObject(_, _, _)),
     export_c_func!(NSStringFromSelector(_)),
     export_c_func!(NSSelectorFromString(_)),

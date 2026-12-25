@@ -580,7 +580,7 @@ fn CGContextEOClip(env: &mut Environment, c: CGContextRef) {
     let p = take_path(env, c);
     clip(env, c, p, FillRule::EvenOdd);
 }
-fn CGContextClipToRect(env: &mut Environment, c: CGContextRef, rect: CGRect) {
+pub(super) fn CGContextClipToRect(env: &mut Environment, c: CGContextRef, rect: CGRect) {
     if c.is_null() {
         return;
     }

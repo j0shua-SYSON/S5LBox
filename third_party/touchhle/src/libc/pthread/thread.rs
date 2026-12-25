@@ -442,7 +442,18 @@ fn pthread_setschedparam(
     0
 }
 
+fn pthread_atfork(
+    _env: &mut Environment,
+    _prepare: GuestFunction,
+    _parent: GuestFunction,
+    _child: GuestFunction,
+) -> i32 {
+    // Guest processes cannot fork. No callback can run during this process.
+    0
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(pthread_atfork(_, _, _)),
     export_c_func!(pthread_attr_init(_)),
     export_c_func!(pthread_attr_getdetachstate(_, _)),
     export_c_func!(pthread_attr_setdetachstate(_, _)),

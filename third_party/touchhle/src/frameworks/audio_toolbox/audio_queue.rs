@@ -67,6 +67,10 @@ struct AudioQueueHostObject {
     /// the nth item in this queue must also be the nth item in the OpenAL
     /// queue, though the OpenAL queue may be shorter.
     buffer_queue: VecDeque<AudioQueueBufferRef>,
+    // Sample time is relative to the queue, independent of host latency.
+    next_sample: u64,
+    played_samples: u64,
+    buffer_frames: VecDeque<u64>,
     packet_ranges: HashMap<AudioQueueBufferRef, Vec<std::ops::Range<usize>>>,
     packet_decoder: Option<PacketDecoder>,
     magic_cookie: Vec<u8>,
@@ -173,6 +177,9 @@ pub fn AudioQueueNewOutput(
         volume: 1.0,
         buffers: Vec::new(),
         buffer_queue: VecDeque::new(),
+        next_sample: 0,
+        played_samples: 0,
+        buffer_frames: VecDeque::new(),
         packet_ranges: HashMap::new(),
         packet_decoder: match format.format_id {
             kAudioFormatMPEGLayer3 => PacketDecoder::new(None).ok(),
@@ -341,14 +348,31 @@ fn AudioQueueEnqueueBufferWithParameters(
     in_start_time: ConstPtr<AudioTimeStamp>,
     out_actual_start_time: MutPtr<AudioTimeStamp>,
 ) -> OSStatus {
-    // TODO
-    assert_eq!(in_trim_frames_at_start, 0);
-    assert_eq!(in_trim_frames_at_end, 0);
-    assert_eq!(in_num_param_values, 0);
-    assert!(in_param_values.is_null());
-    assert!(in_start_time.is_null());
-    assert!(out_actual_start_time.is_null());
-    AudioQueueEnqueueBuffer(env, in_aq, in_buffer, in_num_packet_descs, in_packet_descs)
+    return_if_null!(in_aq);
+    // Trimming, per-buffer parameter changes and deferred starts need decoder
+    // support. Reject them before committing a buffer or writing output.
+    if in_trim_frames_at_start != 0
+        || in_trim_frames_at_end != 0
+        || in_num_param_values != 0
+        || !in_start_time.is_null()
+    {
+        return -50; // paramErr
+    }
+    let _ = in_param_values;
+    let start = State::get(&mut env.framework_state).audio_queues[&in_aq].next_sample;
+    let result =
+        AudioQueueEnqueueBuffer(env, in_aq, in_buffer, in_num_packet_descs, in_packet_descs);
+    if result == 0 && !out_actual_start_time.is_null() {
+        env.mem.write(
+            out_actual_start_time,
+            AudioTimeStamp {
+                flags: 1, // kAudioTimeStampSampleTimeValid
+                sample_time: start as f64,
+                ..Default::default()
+            },
+        );
+    }
+    result
 }
 
 pub fn AudioQueueEnqueueBuffer(
@@ -375,6 +399,15 @@ pub fn AudioQueueEnqueueBuffer(
     if buffer.audio_data_byte_size > buffer.audio_data_bytes_capacity {
         return kAudioQueueErr_InvalidBuffer;
     }
+    let format = &host_object.format;
+    let mut frames = if format.bytes_per_frame != 0 {
+        u64::from(buffer.audio_data_byte_size / format.bytes_per_frame)
+    } else if format.bytes_per_packet != 0 {
+        u64::from(buffer.audio_data_byte_size / format.bytes_per_packet)
+            * u64::from(format.frames_per_packet)
+    } else {
+        0
+    };
     if matches!(
         host_object.format.format_id,
         kAudioFormatMPEGLayer3 | kAudioFormatMPEG4AAC
@@ -401,8 +434,14 @@ pub fn AudioQueueEnqueueBuffer(
             if descriptions.is_null() || count > buffer.audio_data_byte_size {
                 return kAudioQueueErr_InvalidBuffer;
             }
+            frames = 0;
             for i in 0..count {
                 let desc = env.mem.read(descriptions + i);
+                frames += u64::from(if desc.variable_frames_in_packet == 0 {
+                    format.frames_per_packet
+                } else {
+                    desc.variable_frames_in_packet
+                });
                 let Ok(start) = usize::try_from(desc.start_offset) else {
                     return kAudioQueueErr_InvalidBuffer;
                 };
@@ -421,6 +460,8 @@ pub fn AudioQueueEnqueueBuffer(
     }
 
     host_object.buffer_queue.push_back(in_buffer);
+    host_object.buffer_frames.push_back(frames);
+    host_object.next_sample = host_object.next_sample.saturating_add(frames);
     log_dbg!("New buffer enqueued: {:?}", in_buffer);
 
     0 // success
@@ -954,6 +995,9 @@ pub fn handle_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
     unqueue_buffers(al_source, &context, |al_buffer| {
         host_object.al_unused_buffers.push(al_buffer);
         let buffer_ref = host_object.buffer_queue.pop_front().unwrap();
+        host_object.played_samples = host_object
+            .played_samples
+            .saturating_add(host_object.buffer_frames.pop_front().unwrap());
         buffers_to_reuse.push(buffer_ref);
     });
 
@@ -1084,6 +1128,50 @@ fn notify_aq_is_running(env: &mut Environment, in_aq: AudioQueueRef) {
     }
 }
 
+/// A queue's sample position is the sum of buffers already removed from
+/// OpenAL and its offset into the buffers still attached to that source.
+fn AudioQueueGetCurrentTime(
+    env: &mut Environment,
+    in_aq: AudioQueueRef,
+    timeline: MutVoidPtr,
+    stamp: MutPtr<AudioTimeStamp>,
+    discontinuity: MutPtr<u8>,
+) -> OSStatus {
+    return_if_null!(in_aq);
+    return_if_null!(stamp);
+    if !timeline.is_null() {
+        return -50;
+    }
+    let (state, context) =
+        State::get_with_context(&mut env.framework_state, &mut env.openal_manager);
+    let Some(queue) = state.audio_queues.get(&in_aq) else {
+        return kAudioQueueErr_InvalidDevice;
+    };
+    let mut offset = 0;
+    if let Some(source) = queue.al_source {
+        const SAMPLE_OFFSET: ALenum = 0x1025;
+        unsafe {
+            context.GetSourcei(source, SAMPLE_OFFSET, &mut offset);
+            if context.GetError() != 0 {
+                offset = 0;
+            }
+        }
+    }
+    let sample = queue.played_samples.saturating_add(offset.max(0) as u64);
+    env.mem.write(
+        stamp,
+        AudioTimeStamp {
+            flags: 1,
+            sample_time: sample as f64,
+            ..Default::default()
+        },
+    );
+    if !discontinuity.is_null() {
+        env.mem.write(discontinuity, 0);
+    }
+    0
+}
+
 pub fn AudioQueueStart(
     env: &mut Environment,
     in_aq: AudioQueueRef,
@@ -1212,6 +1300,9 @@ fn AudioQueueReset(env: &mut Environment, in_aq: AudioQueueRef) -> OSStatus {
     }
 
     host_object.buffer_queue.clear();
+    host_object.next_sample = 0;
+    host_object.played_samples = 0;
+    host_object.buffer_frames.clear();
     host_object.packet_ranges.clear();
     if let Some(decoder) = &mut host_object.packet_decoder {
         decoder.reset();
@@ -1354,6 +1445,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(AudioQueueSetProperty(_, _, _, _)),
     export_c_func!(AudioQueuePrime(_, _, _)),
     export_c_func!(AudioQueueStart(_, _)),
+    export_c_func!(AudioQueueGetCurrentTime(_, _, _, _)),
     export_c_func!(AudioQueuePause(_)),
     export_c_func!(AudioQueueStop(_, _)),
     export_c_func!(AudioQueueReset(_)),

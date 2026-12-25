@@ -44,6 +44,14 @@ extern OSStatus AudioFileStreamClose(AudioFileStreamID);
 extern OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *,void (*)(void *,AudioQueueRef,AudioQueueBufferRef),void *,void *,id,UInt32,AudioQueueRef *);
 extern OSStatus AudioQueueAllocateBufferWithPacketDescriptions(AudioQueueRef,UInt32,UInt32,AudioQueueBufferRef *);
 extern OSStatus AudioQueueEnqueueBuffer(AudioQueueRef,AudioQueueBufferRef,UInt32,const AudioStreamPacketDescription *);
+typedef struct {
+    double sampleTime;
+    unsigned char hostRateClockAndSMPTE[48];
+    UInt32 flags, reserved;
+} QueueTimestamp;
+extern OSStatus AudioQueueGetCurrentTime(AudioQueueRef,void *,QueueTimestamp *,unsigned char *);
+extern OSStatus AudioQueueEnqueueBufferWithParameters(AudioQueueRef,AudioQueueBufferRef,UInt32,
+    const AudioStreamPacketDescription *,UInt32,UInt32,UInt32,const void *,const QueueTimestamp *,QueueTimestamp *);
 extern OSStatus AudioQueueStart(AudioQueueRef,const void *);
 extern OSStatus AudioQueuePause(AudioQueueRef);
 extern OSStatus AudioQueueReset(AudioQueueRef);
@@ -407,16 +415,27 @@ int main(void) {
         CHECK(AudioFileReadPacketData(file, false, &length, buffers[i]->mPacketDescriptions, i * 6, &count, buffers[i]->mAudioData) == 0);
         buffers[i]->mAudioDataByteSize = length;
         buffers[i]->mPacketDescriptionCount = count;
-        CHECK(AudioQueueEnqueueBuffer(queue, buffers[i], 0, NULL) == 0);
-        CHECK(AudioQueueEnqueueBuffer(queue, buffers[i], 0, NULL) != 0);
+        QueueTimestamp stamp={0};
+        CHECK(AudioQueueEnqueueBufferWithParameters(queue,buffers[i],0,NULL,0,0,0,NULL,NULL,&stamp)==0);
+        CHECK(stamp.flags==1 && stamp.sampleTime==i*6*1152);
+        stamp.sampleTime=-1;
+        CHECK(AudioQueueEnqueueBufferWithParameters(queue,buffers[i],0,NULL,0,0,0,NULL,NULL,&stamp)!=0);
+        CHECK(stamp.sampleTime==-1);
     }
     CHECK(AudioQueueStart(queue, NULL) == 0);
     CHECK(AudioQueuePause(queue) == 0);
     pump(0.1); CHECK(completions == 0);
     CHECK(AudioQueueStart(queue, NULL) == 0);
     pump(0.7); CHECK(completions == 2);
+    QueueTimestamp position={0};
+    unsigned char discontinuity=1;
+    CHECK(AudioQueueGetCurrentTime(queue,NULL,&position,&discontinuity)==0);
+    CHECK(position.flags==1 && position.sampleTime==12*1152 && !discontinuity);
     CHECK(AudioQueueReset(queue) == 0);
-    CHECK(AudioQueueEnqueueBuffer(queue, buffers[0], 0, NULL) == 0);
+    CHECK(AudioQueueGetCurrentTime(queue,NULL,&position,NULL)==0 && position.sampleTime==0);
+    QueueTimestamp resetStamp={0};
+    CHECK(AudioQueueEnqueueBufferWithParameters(queue,buffers[0],0,NULL,0,0,0,NULL,NULL,&resetStamp)==0);
+    CHECK(resetStamp.flags==1 && resetStamp.sampleTime==0);
     CHECK(AudioQueueStart(queue, NULL) == 0);
     pump(0.4); CHECK(completions == 3);
     CHECK(AudioQueueStop(queue, true) == 0);

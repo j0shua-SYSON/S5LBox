@@ -119,11 +119,12 @@ pub const CLASSES: ClassExports = objc_classes! {
         ns_string::to_rust_string(env, mode),
     );
 
+    let timers = &env.objc.borrow::<NSRunLoopHostObject>(this).timers;
+    if timers.contains(&timer) { return; }
+    let order = ns_timer::order(env, timer);
+    let index = timers.partition_point(|&other| ns_timer::order(env, other) <= order);
     retain(env, timer);
-
-    let host_object = env.objc.borrow_mut::<NSRunLoopHostObject>(this);
-    assert!(!host_object.timers.contains(&timer)); // TODO: what do we do here?
-    host_object.timers.push(timer);
+    env.objc.borrow_mut::<NSRunLoopHostObject>(this).timers.insert(index, timer);
     ns_timer::set_run_loop(env, timer, this);
 }
 
@@ -210,7 +211,7 @@ pub(super) fn remove_timer(env: &mut Environment, run_loop: id, timer: id) {
     let mut release_count = 0;
     while i < timers.len() {
         if timers[i] == timer {
-            timers.swap_remove(i);
+            timers.remove(i);
             release_count += 1;
         } else {
             i += 1;

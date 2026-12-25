@@ -200,6 +200,26 @@ impl super::ObjC {
         )
     }
 
+    /// Low-level Foundation allocation for guest classes implementing
+    /// +allocWithZone:. Do not dispatch the allocator again from here.
+    pub fn allocate_guest_object(
+        &mut self,
+        class: Class,
+        extra: GuestUSize,
+        mem: &mut Mem,
+    ) -> id {
+        if class == nil { return nil; }
+        let size = self.borrow::<ClassHostObject>(class).instance_size;
+        let Some(size) = size.checked_add(extra) else { return nil; };
+        self.alloc_object_inner(
+            class,
+            size,
+            Box::new(TrivialHostObject),
+            mem,
+            NonZeroU32::new(1),
+        )
+    }
+
     /// Shallow MRC copy of an object whose state resides in guest memory.
     /// NSCopyObject bypasses alloc/init/copyWithZone: and starts a new retain
     /// count; pointer ivars are copied without retaining their referents.
@@ -366,7 +386,6 @@ impl super::ObjC {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn is_live_object(&self, object: id) -> bool {
         self.objects.contains_key(&object)
     }
@@ -409,6 +428,22 @@ pub(super) fn object_getClass(env: &mut Environment, obj: id) -> Class {
 mod copy_tests {
     use super::*;
     use crate::objc::ObjC;
+
+    #[test]
+    fn allocated_object_has_zeroed_extra_storage() {
+        let mut mem = Mem::new();
+        mem.set_null_segment_size(4096);
+        let mut objc = ObjC::new();
+        objc.register_host_selectors(&mut mem);
+        let class = objc.lookup_class("NSObject", &mut mem).unwrap();
+        let size = objc.borrow::<ClassHostObject>(class).instance_size;
+        let object = objc.allocate_guest_object(class, 12, &mut mem);
+        assert_eq!(ObjC::read_isa(object, &mem), class);
+        assert_eq!(mem.bytes_at(object.cast::<u8>() + size, 12), &[0; 12]);
+        assert_eq!(objc.allocate_guest_object(class, u32::MAX, &mut mem), nil);
+        assert!(objc.decrement_refcount(object));
+        objc.dealloc_object(object, &mut mem);
+    }
 
     #[test]
     fn shallow_copy_preserves_extra_bytes_with_independent_ownership() {

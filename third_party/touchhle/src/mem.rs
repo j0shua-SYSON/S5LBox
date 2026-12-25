@@ -555,6 +555,11 @@ impl Mem {
         heap: Option<&mut HeapAllocator>,
         size: GuestUSize,
     ) -> Option<MutVoidPtr> {
+        // A single heap block larger than the simulated device's entire RAM
+        // must fail in the guest before committing host backing for it.
+        if size > crate::libc::sysctl::HW_RAM_BYTES {
+            return None;
+        }
         let (vm, heap) = self.allocators_mut(heap);
         let alloc = heap.alloc(vm, size)?;
         let ptr = Ptr::from_bits(alloc.base);
@@ -597,6 +602,9 @@ impl Mem {
     }
 
     pub(crate) fn try_valloc(&mut self, size: GuestUSize) -> Option<MutVoidPtr> {
+        if size > crate::libc::sysctl::HW_RAM_BYTES {
+            return None;
+        }
         let (vm, heap) = self.allocators_mut(None);
         let alloc = heap.valloc(vm, size)?;
         assert!(alloc.base.is_multiple_of(PAGE_SIZE));
@@ -780,7 +788,12 @@ mod sparse_tests {
         mem.set_null_segment_size(PAGE_SIZE);
         let original = mem.alloc(16);
         mem.write(original.cast::<u32>(), 42);
-        for size in [u32::MAX, u32::MAX - 15, u32::MAX - 127] {
+        for size in [
+            u32::MAX,
+            u32::MAX - 15,
+            u32::MAX - 127,
+            crate::libc::sysctl::HW_RAM_BYTES + 1,
+        ] {
             assert!(mem.try_alloc_in_heap(None, size).is_none());
             assert!(mem.try_realloc_in_heap(None, original, size).is_none());
             assert!(mem.try_valloc(size).is_none());

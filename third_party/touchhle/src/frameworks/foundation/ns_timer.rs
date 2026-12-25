@@ -26,6 +26,7 @@ struct NSTimerHostObject {
     user_info: id,
     repeats: bool,
     due_by: Option<Instant>,
+    order: i32,
     /// If the timer is currently running its callback, this is set so that the
     /// re-entering the run loop from inside the callback doesn't cause an
     /// infinite loop.
@@ -34,6 +35,20 @@ struct NSTimerHostObject {
     run_loop: id,
 }
 impl HostObject for NSTimerHostObject {}
+
+pub(crate) fn set_initial_schedule(env: &mut Environment, timer: id, delay: f64, order: i32) {
+    let state = env.objc.borrow_mut::<NSTimerHostObject>(timer);
+    state.order = order;
+    if let Ok(duration) = Duration::try_from_secs_f64(delay.max(0.0)) {
+        if let Some(due) = crate::host::guest_now().checked_add(duration) {
+            state.due_by = Some(due);
+        }
+    }
+}
+
+pub(crate) fn order(env: &Environment, timer: id) -> i32 {
+    env.objc.borrow::<NSTimerHostObject>(timer).order
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -61,6 +76,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         user_info,
         repeats,
         due_by: Some(crate::host::guest_now().checked_add(rust_interval).unwrap()),
+        order: 0,
         run_loop: nil,
         is_running_callback: false
     });
@@ -128,7 +144,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // Timer might already be invalid, don't try to remove it twice.
     if timer.due_by.take().is_some() {
         let run_loop = timer.run_loop;
-        ns_run_loop::remove_timer(env, run_loop, this);
+        if run_loop != nil {
+            ns_run_loop::remove_timer(env, run_loop, this);
+        }
     }
 }
 

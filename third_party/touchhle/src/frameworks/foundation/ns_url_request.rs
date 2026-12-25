@@ -20,6 +20,7 @@ struct NSURLRequestHostObject {
     url: id,
     cache_policy: NSURLRequestCachePolicy,
     timeout_interval: NSTimeInterval,
+    handle_cookies: bool,
     // Request components
     /// `NSString*`
     http_method: id,
@@ -38,6 +39,7 @@ fn copy_request(env: &mut crate::Environment, request: id, mutable: bool) -> id 
         timeout_interval,
         http_method,
         http_body,
+        handle_cookies,
         http_header_fields,
     } = env.objc.borrow(request);
     let copy: id = if mutable {
@@ -57,6 +59,7 @@ fn copy_request(env: &mut crate::Environment, request: id, mutable: bool) -> id 
     let previous = std::mem::replace(&mut state.http_header_fields, fields);
     let original = std::mem::replace(&mut state.http_method, method);
     state.http_body = body;
+    state.handle_cookies = handle_cookies;
     release(env, previous);
     release(env, original);
     copy
@@ -76,6 +79,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         url: nil,
         cache_policy: NSURLRequestUseProtocolCachePolicy,
         timeout_interval: 60.0,
+        handle_cookies: true,
         http_method: ns_string::get_static_str(env, "GET"),
         http_body: nil,
         http_header_fields,
@@ -139,6 +143,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (NSURLRequestCachePolicy)cachePolicy {
     env.objc.borrow::<NSURLRequestHostObject>(this).cache_policy
 }
+- (bool)HTTPShouldHandleCookies { env.objc.borrow::<NSURLRequestHostObject>(this).handle_cookies }
 - (id)HTTPMethod {
     env.objc.borrow::<NSURLRequestHostObject>(this).http_method
 }
@@ -184,6 +189,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<NSURLRequestHostObject>(this).timeout_interval = timeout_interval;
 }
 
+- (())setHTTPShouldHandleCookies:(bool)enabled {
+    env.objc.borrow_mut::<NSURLRequestHostObject>(this).handle_cookies = enabled;
+}
 - (())setHTTPMethod:(id)http_method { // NSString *
     let http_method_copy = msg![env; http_method copy];
 

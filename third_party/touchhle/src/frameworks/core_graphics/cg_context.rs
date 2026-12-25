@@ -332,6 +332,38 @@ pub fn CGContextFillRect(env: &mut Environment, context: CGContextRef, rect: CGR
     cg_bitmap_context::fill_rect(env, context, rect, /* clear: */ false);
 }
 
+/// UIKit's rectangle helpers operate independently of the current path and
+/// leave the original blend mode and paint in place after drawing.
+pub(crate) fn draw_ui_rects(
+    env: &mut Environment,
+    context: CGContextRef,
+    rects: &[CGRect],
+    mode: CGBlendMode,
+    use_stroke: bool,
+) {
+    if context.is_null() { return; }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    let saved_mode = std::mem::replace(&mut state.blend_mode, mode);
+    let paint = if use_stroke {
+        let saved = (state.rgb_fill_color, state.fill_pattern.take());
+        state.rgb_fill_color = state.paint.stroke_color;
+        Some(saved)
+    } else { None };
+    for &rect in rects {
+        CGContextFillRect(env, context, rect);
+    }
+    let state = env.objc.borrow_mut::<CGContextHostObject>(context);
+    state.blend_mode = saved_mode;
+    if let Some((color, pattern)) = paint {
+        state.rgb_fill_color = color;
+        state.fill_pattern = pattern;
+    }
+}
+
+pub(crate) fn clip_ui_rect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
+    cg_path::CGContextClipToRect(env, context, rect);
+}
+
 pub fn CGContextClearRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
     if context.is_null() {
         return;

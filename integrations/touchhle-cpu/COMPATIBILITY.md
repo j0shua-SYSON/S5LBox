@@ -72,6 +72,18 @@ a screen does not verify the service.
 | Bing | 1.0.0.0 | Stopped while setting up proximity monitoring. |
 | Skype | 1.0.0 | Memory error at startup. |
 
+### Follow-up checks
+
+On iPhone build `beb85e1a`, Geekbench 2.2.8 completed its offline benchmark
+in about 13 minutes. The result list scrolled and Back returned to System
+Information. The update preserved the Easy high score in Paper Toss, all
+three earned star ratings in Angry Birds and access to level 1-4.
+
+Separate desktop interpreter checks reached the Dictionary search field
+and The Weather Channel's location search. iHandy Level opened and responded
+to Hold. These checks did not verify live services, sensor accuracy or
+the same behavior on iPhone.
+
 ### Earlier test plan and results
 
 The following tables preserve earlier checks and failures for comparison.

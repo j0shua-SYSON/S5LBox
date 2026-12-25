@@ -493,6 +493,12 @@ forUndefinedKey:(id)key { // NSString*
 
 @end
 
+// Reuse the runtime's allocation and reference counting for proxy subclasses.
+// Forwarding selectors is left to a subclass that implements them.
+@implementation NSProxy: NSObject
+- (bool)isProxy { true }
+@end
+
 };
 
 /// Box a getter or ivar with its actual ABI type. In particular, float/double

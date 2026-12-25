@@ -19,4 +19,13 @@ fn if_nameindex(_env: &mut Environment) -> ConstPtr<if_nameindex> {
     Ptr::null()
 }
 
-pub const FUNCTIONS: FunctionExports = &[export_c_func!(if_nameindex())];
+fn if_nametoindex(env: &mut Environment, _name: ConstPtr<u8>) -> u32 {
+    // The offline network stack exposes no interfaces, including host devices.
+    crate::libc::errno::set_errno(env, crate::libc::errno::ENXIO);
+    0
+}
+
+pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(if_nameindex()),
+    export_c_func!(if_nametoindex(_)),
+];
