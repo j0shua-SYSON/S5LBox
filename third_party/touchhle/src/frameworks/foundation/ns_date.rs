@@ -158,12 +158,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (NSTimeInterval)timeIntervalSinceDate:(id)anotherDate {
-    assert!(!anotherDate.is_null());
-    let host_object = env.objc.borrow::<NSDateHostObject>(this);
-    let another_date_host_object = env.objc.borrow::<NSDateHostObject>(anotherDate);
-    let result =  host_object.time_interval-another_date_host_object.time_interval;
-    log_dbg!("[(NSDate*){:?} ({:?}s) timeIntervalSinceDate:{:?} ({:?}s)] => {}", this, host_object.time_interval, anotherDate, another_date_host_object.time_interval, result);
-    result
+    // Use the primitive accessor so custom dates work. A message to nil
+    // yields a zero reference interval when no previous date was saved.
+    let here: NSTimeInterval = msg![env; this timeIntervalSinceReferenceDate];
+    let there: NSTimeInterval = msg![env; anotherDate timeIntervalSinceReferenceDate];
+    here - there
 }
 
 - (NSTimeInterval)timeIntervalSinceReferenceDate {

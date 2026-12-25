@@ -95,7 +95,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface RuntimeBase : NSObject { @public int count; id object; }
 + (int)classAnswer;
 - (double)convert:(double)value previous:(int *)previous;
-- (int)first;
+@property(nonatomic,readonly) int first;
 - (int)second;
 @end
 @implementation RuntimeBase
@@ -145,6 +145,12 @@ static int replacementMethod(id self,SEL selector) { (void)self; (void)selector;
 #endif
 extern const char *class_getName(Class);
 extern const char *object_getClassName(id);
+typedef void *Property;
+extern Property *class_copyPropertyList(Class,unsigned *);
+extern Property class_getProperty(Class,const char *);
+extern const char *property_getName(Property);
+extern const char *property_getAttributes(Property);
+extern int objc_getClassList(Class *,int);
 static unsigned methods_smoke(void) {
     unsigned failures=0;
     RuntimeBase *base=[[RuntimeBase alloc] init];
@@ -152,6 +158,18 @@ static unsigned methods_smoke(void) {
     const char *className=object_getClassName(child);
     failures += !className || strcmp(className,"RuntimeChild") || className!=class_getName([RuntimeChild class]);
     failures += strcmp(object_getClassName(0),"nil") || strcmp(object_getClassName([NSObject class]),"NSObject");
+    Class classes[2]={0,0};
+    int total=objc_getClassList(NULL,0);
+    failures += total<2 || objc_getClassList(classes,1)!=total || !classes[0] || classes[1]!=0;
+    unsigned countProperties=4;
+    Property *properties=class_copyPropertyList([RuntimeBase class],&countProperties);
+    Property firstProperty=class_getProperty([RuntimeChild class],"first");
+    failures += !firstProperty || countProperties!=1 || !properties || properties[0]!=firstProperty || properties[1]!=0;
+    failures += !firstProperty || strcmp(property_getName(firstProperty),"first") || strncmp(property_getAttributes(firstProperty),"Ti,",3);
+    free(properties);
+    properties=class_copyPropertyList([RuntimeChild class],&countProperties);
+    failures += properties!=NULL || countProperties!=0 || class_getProperty([RuntimeChild class],"other")!=0;
+    failures += property_getName(NULL)!=NULL || property_getAttributes(NULL)!=NULL;
     Method first=class_getInstanceMethod([RuntimeBase class],@selector(first));
     Method second=class_getInstanceMethod([RuntimeBase class],@selector(second));
     failures += !first || !second || first==second;
@@ -259,7 +277,19 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (double)doubleValue;
 - (long long)longLongValue;
 @end
+typedef struct { float m[16]; } Transform3D;
+extern const Transform3D CATransform3DIdentity;
+extern _Bool CATransform3DIsIdentity(Transform3D);
+extern _Bool CATransform3DIsAffine(Transform3D);
+extern _Bool CATransform3DEqualToTransform(Transform3D,Transform3D);
+extern Transform3D CATransform3DMakeTranslation(float,float,float);
+extern Transform3D CATransform3DMakeScale(float,float,float);
+extern Transform3D CATransform3DConcat(Transform3D,Transform3D);
+extern Transform3D CATransform3DScale(Transform3D,float,float,float);
+extern Transform3D CATransform3DRotate(Transform3D,float,float,float,float);
 @interface NSValue : NSObject
++ (id)valueWithCATransform3D:(Transform3D)value;
+- (Transform3D)CATransform3DValue;
 + (id)valueWithCGPoint:(CGPoint)point;
 - (CGPoint)CGPointValue;
 @end
@@ -281,7 +311,11 @@ typedef struct { unsigned w[5]; } NSDecimal;
 - (void)setString:(id)text;
 - (void)appendString:(id)text;
 @end
+@interface NSEnumerator : NSObject
+- (id)nextObject;
+@end
 @interface NSDictionary : NSObject
+- (NSEnumerator *)keyEnumerator;
 + (id)dictionaryWithDictionary:(id)source;
 - (id)initWithDictionary:(id)source;
 - (unsigned)count;
@@ -379,6 +413,7 @@ extern int CFAbsoluteTimeGetDayOfWeek(double,id);
 - (id)dateByAddingTimeInterval:(double)seconds;
 + (id)dateWithTimeIntervalSinceReferenceDate:(double)seconds;
 - (double)timeIntervalSinceReferenceDate;
+- (double)timeIntervalSinceDate:(id)date;
 + (id)date;
 + (id)dateWithTimeIntervalSinceNow:(double)seconds;
 @end
@@ -423,6 +458,8 @@ static unsigned calendar_smoke(void) {
     failures += mediaNS+1000<machBefore || mediaNS>machAfter+1;
     id pool=[[NSAutoreleasePool alloc] init];
     id reference=[NSDate dateWithTimeIntervalSinceReferenceDate:0];
+    failures += [[NSDate dateWithTimeIntervalSinceReferenceDate:3.25] timeIntervalSinceDate:reference]!=3.25;
+    failures += [[NSDate dateWithTimeIntervalSinceReferenceDate:-7] timeIntervalSinceDate:0]!=-7;
     id system=CFTimeZoneCopySystem();
     failures += !system || ![system name] || system!=[NSTimeZone systemTimeZone];
     time_t stamp=978307200;
@@ -962,6 +999,7 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)setInteger:(int)value forKey:(id)key;
 @end
 @interface UIColor : NSObject
++ (id)colorWithHue:(float)h saturation:(float)s brightness:(float)b alpha:(float)a;
 + (id)colorWithPatternImage:(id)image;
 - (id)colorWithAlphaComponent:(float)alpha;
 - (void)setFill;
@@ -1039,6 +1077,8 @@ static unsigned permissions_smoke(BOOL unavailable) {
 - (void)setContentOffset:(CGPoint)offset;
 @end
 @interface CALayer : NSObject
+- (void)setTransform:(Transform3D)value;
+- (Transform3D)transform;
 - (CGRect)contentsCenter;
 - (void)setContentsCenter:(CGRect)rect;
 - (CGRect)contentsRect;
@@ -1722,6 +1762,9 @@ extern void UIGraphicsPopContext(void);
 static unsigned text_shadow_smoke(void) {
     unsigned failures=0;
     id pool=[[NSAutoreleasePool alloc] init];
+    id cyan=[UIColor colorWithHue:0.5f saturation:1 brightness:0.5f alpha:0.25f];
+    const float *hsb=CGColorGetComponents([cyan CGColor]);
+    failures += !hsb || hsb[0]!=0 || hsb[1]!=0.5f || hsb[2]!=0.5f || hsb[3]!=0.25f;
     id red=[[UIColor colorWithRed:1 green:0 blue:0 alpha:1] retain];
     id blue=[[UIColor colorWithRed:0 green:0 blue:1 alpha:1] retain];
     id color=CGColorCreateCopyWithAlpha([red CGColor],0.25f);
@@ -2758,6 +2801,18 @@ static unsigned view_order_smoke(void) {
     [a release]; [b release]; [c release];
     pool=[[NSAutoreleasePool alloc] init];
     CALayer *root=[[CALayer alloc] init],*x=[[CALayer alloc] init],*y=[[CALayer alloc] init];
+    failures += !CATransform3DIsIdentity([root transform]) || !CATransform3DIsIdentity(CATransform3DIdentity);
+    Transform3D shift=CATransform3DMakeTranslation(2,3,5);
+    Transform3D scaled=CATransform3DConcat(shift,CATransform3DMakeScale(3,4,5));
+    failures += scaled.m[12]!=6 || scaled.m[13]!=12 || scaled.m[14]!=25 || CATransform3DIsAffine(scaled);
+    scaled=CATransform3DScale(shift,3,4,5);
+    failures += scaled.m[12]!=2 || scaled.m[13]!=3 || scaled.m[14]!=5 || scaled.m[10]!=5;
+    Transform3D turn=CATransform3DRotate(scaled,1.57079633f,2,0,0);
+    failures += turn.m[6]<4.999f || turn.m[9]>-3.999f;
+    [root setTransform:turn];
+    failures += !CATransform3DEqualToTransform([root transform],[[NSValue valueWithCATransform3D:turn] CATransform3DValue]);
+    [root setTransform:CATransform3DIdentity];
+    failures += !CATransform3DIsAffine([root transform]);
     failures += [root sublayers]!=0;
     [root addSublayer:x]; [root insertSublayer:y above:0];
     failures += [[root sublayers] objectAtIndex:1]!=y;
@@ -3350,6 +3405,8 @@ static unsigned geometry_dictionary_smoke(void) {
     failures += ![NSLoadedClasses isEqualToString:@"NSLoadedClasses"];
     failures += !UIApplicationWillChangeStatusBarOrientationNotification;
     failures += kCLLocationAccuracyHundredMeters!=100.0;
+    NSEnumerator *keys=[[NSDictionary dictionaryWithObject:@"v" forKey:@"k"] keyEnumerator];
+    failures += ![[keys nextObject] isEqualToString:@"k"] || [keys nextObject]!=0;
     NSDictionary *empty=[NSDictionary dictionaryWithDictionary:0];
     NSMutableDictionary *copy=[[NSMutableDictionary alloc] initWithDictionary:0];
     failures += !empty || !copy || [empty count]!=0 || [copy count]!=0;

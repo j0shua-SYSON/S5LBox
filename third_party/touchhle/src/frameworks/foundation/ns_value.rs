@@ -10,6 +10,7 @@ use super::ns_string::{from_rust_ordering, from_rust_string};
 use super::{
     _nib_archive_decoder, ns_keyed_unarchiver, NSComparisonResult, NSOrderedSame, NSUInteger,
 };
+use crate::frameworks::core_animation::ca_transform_3d::CATransform3D;
 use crate::frameworks::core_foundation::cf_number::{
     kCFNumberFloat32Type, kCFNumberFloat64Type, kCFNumberSInt16Type, kCFNumberSInt32Type,
     kCFNumberSInt64Type, kCFNumberSInt8Type, CFNumberType,
@@ -30,6 +31,7 @@ pub(super) enum NSValueHostObject {
     CGPoint(CGPoint),
     CGSize(CGSize),
     CGRect(CGRect),
+    CATransform3D(CATransform3D),
 }
 impl HostObject for NSValueHostObject {}
 
@@ -173,6 +175,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; NSNumber numberWithUnsignedInt:(ptr.to_bits())]
 }
 
++ (id)valueWithCATransform3D:(CATransform3D)value {
+    let host_object = Box::new(NSValueHostObject::CATransform3D(value));
+    let new = env.objc.alloc_object(this, host_object, &mut env.mem);
+    autorelease(env, new)
+}
+
 + (id)valueWithCGPoint:(CGPoint)value {
     let host_object = Box::new(NSValueHostObject::CGPoint(value));
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
@@ -189,6 +197,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(NSValueHostObject::CGRect(value));
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
     autorelease(env, new)
+}
+
+- (CATransform3D)CATransform3DValue {
+    match env.objc.borrow::<NSValueHostObject>(this) {
+        NSValueHostObject::CATransform3D(value) => *value,
+        _ => unimplemented!()
+    }
 }
 
 - (CGPoint)CGPointValue {

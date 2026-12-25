@@ -652,7 +652,7 @@ fn prepare_render_layer(
     let render = Rc::new(RenderLayer {
         image_patch: image_patch(env, &host_obj),
         bounds: host_obj.bounds,
-        transform: host_obj.superlayer_to_layer_transform().into(),
+        transform: host_obj.render_transform(),
         hidden: host_obj.hidden,
         opaque: host_obj.opaque,
         masks_to_bounds: host_obj.masks_to_bounds,

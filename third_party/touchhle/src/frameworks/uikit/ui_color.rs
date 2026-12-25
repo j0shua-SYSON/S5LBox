@@ -50,6 +50,23 @@ fn get_standard_color(
     }
 }
 
+fn hsb_components(h: CGFloat, s: CGFloat, v: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
+    let angle = h.rem_euclid(1.0) * 6.0;
+    let brightness = v.clamp(0.0, 1.0);
+    let chroma = brightness * s.clamp(0.0, 1.0);
+    let x = chroma * (1.0 - (angle.rem_euclid(2.0) - 1.0).abs());
+    let base = brightness - chroma;
+    let (r, g, b) = match angle as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    (r + base, g + base, b + base)
+}
+
 struct UIColorHostObject {
     cg_color: CGColorRef,
 }
@@ -87,6 +104,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithRed:r green:g blue:b alpha:a];
     autorelease(env, new)
+}
+
++ (id)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)v alpha:(CGFloat)a {
+    let (r, g, b) = hsb_components(h, s, v);
+    msg![env; this colorWithRed:r green:g blue:b alpha:a]
+}
+
++ (id)viewFlipsideBackgroundColor {
+    // Solid fallback for the system's textured dark gray background.
+    get_standard_color(env, _cmd, 0.25, 0.26, 0.27, 1.0)
 }
 
 + (id)colorWithWhite:(CGFloat)w alpha:(CGFloat)a {
@@ -142,6 +169,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     CGColorRetain(env, cg_color);
     env.objc.borrow_mut::<UIColorHostObject>(this).cg_color = cg_color;
     this
+}
+
+- (id)initWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)v alpha:(CGFloat)a {
+    let (r, g, b) = hsb_components(h, s, v);
+    msg![env; this initWithRed:r green:g blue:b alpha:a]
 }
 
 - (id)initWithWhite:(CGFloat)w alpha:(CGFloat)a {

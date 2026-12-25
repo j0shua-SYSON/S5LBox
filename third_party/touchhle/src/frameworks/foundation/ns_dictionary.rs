@@ -476,7 +476,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     res
 }
 
-// TODO
+- (id)keyEnumerator {
+    let keys: id = msg![env; this allKeys];
+    msg![env; keys objectEnumerator]
+}
 
 - (id)valueForKey:(id)key { // NSString*
     if key != nil {

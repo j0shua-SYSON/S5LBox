@@ -110,7 +110,7 @@ struct class_rw_t {
     _base_protocols: ConstVoidPtr, // protocol list (TODO)
     ivars: ConstPtr<ivar_list_t>,
     _weak_ivar_layout: u32,
-    _base_properties: ConstVoidPtr, // property list (TODO)
+    base_properties: ConstVoidPtr,
 }
 unsafe impl SafeRead for class_rw_t {}
 
@@ -123,21 +123,46 @@ struct category_t {
     class: Class,
     instance_methods: ConstPtr<method_list_t>,
     class_methods: ConstPtr<method_list_t>,
-    _protocols: ConstVoidPtr,     // protocol list (TODO)
-    _property_list: ConstVoidPtr, // property list (TODO)
+    _protocols: ConstVoidPtr, // protocol list (TODO)
+    property_list: ConstVoidPtr,
 }
 unsafe impl SafeRead for category_t {}
 
+// Lists in the 32-bit Objective-C image are an entry stride and count,
+// followed by pairs of C string pointers. Descriptors stay in the image.
+// Only the array returned by class_copyPropertyList belongs to the caller.
 #[repr(C, packed)]
-pub struct objc_property {
-    // TODO: define fields?
-    _pad: u8,
+pub(super) struct objc_property {
+    name: ConstPtr<u8>,
+    attributes: ConstPtr<u8>,
 }
 unsafe impl SafeRead for objc_property {}
 
-/// An opaque type that represents an Objective-C declared property.
 #[allow(non_camel_case_types)]
-type objc_property_t = MutPtr<objc_property>;
+pub(super) type objc_property_t = ConstPtr<objc_property>;
+
+fn add_properties(objc: &mut ObjC, class: Class, list: ConstVoidPtr, mem: &Mem) {
+    if list.is_null() {
+        return;
+    }
+    let header: ConstPtr<u32> = list.cast();
+    let stride = mem.read(header);
+    let count = mem.read(header + 1);
+    let start = (header + 2).to_bits();
+    if stride < guest_size_of::<objc_property>()
+        || count > 65536
+        || count
+            .checked_mul(stride)
+            .and_then(|n| start.checked_add(n))
+            .is_none()
+    {
+        return;
+    }
+    let entries = (0..count).map(|i| Ptr::from_bits(start + i * stride));
+    let properties = objc.properties.entry(class).or_default();
+    // A category can redeclare a property provided by the class.
+    properties.splice(0..0, entries);
+}
 
 /// A template for a class defined with [objc_classes].
 ///
@@ -405,6 +430,7 @@ impl ClassHostObject {
             instance_size,
             name,
             base_methods,
+            base_properties,
             ivars,
             ..
         } = mem.read(data);
@@ -423,6 +449,7 @@ impl ClassHostObject {
             is_initialized: InitializationStatus::NotInitialized,
         };
 
+        add_properties(objc, class, base_properties, mem);
         if !base_methods.is_null() {
             host_object.add_methods_from_bin(base_methods, mem, objc);
         }
@@ -898,6 +925,7 @@ impl ObjC {
 
             let name = mem.cstr_at_utf8(data.name).unwrap();
             let class = data.class;
+            add_properties(self, class, data.property_list, mem);
             let metaclass = Self::read_isa(class, mem);
 
             for (class, methods) in [
@@ -1039,30 +1067,91 @@ pub(super) fn class_getInstanceSize(env: &mut Environment, cls: Class) -> GuestU
     }
 }
 
-pub(super) fn class_getProperty(
+pub(super) fn objc_getClassList(
+    env: &mut Environment,
+    buffer: MutPtr<Class>,
+    capacity: i32,
+) -> i32 {
+    let mut classes = env
+        .objc
+        .classes
+        .values()
+        .copied()
+        .filter(|&class| !env.objc.is_unimplemented_class(class) && !env.objc.is_fake_class(class))
+        .collect::<Vec<_>>();
+    if !buffer.is_null() && capacity > 0 {
+        classes.sort_unstable_by_key(|c| c.to_bits());
+        for (index, &class) in classes.iter().take(capacity as usize).enumerate() {
+            env.mem.write(buffer + index as u32, class);
+        }
+    }
+    classes.len() as i32
+}
+
+pub(super) fn class_copyPropertyList(
     env: &mut Environment,
     cls: Class,
+    count: MutPtr<u32>,
+) -> MutPtr<objc_property_t> {
+    let list = env.objc.properties.get(&cls).map_or(&[][..], Vec::as_slice);
+    let length = list.len() as u32;
+    if !count.is_null() {
+        env.mem.write(count, length);
+    }
+    if list.is_empty() {
+        return Ptr::null();
+    }
+    let result: MutPtr<objc_property_t> = env
+        .mem
+        .alloc((length + 1) * guest_size_of::<objc_property_t>())
+        .cast();
+    for (index, &property) in list.iter().enumerate() {
+        env.mem.write(result + index as u32, property);
+    }
+    env.mem.write(result + length, Ptr::null());
+    result
+}
+
+pub(super) fn class_getProperty(
+    env: &mut Environment,
+    mut cls: Class,
     name: ConstPtr<u8>,
 ) -> objc_property_t {
-    if cls == nil {
+    if name.is_null() {
         return Ptr::null();
     }
-    let c_name = env.mem.cstr_at_utf8(name).unwrap();
-    let class_name_string = env.objc.get_class_name(cls).to_owned();
-    if class_name_string == "UIScreen" && c_name == "scale" {
-        // Even if [UIScreen scale] is implemented, we're not yet having a
-        // proper support for `objc_property_t`, so we prefer to return a NULL
-        // here (e.g. property is not declared).
-        // Some games (such as Mirror's Edge) check for those to conditionally
-        // apply some parameters depending on the iOS version without actually
-        // using the property.
-        // We also prefer to not define this as a game-specific hack, because
-        // some other EA games may rely on the same logic.
-        // TODO: support `objc_property_t` properly
-        log!("TODO: class_getProperty(UIScreen, scale) -> NULL");
-        return Ptr::null();
+    let name = env.mem.cstr_at(name);
+    while cls != nil && !env.objc.is_unimplemented_class(cls) && !env.objc.is_fake_class(cls) {
+        if let Some(properties) = env.objc.properties.get(&cls) {
+            for &property in properties {
+                let key = env.mem.read(property).name;
+                if !key.is_null() && env.mem.cstr_at(key) == name {
+                    return property;
+                }
+            }
+        }
+        cls = env.objc.get_superclass(cls);
     }
-    todo!()
+    Ptr::null()
+}
+
+pub(super) fn property_getName(env: &mut Environment, property: objc_property_t) -> ConstPtr<u8> {
+    if property.is_null() {
+        Ptr::null()
+    } else {
+        env.mem.read(property).name
+    }
+}
+
+pub(super) fn property_getAttributes(
+    env: &mut Environment,
+    property: objc_property_t,
+) -> ConstPtr<u8> {
+    if property.is_null() {
+        Ptr::null()
+    } else {
+        env.mem.read(property).attributes
+    }
 }
 
 pub(super) fn class_replaceMethod(

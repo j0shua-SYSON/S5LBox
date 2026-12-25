@@ -5,6 +5,8 @@
  */
 //! `CALayer`.
 
+use super::ca_transform_3d::CATransform3D;
+use crate::matrix::Matrix;
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_animation::ca_transaction;
 use crate::frameworks::core_foundation::time::CFTimeInterval;
@@ -55,6 +57,7 @@ pub(super) struct CALayerHostObject {
     pub(super) position: CGPoint,
     pub(super) anchor_point: CGPoint,
     pub(super) affine_transform: CGAffineTransform,
+    non_affine_transform: Option<CATransform3D>,
     pub(super) hidden: bool,
     pub(super) opaque: bool,
     pub(super) masks_to_bounds: bool,
@@ -89,6 +92,20 @@ pub(super) struct CALayerHostObject {
 impl HostObject for CALayerHostObject {}
 
 impl CALayerHostObject {
+    pub(super) fn render_transform(&self) -> Matrix<4> {
+        let Some(t) = self.non_affine_transform else {
+            return self.superlayer_to_layer_transform().into();
+        };
+        let matrix: Matrix<4> = t.into();
+        Matrix::translate_3d(
+            -self.bounds.origin.x - self.bounds.size.width * self.anchor_point.x,
+            -self.bounds.origin.y - self.bounds.size.height * self.anchor_point.y,
+            0.0,
+        )
+        .multiply(&matrix)
+        .multiply(&Matrix::translate_3d(self.position.x, self.position.y, 0.0))
+    }
+
     /// Internal helper method: generate a transformation matrix to transform
     /// from the superlayer's co-ordinate space (the space that the layer's
     /// position is specified in) to the layer's internal co-ordinate space
@@ -134,6 +151,7 @@ impl Default for CALayerHostObject {
             position: CGPoint { x: 0.0, y: 0.0 },
             anchor_point: CGPoint { x: 0.5, y: 0.5 },
             affine_transform: CGAffineTransformIdentity,
+            non_affine_transform: None,
             hidden: false,
             opaque: false,
             masks_to_bounds: false,
@@ -366,11 +384,22 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (CATransform3D)transform {
+    let layer = env.objc.borrow::<CALayerHostObject>(this);
+    layer.non_affine_transform.unwrap_or_else(|| layer.affine_transform.into())
+}
+- (())setTransform:(CATransform3D)transform {
+    let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+    layer.non_affine_transform = (!transform.is_affine()).then_some(transform);
+    layer.affine_transform = transform.affine();
+}
+
 - (CGAffineTransform)affineTransform {
     env.objc.borrow::<CALayerHostObject>(this).affine_transform
 }
 - (())setAffineTransform:(CGAffineTransform)affine_transform {
     let host_object = env.objc.borrow_mut::<CALayerHostObject>(this);
+    host_object.non_affine_transform = None;
     let old_affine_transform = std::mem::replace(&mut host_object.affine_transform, affine_transform);
     if is_implicit_animation_enabled(env, this) && old_affine_transform != affine_transform {
         log!("TODO: Implicit animation for affineTransform change from {old_affine_transform:?} to {affine_transform:?}");

@@ -50,7 +50,8 @@ use crate::Environment;
 pub(crate) use classes::class_getMethodImplementation;
 use classes::{
     class_getInstanceSize, class_getProperty, class_getSuperclass, class_replaceMethod,
-    objc_getClass, ClassHostObject, FakeClass, UnimplementedClass,
+    class_copyPropertyList, objc_getClass, objc_getClassList, property_getAttributes, property_getName,
+    ClassHostObject, FakeClass, UnimplementedClass,
 };
 pub(crate) use messages::objc_msgSend;
 use messages::{objc_msgSendSuper2, objc_msgSend_stret, MsgSendSignature, MsgSendSuperSignature};
@@ -91,6 +92,7 @@ pub struct ObjC {
     /// Look at the `isa` to get the metaclass for a class.
     classes: HashMap<String, Class>,
     class_names: HashMap<Class, ConstPtr<u8>>,
+    properties: HashMap<Class, Vec<classes::objc_property_t>>,
 
     /// Mutexes used in @synchronized blocks (objc_sync_enter/exit).
     sync_mutexes: HashMap<id, MutexId>,
@@ -117,6 +119,7 @@ impl ObjC {
             objects: HashMap::new(),
             classes: HashMap::new(),
             class_names: HashMap::new(),
+            properties: HashMap::new(),
             sync_mutexes: HashMap::new(),
             initializer_threads: HashMap::new(),
             message_type_info: None,
@@ -187,6 +190,10 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(class_getInstanceSize(_)),
     export_c_func!(class_getSuperclass(_)),
     export_c_func!(class_getProperty(_, _)),
+    export_c_func!(class_copyPropertyList(_, _)),
+    export_c_func!(property_getName(_)),
+    export_c_func!(property_getAttributes(_)),
+    export_c_func!(objc_getClassList(_, _)),
     export_c_func!(class_getMethodImplementation(_, _)),
     export_c_func!(class_replaceMethod(_, _, _, _)),
     export_c_func!(class_addMethod(_, _, _, _)),
