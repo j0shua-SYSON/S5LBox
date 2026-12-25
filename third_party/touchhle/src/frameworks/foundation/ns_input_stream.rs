@@ -27,16 +27,17 @@ enum Source {
     None,
     File(String),
     Data(Vec<u8>),
+    OfflineSocket,
 }
 #[derive(Default)]
-struct Input {
+struct Stream {
     source: Source,
     reader: Option<BufReader<Box<dyn Read>>>,
     status: u32,
     error_code: i32,
 }
-impl HostObject for Input {}
-impl Input {
+impl HostObject for Stream {}
+impl Stream {
     fn fail(&mut self, code: i32) {
         self.reader = None;
         self.status = ERROR;
@@ -84,7 +85,7 @@ pub(crate) fn open(env: &mut Environment, stream: id) -> bool {
     if stream == nil {
         return false;
     }
-    let state = env.objc.borrow_mut::<Input>(stream);
+    let state = env.objc.borrow_mut::<Stream>(stream);
     if state.status != NOT_OPEN {
         return false;
     }
@@ -101,6 +102,10 @@ pub(crate) fn open(env: &mut Environment, stream: id) -> bool {
             }
         }
         Source::Data(bytes) => Box::new(Cursor::new(bytes)),
+        Source::OfflineSocket => {
+            state.fail(OFFLINE);
+            return false;
+        }
         Source::None => {
             state.fail(256);
             return false;
@@ -115,7 +120,7 @@ pub(crate) fn close(env: &mut Environment, stream: id) {
     if stream == nil {
         return;
     }
-    let state = env.objc.borrow_mut::<Input>(stream);
+    let state = env.objc.borrow_mut::<Stream>(stream);
     state.reader = None;
     state.source = Source::None;
     state.status = CLOSED;
@@ -129,16 +134,16 @@ pub(crate) fn read(env: &mut Environment, stream: id, buffer: MutPtr<u8>, length
         return 0;
     }
     let bytes = env.mem.bytes_at_mut(buffer.cast(), length as u32);
-    env.objc.borrow_mut::<Input>(stream).read(bytes)
+    env.objc.borrow_mut::<Stream>(stream).read(bytes)
 }
 pub(crate) fn available(env: &mut Environment, stream: id) -> bool {
-    stream != nil && env.objc.borrow_mut::<Input>(stream).has_bytes()
+    stream != nil && env.objc.borrow_mut::<Stream>(stream).has_bytes()
 }
 pub(crate) fn status(env: &Environment, stream: id) -> u32 {
     if stream == nil {
         ERROR
     } else {
-        env.objc.borrow::<Input>(stream).status
+        env.objc.borrow::<Stream>(stream).status
     }
 }
 
@@ -154,7 +159,7 @@ pub(crate) fn read_plist(
     if stream == nil || status(env, stream) != OPEN {
         return Err("Input stream is not open");
     }
-    let state = env.objc.borrow_mut::<Input>(stream);
+    let state = env.objc.borrow_mut::<Stream>(stream);
     let mut bytes = Vec::new();
     let limit = if length == 0 {
         MAX + 1
@@ -182,15 +187,45 @@ pub(crate) fn read_plist(
     Ok(bytes)
 }
 
+const OFFLINE: i32 = -1009;
+
+/// Socket streams start unopened. The offline backend reports the error at
+/// open time so callers can follow their normal failure and cleanup paths.
+pub(crate) fn offline_socket(env: &mut Environment, output: bool) -> id {
+    let stream: id = if output {
+        msg_class![env; NSOutputStream alloc]
+    } else {
+        msg_class![env; NSInputStream alloc]
+    };
+    env.objc.borrow_mut::<Stream>(stream).source = Source::OfflineSocket;
+    stream
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 (env,this,_cmd);
 @implementation NSStream: NSObject
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this,Box::<Stream>::default(),&mut env.mem)
+}
+- (())open { open(env,this); }
+- (())close { close(env,this); }
+- (NSUInteger)streamStatus { status(env,this) }
+- (id)streamError {
+    let code=env.objc.borrow::<Stream>(this).error_code;
+    if code==0 {return nil;}
+    let domain=ns_string::get_static_str(env,if code==OFFLINE {
+        super::ns_error::NSURLErrorDomain
+    } else { NSCocoaErrorDomain });
+    msg_class![env; NSError errorWithDomain:domain code:code userInfo:nil]
+}
+@end
+
+@implementation NSOutputStream: NSStream
+- (bool)hasSpaceAvailable { false }
+- (NSInteger)write:(crate::mem::ConstPtr<u8>)_bytes maxLength:(NSUInteger)_length { -1 }
 @end
 
 @implementation NSInputStream: NSStream
-+ (id)allocWithZone:(NSZonePtr)_zone {
-    env.objc.alloc_object(this,Box::<Input>::default(),&mut env.mem)
-}
 + (id)inputStreamWithFileAtPath:(id)path {
     let instance:id=msg![env; this alloc];
     let instance:id=msg![env; instance initWithFileAtPath:path];
@@ -209,7 +244,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithFileAtPath:(id)path {
     if path==nil {release(env,this);return nil;}
     let path=ns_string::to_rust_string(env,path).into_owned();
-    env.objc.borrow_mut::<Input>(this).source=Source::File(path);
+    env.objc.borrow_mut::<Stream>(this).source=Source::File(path);
     this
 }
 - (id)initWithURL:(id)url {
@@ -220,17 +255,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithData:(id)data {
     if data==nil {release(env,this);return nil;}
     let bytes=ns_data::to_rust_slice(env,data).to_vec();
-    env.objc.borrow_mut::<Input>(this).source=Source::Data(bytes);
+    env.objc.borrow_mut::<Stream>(this).source=Source::Data(bytes);
     this
-}
-- (())open { open(env,this); }
-- (())close { close(env,this); }
-- (NSUInteger)streamStatus { status(env,this) }
-- (id)streamError {
-    let code=env.objc.borrow::<Input>(this).error_code;
-    if code==0 {return nil;}
-    let domain=ns_string::get_static_str(env,NSCocoaErrorDomain);
-    msg_class![env; NSError errorWithDomain:domain code:code userInfo:nil]
 }
 - (NSInteger)read:(MutPtr<u8>)buffer maxLength:(NSUInteger)length {
     read(env,this,buffer,length as i32)

@@ -134,13 +134,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 // For the time being, that will always be _touchHLE_NSArray.
 @implementation NSArray: NSObject
 
-- (())makeObjectsPerformSelector:(SEL)sel {
-    perform_on_objects(env, this, sel, None);
-}
-- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
-    perform_on_objects(env, this, sel, Some(arg));
-}
-
 + (id)allocWithZone:(NSZonePtr)zone {
     // NSArray might be subclassed by something which needs allocWithZone:
     // to have the normal behaviour. Unimplemented: call superclass alloc then.
@@ -187,6 +180,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     let array: id = msg![env; array initWithObjects:objects_ptr count:count];
     autorelease(env, array)
 }
+- (())makeObjectsPerformSelector:(SEL)sel {
+    perform_on_objects(env, this, sel, None);
+}
+- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
+    perform_on_objects(env, this, sel, Some(arg));
+}
+
 - (id)initWithObjects:(ConstPtr<id>)objects_ptr count:(NSUInteger)count {
     let mut objects = Vec::new();
     for i in 0..count {

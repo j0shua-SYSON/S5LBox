@@ -21,24 +21,24 @@ not establish functionality. Device results below identify their tested build.
 
 | App | Version | Required functional checks | Observed result |
 | --- | --- | --- | --- |
-| PCalc RPN Calculator | 2.3.3 | Arithmetic, scientific and RPN operations; settings persist | On `ffc80772`, startup passed the earlier dictionary callback and stopped at `CFDictionaryGetValueIfPresent`. Arithmetic remains unverified. |
-| Convertbot — The Amazing Unit Converter | 1.6.1 | Convert units and switch categories; saved choices persist | On `a182cfec`, startup reached `NSDecimalNumber` and stopped. |
+| PCalc RPN Calculator | 2.3.3 | Arithmetic, scientific and RPN operations; settings persist | On `65f7d7a1`, startup reached an undo manager subclass and stopped. |
+| Convertbot — The Amazing Unit Converter | 1.6.1 | Convert units and switch categories; saved choices persist | On `65f7d7a1`, startup reached a missing collection callback. |
 | Units - Unit Converter for your iPhone | 1.9.1 | Convert length, mass and temperature; navigate categories | On `a182cfec`, the screen stayed black for two minutes. A tap did not reveal controls. Home returned to Apps. |
 | Flashlight RGB | 1.0.2 | Change RGB controls and restore saved color | On `e7db5a0a`, swipes changed the color from cyan to blue to white. It reopened on white. Persistence of a non-default color still needs checking. |
 | iHandy Level Free | 1.60.0 | Tilt response, calibration and saved calibration | Desktop startup: missing NSCalendar. |
 | Clock | 2.0.2 | Clock updates, settings and timer behavior | On `e7db5a0a`, Info opened and the analog selection survived Home and relaunch. On `a182cfec`, local time matched the phone. The timer remains untested. |
-| Notes | 1.0 | Create, edit, delete and reopen a saved note | Desktop startup: missing WebPreferences. |
-| ToDo | 2.0 | Create, complete and edit tasks; relaunch persistence | Desktop startup: missing NSPersistentStoreCoordinator. |
+| Notes | 1.0 | Create, edit, delete and reopen a saved note | The importer rejected the archive because its identifier is reserved for the system Notes app. |
+| ToDo | 2.0 | Create, complete and edit tasks; relaunch persistence | On `b3e0041b`, startup stopped at NSPersistentStoreCoordinator. |
 | SketchBook Mobile | 1.5 | Draw, undo, save and reopen a sketch | On `e7db5a0a`, the terms screen appeared. The test ended there. Drawing and persistence remain unverified. |
 | Good Reader (large PDF viewer) - read big PDF files with reflow | 3.8.1 | Open a local document, navigate pages and remember position | Desktop startup: guest CPU memory fault; cause unconfirmed. |
-| Stanza | 3.2 | Open an offline book, turn pages and save position | Desktop startup: missing UITabBarController. |
-| Brushes - iPhone Edition | 2.2.2 | Draw, undo and reopen saved artwork | Desktop startup: missing CGImageMaskCreate. |
-| Color Splash | 1.6.2 | Import a test image, edit and save the result | Desktop startup: missing UITabBar. |
+| Stanza | 3.2 | Open an offline book, turn pages and save position | On `c708b57a`, startup stopped while setting the selected tab index. |
+| Brushes - iPhone Edition | 2.2.2 | Draw, undo and reopen saved artwork | On `b3e0041b`, Gallery loaded all four example paintings. Creating a painting stopped at a forwarded drawing command. |
+| Color Splash | 1.6.2 | Import a test image, edit and save the result | On `b3e0041b`, startup stopped at a dictionary capacity assertion. |
 | Recorder | 1.1.1 | Record, play back, rename and reopen a recording | Desktop startup: missing UINavigationBar. |
 | iTalk Recorder Premium | 1.0.4 | Record, play back and reopen saved audio | Desktop startup blocked: missing navigationItem. Replaces the non-Premium archive, which failed duplicate-path validation. |
 | Merriam-Webster Dictionary | 1.2.1 | Offline word lookup, definitions and navigation | Desktop startup reaches a missing UIColor pattern image method. |
 | Batterie Gratuite HD | 2.24 | Battery state updates and settings navigation | The desktop build reaches the animated battery view. Several labels overlap. Battery readings and settings have not been verified. |
-| Ruler | 1.1 | Switch units and measure using the ruler | Desktop startup: missing CGContextSetShouldAntialias. |
+| Ruler | 1.1 | Switch units and measure using the ruler | On `b3e0041b`, both scales rendered. A drag changed 1.50 in / 3.81 cm to 2.01 in / 5.10 cm. The lock prevented changes until unlocked. Physical scale accuracy is unverified. |
 | Convert ~ the unit calculator | 1.0.1 | Arithmetic and unit conversion; history or choices persist | Desktop startup: missing NSNumberFormatter. |
 | WiFi HD FREE (Wireless Hard Disk Drive) | 1.2 | Transfer a local file and reopen it | Desktop startup: missing UINavigationBar. |
 
@@ -48,19 +48,19 @@ not establish functionality. Device results below identify their tested build.
 | --- | --- | --- | --- |
 | Super Monkey Ball | 1.01 | Steer through a complete stage; restart and save progress | On `a9fdf85a`, Continue opened stage 2. The tilt pad at 25° let the ball accelerate and turn. Continue worked after falling off. Finishing a stage remains unverified. |
 | Crash Bandicoot Nitro Kart 3D | 1.0 | Complete a race, pause/resume and retain progress | On `a182cfec`, Quick Race responded to left and right steering with the optional tilt pad. Pause and Resume worked. Race completion and persistence remain unverified. |
-| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | On `a9fdf85a`, loading stopped at the time zone description request. |
-| Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | On `a9fdf85a`, the initial tilt instructions remained on screen for several minutes. Home required Force Close. |
+| Rolando | 1.9 | Complete a level using touch and tilt, then resume saved progress | On `4d0c96da`, startup reached an error handler but the receiver did not understand the domain selector. |
+| Labyrinth | 1.9.1 | Tilt through a maze, calibrate and restart | On `c708b57a`, the initial instructions stayed up for over three minutes while the app wrote artwork and its registry. No playable maze or tilt input appeared. Home took 2.7 seconds. |
 | Cro-Mag Rally | 3.0.3 | Complete a race, pause/resume and retain settings | On `a9fdf85a`, rotating the phone during course selection preserved the menu. Jungle loaded, acceleration moved the car past the start line, and the game resumed after a collision and after pausing. Race completion and settings persistence remain unverified. |
-| R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | On `a9fdf85a`, a compressed texture format probe (`0x8c92`) stopped the renderer. |
-| Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | On `a9fdf85a`, opening the main interface stopped at mutable string decoding. The desktop build also encountered missing picker controls. |
-| Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | On `a9fdf85a`, the menu wheel responded. Starting Competition with the Noob board stopped at `strcasestr`. |
-| Edge | 1.62 | Complete a level, precise controls and saved progress | On `a9fdf85a`, the menus worked, but level 1 showed only a diagonal line on a white screen. |
+| R.Thunder | 1.0 | Complete a race; responsive steering and pause/resume | On `4d0c96da`, Quick Race reached over 150 km/h. Steering, pause, resume, restart, a checkpoint time bonus and Game Over worked. On `c708b57a`, the tilt pad steered the car. Finishing a race remains unverified. |
+| Enigmo | 4.1 | Solve a level, manipulate tools and reopen saved progress | On `7533f055`, placing and rotating the drum redirected water and completed level 1 with 4,090 points. Save and Continue stopped at a fixed-capacity string assertion. |
+| Touchgrind | 1.4.1 | Multitouch tricks, scoring, pause/resume and score persistence | On `91f29d67`, Competition with the Noob board ran until the timer expired. Pause, resume and restart worked. Two-finger tricks and scoring remain unverified. |
+| Edge | 1.62 | Complete a level, precise controls and saved progress | On `c30fa4e2`, level 1 rendered and swipes moved the cube over steps. A shared playthrough collected all four prisms with zero deaths. After Home and relaunch, Continue opened level 2 (Training). |
 | Canabalt | 1.7 | Sustained run, jumping, restart and saved high score | On `54e9c8ae`, a jump cleared the first gap and the run reached 180 m. Retry, pause, Resume and Exit worked. Local Scores retained the run and earlier 104 m scores, and Back worked. |
 | Fieldrunners | 1.6.2 | Build and upgrade towers through several waves, then resume | On `e7db5a0a`, four towers were placed in Grasslands. Pause, fast-forward and Save & Quit worked. Reopening and resuming restored all four towers. Loading took about 45–55 seconds. See the older cache notes below. |
 | Minigore | 7.0 | Movement and firing through sustained combat; restart | On `a9fdf85a`, the move and fire controls worked in Dark Forest. The character screen still showed 10 kills after Home and relaunch. |
 | iCopter | 1.4 | Sustained flight, restart and saved high score | Device build cf7c00bf: transitions now complete; short flights render and touch holds/releases work. Collisions return to the title normally. Score 122 survives Home and relaunch. Longer play and frame pacing remain unverified. |
-| Flight Control | 1.9.2 | Draw landing paths through a session; saved score | On `a9fdf85a`, startup stopped while reading the file owner name. |
-| Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | On `a9fdf85a`, opening the app stopped at `NSNetServiceBrowser`. |
+| Flight Control | 1.9.2 | Draw landing paths through a session; saved score | On `4d0c96da`, two routes were drawn and a collision led to results. A switch covered the runway and unexpected keyboard input interfered with play. |
+| Tap Tap Revenge | 1.7 | Play a bundled song, timing/scoring and restart | On `7533f055`, Continue at the welcome screen stopped at URL percent encoding. |
 | Trism | 1.4 | Complete a puzzle session and retain progress | On `a9fdf85a`, Infinism resumed at 90 points. A swipe reached 100. After relaunch, another swipe at 90° reached 140. Home and Continue restored the board and score. |
 | Aqua Forest | 1.1.3 | Draw and interact with a physics scene; complete a level | Device build b6082ad3: category and level menus work; touch-tutorial scenes respond to swipes, and a drawing tutorial displays water drawn with a sustained stroke. The material picker opens but clips some labels. Level completion, saved progress, sustained frame pacing and audio remain unverified. |
 | Chopper | 1.3.1 | Complete a mission, steer/fire and pause/resume | On `ffc80772`, a saved mission resumed. The tilt pad lifted the helicopter, moved it right and turned it left. The fire button highlighted and pause opened. A complete mission remains unverified. |
@@ -80,9 +80,9 @@ not establish functionality. Device results below identify their tested build.
 | Tetris | 1.0.55 | On `e6e719ea`, Marathon reopened at 74 points. Moving and dropping pieces at 90° reached 111. Pause, Reset Rotation and Resume worked. Startup took about 100 seconds. |
 | Geekbench | 2.2.8 | On `54e9c8ae`, the offline benchmark completed in about 15 minutes. Results scrolled and Back returned to the start. Nothing was uploaded. |
 | Battleship | 1.0.6 | On `ffc80772`, the keyboard accepted a name and Classic opened. A ship dragged to the selected squares after a quarter turn. After Reset Rotation, a shot at E5 landed on E5, the opponent took its turn and the menu reopened. Loading to name entry took about 105 seconds. |
-| Bowmaster | 1.0 | On `ffc80772`, Play opened the first stage. Targets moved and pause and resume worked. Several effects and counters rendered as colored blocks. Scoring remains unverified. |
+| Bowmaster | 1.0 | On `65f7d7a1`, Tutorial opened the shooting range. The transition left repeated text on the screen. A successful two-finger shot remains unverified. |
 | MONOPOLY | 1.1.13 | On `a9fdf85a`, the title animation ran, but no playable menu appeared within three minutes. |
-| Plants vs. Zombies | 1.0 | On `a9fdf85a`, the spin lock error was gone. The screen stayed black for more than two minutes. Home worked. |
+| Plants vs. Zombies | 1.0 | On `c708b57a`, the screen stayed black after 140 seconds. Home worked. |
 
 ## Earlier runtime investigations
 

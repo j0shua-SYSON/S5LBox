@@ -70,15 +70,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @implementation NSSet: NSObject
 
-- (())makeObjectsPerformSelector:(SEL)sel {
-    let objects: id = msg![env; this allObjects];
-    () = msg![env; objects makeObjectsPerformSelector:sel];
-}
-- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
-    let objects: id = msg![env; this allObjects];
-    () = msg![env; objects makeObjectsPerformSelector:sel withObject:arg];
-}
-
 + (id)allocWithZone:(NSZonePtr)zone {
     msg_class![env; _touchHLE_NSSet allocWithZone:zone]
 }
@@ -121,6 +112,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         next = args.next(env);
     }
     autorelease(env, new)
+}
+
+- (())makeObjectsPerformSelector:(SEL)sel {
+    let objects: id = msg![env; this allObjects];
+    () = msg![env; objects makeObjectsPerformSelector:sel];
+}
+- (())makeObjectsPerformSelector:(SEL)sel withObject:(id)arg {
+    let objects: id = msg![env; this allObjects];
+    () = msg![env; objects makeObjectsPerformSelector:sel withObject:arg];
 }
 
 - (id)initWithObject:(id)object {

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct State {
     image_names: HashMap<u32, ConstPtr<u8>>,
+    symbol_names: HashMap<(u32, u32), ConstPtr<u8>>,
     errors: HashMap<ThreadId, (MutPtr<u8>, bool)>,
     handles: HashMap<MutVoidPtr, (&'static str, u32)>,
 }
@@ -144,6 +145,60 @@ fn _dyld_get_image_name(env: &mut Environment, index: u32) -> ConstPtr<u8> {
     path
 }
 
+/// Dl_info contains four pointers in the 32-bit guest ABI. Never pass the
+/// query through to the native loader, even for host-implemented functions.
+fn dladdr(env: &mut Environment, addr: ConstPtr<u8>, info: MutPtr<u32>) -> i32 {
+    if info.is_null() || addr.is_null() {
+        return 0;
+    }
+    let address = addr.to_bits();
+    let Some(index) = env.bins.iter().position(|bin| {
+        bin.mapped_segments
+            .iter()
+            .any(|segment| segment.contains(&address))
+    }) else {
+        return 0;
+    };
+    let bin = &env.bins[index];
+    let base = bin.header_address;
+    let mut symbol = 0;
+    let mut symbol_name = Ptr::null();
+    // A Thumb PC need not have the low bit set, even if its symbol does.
+    if let Some((name, &value)) = bin
+        .exported_symbols
+        .iter()
+        .filter(|(name, value)| {
+            !name.is_empty()
+                && (**value & !1) <= address
+                && bin
+                    .mapped_segments
+                    .iter()
+                    .any(|s| s.contains(&(**value & !1)))
+        })
+        .max_by_key(|(name, value)| (**value & !1, name.as_str()))
+    {
+        symbol = value & !1;
+        let key = (index as u32, symbol);
+        symbol_name = *env
+            .libc_state
+            .dlfcn
+            .symbol_names
+            .entry(key)
+            .or_insert_with(|| {
+                let name = name.strip_prefix('_').unwrap_or(name);
+                env.mem.alloc_and_write_cstr(name.as_bytes()).cast_const()
+            });
+    }
+    let path = _dyld_get_image_name(env, index as u32);
+    for (offset, value) in [path.to_bits(), base, symbol_name.to_bits(), symbol]
+        .into_iter()
+        .enumerate()
+    {
+        env.mem.write(info + offset as u32, value);
+    }
+    1
+}
+
 fn _dyld_register_func_for_add_image(env: &mut Environment, callback: GuestFunction) {
     if callback.addr_with_thumb_bit() == 0 {
         return;
@@ -171,6 +226,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(_dyld_get_image_name(_)),
     export_c_func!(_dyld_register_func_for_add_image(_)),
     export_c_func!(_dyld_register_func_for_remove_image(_)),
+    export_c_func!(dladdr(_, _)),
     export_c_func!(dlopen(_, _)),
     export_c_func!(dlsym(_, _)),
     export_c_func!(dlclose(_)),

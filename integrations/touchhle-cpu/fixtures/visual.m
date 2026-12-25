@@ -5365,6 +5365,17 @@ static unsigned observation_smoke(void) {
 - (id)streamError;
 @end
 extern CFTypeID CFReadStreamGetTypeID(void);
+extern CFTypeID CFWriteStreamGetTypeID(void);
+extern CFTypeID CFHostGetTypeID(void);
+extern id CFHostCreateWithName(void *,id);
+extern id CFHostGetNames(id,unsigned char *);
+extern id CFHostGetAddressing(id,unsigned char *);
+extern void CFStreamCreatePairWithSocketToCFHost(void *,id,int,id *,id *);
+extern _Bool CFWriteStreamOpen(id);
+extern _Bool CFWriteStreamCanAcceptBytes(id);
+extern unsigned CFWriteStreamGetStatus(id);
+extern int CFWriteStreamWrite(id,const unsigned char *,int);
+extern void CFWriteStreamClose(id);
 extern id CFReadStreamCreateWithFile(void *,id url);
 extern _Bool CFReadStreamOpen(id stream);
 extern void CFReadStreamClose(id stream);
@@ -5374,6 +5385,30 @@ extern int CFReadStreamRead(id stream,unsigned char *,int);
 extern id CFPropertyListCreateFromStream(void *,id,int,unsigned,unsigned *,id *);
 static unsigned stream_smoke(NSData *data,unsigned format) {
     unsigned failures=0;
+    id host=CFHostCreateWithName(0,@"offline.invalid");
+    failures += !host || CFGetTypeID(host)!=CFHostGetTypeID();
+    unsigned char ready=0;
+    id names=CFHostGetNames(host,&ready);
+    failures += !ready || [names count]!=1 || ![[names objectAtIndex:0] isEqualToString:@"offline.invalid"];
+    failures += CFHostGetAddressing(host,&ready)!=0 || ready;
+    id incoming=0,outgoing=0;
+    CFStreamCreatePairWithSocketToCFHost(0,host,80,&incoming,&outgoing);
+    failures += !incoming || !outgoing || incoming==outgoing;
+    failures += CFGetTypeID(incoming)!=CFReadStreamGetTypeID() || CFGetTypeID(outgoing)!=CFWriteStreamGetTypeID();
+    failures += CFReadStreamGetStatus(incoming)!=0 || CFWriteStreamGetStatus(outgoing)!=0;
+    failures += CFReadStreamOpen(incoming) || CFWriteStreamOpen(outgoing);
+    failures += CFReadStreamGetStatus(incoming)!=7 || CFWriteStreamGetStatus(outgoing)!=7;
+    failures += CFWriteStreamCanAcceptBytes(outgoing) || CFWriteStreamWrite(outgoing,(const unsigned char *)"X",1)!=-1;
+    failures += [(NSError *)[incoming streamError] code]!=-1009 || [(NSError *)[outgoing streamError] code]!=-1009;
+    CFReadStreamClose(incoming); CFWriteStreamClose(outgoing);
+    failures += CFReadStreamGetStatus(incoming)!=6 || CFWriteStreamGetStatus(outgoing)!=6;
+    CFRelease(incoming); CFRelease(outgoing);
+    CFStreamCreatePairWithSocketToCFHost(0,host,443,0,&outgoing);
+    CFRelease(host);
+    failures += !outgoing || CFWriteStreamOpen(outgoing);
+    CFRelease(outgoing);
+    CFStreamCreatePairWithSocketToCFHost(0,0,80,&incoming,&outgoing);
+    failures += incoming!=0 || outgoing!=0;
     id path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"hle-guest-stream.plist"];
     NSFileManager *fm=[NSFileManager defaultManager];
     id url=[NSURL fileURLWithPath:path];
@@ -5481,6 +5516,8 @@ static unsigned positional_format_smoke(void) {
     printf("S5LBOX-HLE-POSITIONAL-FORMAT %s failures=%u\n",failures?"FAIL":"PASS",failures);
     return failures;
 }
+typedef struct { const char *file; const void *base; const char *symbol; const void *address; } ImageAddress;
+extern int dladdr(const void *,ImageAddress *);
 extern unsigned _dyld_image_count(void);
 extern const unsigned *_dyld_get_image_header(unsigned);
 extern const char *_dyld_get_image_name(unsigned);
@@ -5494,6 +5531,8 @@ static void added_image(const unsigned *header,int slide) {
     const char *name=_dyld_get_image_name(index);
     imageErrors += !header || *header!=0xfeedface || header!=_dyld_get_image_header(index);
     imageErrors += !name || name[0]!='/' || name!=_dyld_get_image_name(index);
+    ImageAddress address={0};
+    imageErrors += !dladdr(header,&address) || address.base!=header || address.file!=name;
     imageErrors += slide!=_dyld_get_image_vmaddr_slide(index) || (index==0 && slide!=0);
 }
 static void removed_image(const unsigned *header,int slide) {
@@ -5522,6 +5561,10 @@ static __attribute__((noinline)) unsigned jump_smoke(int save) {
 
 static unsigned loader_and_mask_smoke(void) {
     unsigned failures=0, count=_dyld_image_count();
+    ImageAddress info={0};
+    failures += dladdr(0,&info)!=0 || dladdr(&info,&info)!=0 || dladdr(added_image,0)!=0;
+    failures += !dladdr(added_image,&info) || info.base!=_dyld_get_image_header(0);
+    failures += info.file!=_dyld_get_image_name(0) || (!!info.address)!=(!!info.symbol);
     imageIndex=imageErrors=0;
     _dyld_register_func_for_add_image(added_image);
     _dyld_register_func_for_remove_image(removed_image);

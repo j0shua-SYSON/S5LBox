@@ -60,6 +60,8 @@ type_ids! {
     (CFBinaryHeapGetTypeID, "_touchHLE_CFBinaryHeap", 19),
     (CFReadStreamGetTypeID, "NSInputStream", 20),
     (CFDateFormatterGetTypeID, "NSDateFormatter", 21),
+    (CFWriteStreamGetTypeID, "NSOutputStream", 22),
+    (CFHostGetTypeID, "_touchHLE_CFHost", 23),
 }
 
 fn CFGetTypeID(env: &mut Environment, object: CFTypeRef) -> CFTypeID {

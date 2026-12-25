@@ -41,6 +41,8 @@ pub struct MachO {
     /// Guest-visible image path and mapped Mach header, for dyld queries.
     pub path: String,
     pub header_address: u32,
+    /// Mapped guest segments, excluding PAGEZERO, file-only tables and gaps.
+    pub mapped_segments: Vec<std::ops::Range<u32>>,
     pub slide: u32,
     /// Paths of dynamic libraries referenced by the binary.
     pub dynamic_libraries: Vec<String>,
@@ -341,6 +343,7 @@ impl MachO {
         let mut sym_tab_info: Option<(u32, u32, u32, u32)> = None;
         let mut segment_offsets = Vec::new();
         let mut last_segment_end: u32 = 0;
+        let mut mapped_segments = Vec::new();
 
         // Info used for the result
         let mut dynamic_libraries = Vec::new();
@@ -401,6 +404,8 @@ impl MachO {
                     };
 
                     if load_me {
+                        let start = vmaddr + slide;
+                        mapped_segments.push(start..start + vmsize);
                         log_dbg!(
                             "reserve {} addr {:#x} size {}",
                             segname,
@@ -713,6 +718,7 @@ impl MachO {
         Ok(MachO {
             path: name.clone(),
             header_address: text_segment_base.unwrap_or(0),
+            mapped_segments,
             slide,
             name,
             dynamic_libraries,
